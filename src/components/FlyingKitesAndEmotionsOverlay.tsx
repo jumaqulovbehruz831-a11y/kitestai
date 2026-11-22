@@ -47,6 +47,8 @@ interface FlyingKitesAndEmotionsOverlayProps {
   enableAmbientKites?: boolean;
 }
 
+let _flySeq = 0;
+
 export const FlyingKitesAndEmotionsOverlay: React.FC<FlyingKitesAndEmotionsOverlayProps> = ({
   soundEnabled = true,
   enableAmbientKites = false,
@@ -65,9 +67,9 @@ export const FlyingKitesAndEmotionsOverlay: React.FC<FlyingKitesAndEmotionsOverl
           EXPANDED_EMOTIONS_CATALOG[
             Math.floor(Math.random() * EXPANDED_EMOTIONS_CATALOG.length)
           ];
-
+        _flySeq += 1;
         const newItem: FlyingItem = {
-          id: `ambient_${Date.now()}_${Math.random()}`,
+          id: `ambient_${Date.now()}_${_flySeq}_${Math.random().toString(36).slice(2, 6)}`,
           type: isKite ? 'kite' : 'emoji',
           content: isKite ? '🪁' : randomEmotion.emoji,
           startX: Math.random() * 92 + 4,
@@ -112,8 +114,9 @@ export const FlyingKitesAndEmotionsOverlay: React.FC<FlyingKitesAndEmotionsOverl
           Math.floor(Math.random() * EXPANDED_EMOTIONS_CATALOG.length)
         ].emoji;
 
+      _flySeq += 1;
       newBurst.push({
-        id: `burst_${Date.now()}_${i}_${Math.random()}`,
+        id: `burst_${Date.now()}_${i}_${_flySeq}_${Math.random().toString(36).slice(2, 6)}`,
         type: isKite ? 'kite' : 'emoji',
         content: isKite ? '🪁' : emojiChoice,
         startX: 15 + Math.random() * 70,
@@ -133,9 +136,9 @@ export const FlyingKitesAndEmotionsOverlay: React.FC<FlyingKitesAndEmotionsOverl
       {/* Floating Kites & Emotions in the Sky */}
       <div className="fixed inset-0 pointer-events-none z-[80] overflow-hidden">
         <AnimatePresence>
-          {flyingItems.map((item) => (
+          {flyingItems.map((item, idx) => (
             <motion.div
-              key={item.id}
+              key={`fly_item_${item.id || 'f'}_${idx}`}
               initial={{
                 opacity: 0,
                 x: `${item.startX}vw`,
@@ -224,12 +227,15 @@ export const InteractiveEmotionsStrip: React.FC<InteractiveEmotionsStripProps> =
 
     // Launch local flying burst right from the tapped button
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const burstKites = [0, 1, 2].map((i) => ({
-      id: `tap_${Date.now()}_${i}_${Math.random()}`,
-      x: rect.left + rect.width / 2 + (i - 1) * 20,
-      y: rect.top,
-      emoji: i === 0 ? '🪁' : emotion.emoji,
-    }));
+    const burstKites = [0, 1, 2].map((i) => {
+      _flySeq += 1;
+      return {
+        id: `tap_${Date.now()}_${i}_${_flySeq}_${Math.random().toString(36).slice(2, 6)}`,
+        x: rect.left + rect.width / 2 + (i - 1) * 20,
+        y: rect.top,
+        emoji: i === 0 ? '🪁' : emotion.emoji,
+      };
+    });
 
     setActiveFlyingKites((prev) => [...prev, ...burstKites]);
   };
@@ -238,9 +244,9 @@ export const InteractiveEmotionsStrip: React.FC<InteractiveEmotionsStripProps> =
     <div className="w-full relative">
       {/* Floating bursts from this strip */}
       <AnimatePresence>
-        {activeFlyingKites.map((k) => (
+        {activeFlyingKites.map((k, idx) => (
           <motion.div
-            key={k.id}
+            key={`fly_burst_${k.id || 'b'}_${idx}`}
             initial={{ opacity: 1, x: k.x, y: k.y, scale: 0.8 }}
             animate={{
               opacity: 0,
@@ -265,11 +271,11 @@ export const InteractiveEmotionsStrip: React.FC<InteractiveEmotionsStripProps> =
           <span>UCHADIGAN VARRAK VA EMOTSIYALAR:</span>
         </div>
 
-        {EXPANDED_EMOTIONS_CATALOG.map((emotion) => {
+        {EXPANDED_EMOTIONS_CATALOG.map((emotion, idx) => {
           const count = counts[emotion.id] || 0;
           return (
             <motion.button
-              key={emotion.id}
+              key={`fly_emo_${emotion.id || 'e'}_${idx}`}
               whileHover={{ scale: 1.1, y: -2 }}
               whileTap={{ scale: 0.92 }}
               onClick={(e) => handleTap(emotion, e)}

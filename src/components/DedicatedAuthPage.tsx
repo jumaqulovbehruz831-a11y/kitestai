@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
 import { KitestKiteLogo } from './KitestKiteLogo';
-import { signInWithRealGooglePopup } from '../firebase';
+import { signInWithRealGooglePopup, getGoogleAuthErrorMessage } from '../firebase';
 import { REGIONS_LIST, UZBEKISTAN_LOCATIONS } from '../constants/uzbekistanLocations';
 import {
   ArrowLeft,
@@ -29,7 +29,7 @@ interface DedicatedAuthPageProps {
   soundEnabled?: boolean;
   onSwitchMode: (mode: 'login' | 'register') => void;
   onBackHome: () => void;
-  onAuthSuccess: (user: User, allUsers?: User[]) => void;
+  onAuthSuccess: (user: User, allUsers?: User[], sessionToken?: string) => void;
   onOpenFaceId: () => void;
 }
 
@@ -253,6 +253,7 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
+    if (googleLoading) return;
     setErrorMsg('');
     setGoogleLoading(true);
     playKitestSound('click', soundEnabled);
@@ -280,14 +281,18 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
           } catch {}
         }
         playKitestSound('victory', soundEnabled);
-        onAuthSuccess(data.user, Array.isArray(data.users) ? data.users : undefined);
+        onAuthSuccess(
+          data.user,
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken
+        );
       } else {
         setErrorMsg(data.error || 'Google orqali kirishda xatolik.');
       }
-    } catch (err: any) {
-      const msg = String(err?.code || err?.message || '');
-      if (!msg.includes('popup-closed-by-user')) {
-        setErrorMsg('Google oynasi orqali kirishda xatolik. Popup ruxsatini tekshiring.');
+    } catch (err: unknown) {
+      const parsed = getGoogleAuthErrorMessage(err);
+      if (!parsed.cancelled) {
+        setErrorMsg(parsed.message);
       }
     } finally {
       setGoogleLoading(false);
@@ -633,8 +638,8 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
                     }}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-indigo-500"
                   >
-                    {REGIONS_LIST.filter((r) => r !== 'Barchasi').map((r) => (
-                      <option key={r} value={r}>
+                    {REGIONS_LIST.filter((r) => r !== 'Barchasi').map((r, idx) => (
+                      <option key={`dap_reg_${r}_${idx}`} value={r}>
                         {r}
                       </option>
                     ))}

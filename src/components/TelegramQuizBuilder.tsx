@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User, QuizQuestion, TestItem, Difficulty, ADMIN_EMAIL } from '../types';
 import { KitestEmblem, playKitestSound } from './KitestEmblem';
+import aiWorkspaceImg from '../assets/images/mohirdev_ai_workspace_1795275930710.jpg';
 import {
   Plus,
   Trash2,
@@ -332,8 +333,8 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
         return;
       }
 
-      const newAiCards: DraftQuestionCard[] = data.questions.map((q: QuizQuestion) => ({
-        id: q.id || `q_ai_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      const newAiCards: DraftQuestionCard[] = data.questions.map((q: QuizQuestion, qIdx: number) => ({
+        id: `q_ai_${Date.now()}_${qIdx}_${Math.random().toString(36).substring(2, 7)}`,
         text: q.text || '',
         showCodeField: Boolean(q.codeSnippet),
         codeSnippet: q.codeSnippet || '',
@@ -415,7 +416,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
 
       if (questionLine && opts.length >= 2) {
         parsedCards.push({
-          id: `q_bulk_${Date.now()}_${i}`,
+          id: `q_bulk_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`,
           text: questionLine,
           showCodeField: false,
           codeSnippet: '',
@@ -721,8 +722,8 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                   onChange={(e) => setSubject(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-sky-500"
                 >
-                  {SUBJECT_LIST.map((s) => (
-                    <option key={s} value={s}>
+                  {SUBJECT_LIST.map((s, idx) => (
+                    <option key={`tqb_subj_${s}_${idx}`} value={s}>
                       {s}
                     </option>
                   ))}
@@ -871,6 +872,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
           <AnimatePresence>
             {showBulkParser && (
               <motion.section
+                key="bulk-parser-panel"
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
@@ -913,7 +915,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
 
               return (
                 <motion.div
-                  key={card.id}
+                  key={`qcard_${card.id || 'q'}_${cardIdx}`}
                   ref={(el) => {
                     cardRefs.current[card.id] = el;
                   }}
@@ -1127,8 +1129,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                             alt={`${questionNumber}-savol rasmi`}
                             className="max-h-44 object-contain rounded"
                             onError={(e) => {
-                              (e.currentTarget as HTMLImageElement).src =
-                                'https://images.unsplash.com/photo-1635070041078-e363dbe005cb?w=600&auto=format&fit=crop&q=80';
+                              (e.currentTarget as HTMLImageElement).src = aiWorkspaceImg;
                             }}
                           />
                         </div>
@@ -1203,7 +1204,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                         const letter = String.fromCharCode(65 + optIdx);
                         return (
                           <div
-                            key={optIdx}
+                            key={`qb_opt_${card.id || cardIdx}_${optIdx}`}
                             className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-colors ${
                               isCorrect
                                 ? 'bg-emerald-950/30 border-emerald-500/70'
@@ -1438,7 +1439,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                 const isCurrent = activePreviewIdx === idx;
                 return (
                   <button
-                    key={c.id}
+                    key={`qmap_${c.id || 'q'}_${idx}`}
                     type="button"
                     onClick={() => {
                       setActivePreviewIdx(idx);
@@ -1535,7 +1536,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                   const isRight = previewCard.correctOptionIndex === idx;
                   return (
                     <button
-                      key={idx}
+                      key={`qb_prev_opt_${activePreviewIdx}_${idx}`}
                       type="button"
                       onClick={() => {
                         playKitestSound(isRight ? 'success' : 'click', soundEnabled);

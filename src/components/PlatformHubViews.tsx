@@ -382,7 +382,7 @@ export const StudyPlansView: React.FC<StudyPlansViewProps> = ({
 
             {steps.map((st, idx) => (
               <div
-                key={st.id}
+                key={`hub_step_edit_${st.id || 'st'}_${idx}`}
                 className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center"
               >
                 <div className="sm:col-span-4">
@@ -570,7 +570,7 @@ export const StudyPlansView: React.FC<StudyPlansViewProps> = ({
 
                     return (
                       <div
-                        key={step.id}
+                        key={`hub_plan_step_${step.id || 's'}_${idx}`}
                         className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                           isDone
                             ? 'bg-emerald-950/25 border-emerald-500/50'
@@ -1200,11 +1200,11 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
       </div>
 
       <div className="space-y-4">
-        {stages.map((st) => {
+        {stages.map((st, idx) => {
           const unlocked = userScore >= st.minScore;
           return (
             <div
-              key={st.step}
+              key={`hub_stage_${st.step}_${idx}`}
               className={`p-5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                 unlocked
                   ? 'bg-slate-900/95 border-emerald-500/60 shadow-lg'
@@ -1547,8 +1547,8 @@ export const MyClassesView: React.FC<MyClassesViewProps> = ({
                 Sinf o'quvchilariga biriktiriladigan testlar:
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-3 rounded-xl bg-slate-950 border border-slate-800 max-h-36 overflow-y-auto">
-                {tests.map((t) => (
-                  <label key={t.id} className="flex items-center gap-2 text-xs text-slate-300">
+                {tests.map((t, idx) => (
+                  <label key={`cls_pick_test_${t.id || 't'}_${idx}`} className="flex items-center gap-2 text-xs text-slate-300">
                     <input
                       type="checkbox"
                       checked={pickedTestIds.includes(t.id)}
@@ -1671,12 +1671,12 @@ export const MyClassesView: React.FC<MyClassesViewProps> = ({
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {activeClass.assignedTestIds.map((tid) => {
+                      {activeClass.assignedTestIds.map((tid, idx) => {
                         const found = tests.find((t) => t.id === tid);
                         if (!found) return null;
                         return (
                           <div
-                            key={tid}
+                            key={`cls_assigned_${tid}_${idx}`}
                             className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between"
                           >
                             <div>
@@ -1712,7 +1712,7 @@ export const MyClassesView: React.FC<MyClassesViewProps> = ({
                       .sort((a, b) => b.totalScore - a.totalScore)
                       .map((stu, idx) => (
                         <div
-                          key={stu.id}
+                          key={`cls_stu_${stu.id || 'u'}_${idx}`}
                           className="p-3 flex items-center justify-between text-xs"
                         >
                           <div className="flex items-center gap-2.5">
@@ -2027,9 +2027,9 @@ export const BlogsView: React.FC<BlogsViewProps> = ({
                     </button>
                   </form>
                   <div className="space-y-2">
-                    {activeBlog.comments.map((c) => (
+                    {activeBlog.comments.map((c, idx) => (
                       <div
-                        key={c.id}
+                        key={`blog_comment_${c.id || 'c'}_${idx}`}
                         className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs"
                       >
                         <div className="font-bold text-sky-400">{c.userName}</div>
@@ -2121,9 +2121,9 @@ export const HowItWorksView: React.FC<HowItWorksViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {features.map((f) => (
+        {features.map((f, idx) => (
           <div
-            key={f.num}
+            key={`hub_feat_${f.num}_${idx}`}
             className="p-6 rounded-2xl bg-slate-900/85 border border-slate-800 flex flex-col justify-between gap-4"
           >
             <div className="space-y-2.5">
@@ -2673,9 +2673,9 @@ export const OurTeamView: React.FC<OurTeamViewProps> = ({
           </p>
 
           <div className="flex flex-wrap items-center justify-center md:justify-start gap-2">
-            {(founderMember.skills || []).map((sk) => (
+            {(founderMember.skills || []).map((sk, idx) => (
               <span
-                key={sk}
+                key={`founder_skill_${sk}_${idx}`}
                 className="px-3 py-1 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-emerald-300"
               >
                 ✓ {sk}

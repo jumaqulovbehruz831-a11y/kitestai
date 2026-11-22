@@ -757,7 +757,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
             <div className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Ommaviy Kanallar & AI Ustoz
             </div>
-            {PUBLIC_CHANNELS.map((ch) => {
+            {PUBLIC_CHANNELS.map((ch, idx) => {
               const isSelected = activeRoomId === ch.id && !selectedDmUser;
               const unreadOrTotal = messages.filter(
                 (m) => m.roomId === ch.id
@@ -765,7 +765,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
 
               return (
                 <button
-                  key={ch.id}
+                  key={`pub_ch_${ch.id}_${idx}`}
                   type="button"
                   onClick={() => handleSelectChannel(ch)}
                   className={`w-full text-left px-3 py-2 rounded-xl transition-all flex items-center justify-between gap-2 ${
@@ -816,7 +816,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                 <div className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-sky-400 flex items-center justify-between">
                   <span>Ochilgan Guruhlar ({chatGroups.length})</span>
                 </div>
-                {chatGroups.map((grp) => {
+                {chatGroups.map((grp, idx) => {
                   const isSelected = activeRoomId === grp.id && !selectedDmUser;
                   const grpMsgCount = messages.filter(
                     (m) => m.roomId === grp.id
@@ -824,7 +824,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
 
                   return (
                     <button
-                      key={grp.id}
+                      key={`chat_grp_${grp.id || 'g'}_${idx}`}
                       type="button"
                       onClick={() => handleSelectCustomGroup(grp)}
                       className={`w-full text-left px-3 py-2 rounded-xl transition-all flex items-center justify-between gap-2 ${
@@ -884,7 +884,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                   Boshqa foydalanuvchilar topilmadi.
                 </div>
               ) : (
-                filteredPeople.map((person) => {
+                filteredPeople.map((person, idx) => {
                   const isOnline = onlineUserIds.has(person.id);
                   const isSelected = selectedDmUser?.id === person.id;
                   const dmRoom = currentUser
@@ -899,7 +899,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
 
                   return (
                     <button
-                      key={person.id}
+                      key={`dm_person_${person.id || 'u'}_${idx}`}
                       type="button"
                       onClick={() => handleSelectDmUser(person)}
                       className={`w-full text-left p-2.5 rounded-xl transition-all flex items-center justify-between gap-2 ${
@@ -1073,9 +1073,9 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
             <div className="flex items-center gap-1.5 flex-wrap">
               {(activeChannel?.isAiRoom || askAiMode) && (
                 <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-                  {AI_MOODS.map((m) => (
+                  {AI_MOODS.map((m, idx) => (
                     <button
-                      key={m.id}
+                      key={`ai_mood_${m.id}_${idx}`}
                       type="button"
                       onClick={() => setAiMood(m.id)}
                       className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 transition-all ${
@@ -1190,7 +1190,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                 </p>
               </div>
             ) : (
-              roomMessages.map((msg) => {
+              roomMessages.map((msg, msgIdx) => {
                 const isOwn =
                   (currentUser?.id && currentUser.id === msg.senderId) ||
                   (!currentUser && isAdminUnlocked && msg.senderRole === 'admin');
@@ -1219,7 +1219,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
 
                 return (
                   <motion.div
-                    key={msg.id}
+                    key={`chat_msg_${msg.id || 'm'}_${msgIdx}`}
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     className={`flex flex-col ${
@@ -1411,13 +1411,13 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                       {/* Reactions & Actions Footer */}
                       <div className="mt-2.5 pt-2 border-t border-slate-800/60 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1 flex-wrap">
-                          {REACTION_EMOJIS.map((emoji) => {
+                          {REACTION_EMOJIS.map((emoji, eIdx) => {
                             const reactors = msg.reactions?.[emoji] || [];
                             const hasReacted =
                               currentUser && reactors.includes(currentUser.id);
                             return (
                               <button
-                                key={`rx_${msg.id}_${emoji}`}
+                                key={`oc_rx_${msg.id}_${emoji}_${eIdx}`}
                                 type="button"
                                 onClick={() => handleToggleReaction(msg.id, emoji)}
                                 className={`px-1.5 py-0.5 rounded-md text-[11px] transition-colors flex items-center gap-1 ${
@@ -1501,6 +1501,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
               attachedAudioUrl ||
               chatErrorMsg) && (
               <motion.div
+                key="oc-composer-previews"
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 6 }}
@@ -1594,9 +1595,9 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                     <div className="text-[11px] text-slate-400 pb-1 font-semibold">
                       Chatga ulashish uchun testni tanlang:
                     </div>
-                    {tests.map((t) => (
+                    {tests.map((t, idx) => (
                       <button
-                        key={t.id}
+                        key={`chat_share_test_${t.id || 't'}_${idx}`}
                         type="button"
                         onClick={() => {
                           setSelectedTestToShare(t);
@@ -1789,7 +1790,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
       {/* Create Custom Group Modal */}
       <AnimatePresence>
         {isCreateGroupOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div key="oc-create-group-modal" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
             <motion.form
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -1867,7 +1868,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
 
         {/* Telegram Calling Modal (Voice & Video) */}
         {activeCall && activeCall.isOpen && (
-          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div key="oc-active-call-modal" className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1913,7 +1914,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                 <div className="flex items-center justify-center gap-1 my-6 h-6">
                   {[12, 22, 16, 26, 18, 14, 24, 16].map((h, i) => (
                     <motion.div
-                      key={i}
+                      key={`oc_viz_${i}`}
                       animate={{ height: [8, h, 8] }}
                       transition={{ repeat: Infinity, duration: 0.6 + i * 0.1, ease: 'easeInOut' }}
                       className="w-1 bg-emerald-400 rounded-full"

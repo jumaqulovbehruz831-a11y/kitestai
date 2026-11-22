@@ -26,7 +26,7 @@ import {
   FlyingKitesAndEmotionsOverlay,
   InteractiveEmotionsStrip,
 } from './FlyingKitesAndEmotionsOverlay';
-import { signInWithRealGooglePopup } from '../firebase';
+import { signInWithRealGooglePopup, getGoogleAuthErrorMessage } from '../firebase';
 import {
   LogIn,
   UserPlus,
@@ -141,7 +141,7 @@ interface AuthPortalViewProps {
   onOpenLuckyWheel?: () => void;
   onOpenCertificatesStore?: () => void;
   onOpenOnboardingGuide?: () => void;
-  onAuthSuccess: (user: User, allUsers?: User[]) => void;
+  onAuthSuccess: (user: User, allUsers?: User[], sessionToken?: string) => void;
   onUnlockAdmin: (passcode: string) => void;
   onEnterDashboard: () => void;
   onLogout?: () => void;
@@ -205,10 +205,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
   const [faceModalMode, setFaceModalMode] = useState<
     'login' | 'enroll' | 'forgot' | 'admin' | null
   >(null);
-  const [isGooglePickerOpen, setIsGooglePickerOpen] = useState(false);
   const [isGoogleContinueModalOpen, setIsGoogleContinueModalOpen] = useState(false);
-  const [customGoogleEmail, setCustomGoogleEmail] = useState('');
-  const [customGoogleName, setCustomGoogleName] = useState('');
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -371,6 +368,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
 
   // Real Google Account OAuth Popup Handler ("google orqali kirishda haqiqiy google account tekshirilsin boshqa zamonaviy platformadagidek")
   const handleRealGoogleSignIn = async () => {
+    if (loading) return;
     playKitestSound('click', soundEnabled);
     setError('');
     setLoading(true);
@@ -392,60 +390,25 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       });
       const data = await res.json();
       if (res.ok && data.user) {
+        if (data.sessionToken) {
+          try {
+            sessionStorage.setItem('kitest_session_token', data.sessionToken);
+          } catch {}
+        }
         playKitestSound('victory', soundEnabled);
         onAuthSuccess(
           data.user,
-          Array.isArray(data.users) ? data.users : undefined
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken
         );
       } else {
         setError(data.error || 'Google orqali kirishda xatolik');
       }
-    } catch (err: any) {
-      const code = String(err?.code || '');
-      if (!code.includes('popup-closed-by-user')) {
-        setError(
-          "Google oynasi orqali kirishda xatolik yuz berdi. Brauzerda popup oynaga ruxsat bering yoki Login/Face ID orqali kiring."
-        );
+    } catch (err: unknown) {
+      const parsed = getGoogleAuthErrorMessage(err);
+      if (!parsed.cancelled) {
+        setError(parsed.message);
       }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Fallback Google Account Login Handler
-  const handleGoogleAccountSelect = async (
-    gEmail: string,
-    gName: string,
-    gAvatar?: string
-  ) => {
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/auth/google-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: gEmail.trim().toLowerCase(),
-          name: gName.trim(),
-          avatarUrl: gAvatar,
-          region,
-          district,
-          institution: institution.trim() || 'Google Account Foydalanuvchisi',
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.user) {
-        setIsGooglePickerOpen(false);
-        playKitestSound('victory', soundEnabled);
-        onAuthSuccess(
-          data.user,
-          Array.isArray(data.users) ? data.users : undefined
-        );
-      } else {
-        setError(data.error || 'Google orqali kirishda xatolik');
-      }
-    } catch {
-      setError("Server bilan bog'lanishda xatolik");
     } finally {
       setLoading(false);
     }
@@ -1699,9 +1662,9 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       <GoogleContinueModal
         isOpen={isGoogleContinueModalOpen}
         onClose={() => setIsGoogleContinueModalOpen(false)}
-        onSuccess={(user, allUsers) => {
+        onSuccess={(user, allUsers, sessionToken) => {
           setIsGoogleContinueModalOpen(false);
-          onAuthSuccess(user, allUsers);
+          onAuthSuccess(user, allUsers, sessionToken);
         }}
         soundEnabled={soundEnabled}
       />

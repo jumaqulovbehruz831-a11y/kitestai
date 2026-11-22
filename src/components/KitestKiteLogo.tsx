@@ -130,13 +130,15 @@ export const KitestKiteLogo: React.FC<{
       {showWordmark && (
         <div className="flex flex-col">
           <div className="flex items-center gap-1">
-            <span className="text-xl sm:text-2xl font-black tracking-tight text-white leading-none">
-              KITEST<span className="bg-gradient-to-r from-sky-400 to-indigo-400 bg-clip-text text-transparent">AI</span>
+            <span className="text-xl sm:text-2xl font-extrabold tracking-tight leading-none">
+              KITEST<span className="text-indigo-500 dark:text-sky-400">AI</span>
             </span>
           </div>
-          <span className="text-[9px] sm:text-[10px] font-bold tracking-[0.16em] text-slate-400 uppercase leading-tight mt-0.5">
-            Ta'lim platformasi
-          </span>
+          {showSlogan && (
+            <span className="text-[10px] font-semibold tracking-wide opacity-75 leading-tight mt-0.5">
+              Bilim. AI. Kelajak.
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -264,154 +266,34 @@ export const KitestSkyBackground: React.FC<{
 export const KitestSplashScreen: React.FC<{
   progress?: number;
   onFinish?: () => void;
-}> = ({ progress = 67, onFinish }) => {
+}> = ({ progress = 67 }) => {
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-radial from-[#121c38] via-[#080d1e] to-[#04060d] px-6 select-none overflow-hidden">
-      {/* Background Starfield & Ambient Glows */}
-      <div className="absolute inset-0 pointer-events-none opacity-40">
-        <svg className="w-full h-full" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="15%" cy="20%" r="1.5" fill="#38bdf8" opacity="0.8" />
-          <circle cx="80%" cy="15%" r="2" fill="#c084fc" opacity="0.8" />
-          <circle cx="85%" cy="80%" r="1.5" fill="#fbbf24" opacity="0.6" />
-          <circle cx="20%" cy="75%" r="2" fill="#34d399" opacity="0.7" />
-          <circle cx="50%" cy="90%" r="1" fill="#fff" opacity="0.5" />
-        </svg>
-      </div>
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-50 dark:bg-[#0B1120] px-6 select-none overflow-hidden">
+      <div className="flex flex-col items-center max-w-sm w-full text-center">
+        <div className="w-20 h-20 rounded-2xl bg-blue-600/10 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 flex items-center justify-center mb-6 shadow-sm">
+          <KitestKiteLogo size={48} variant="flying" />
+        </div>
 
-      <div className="absolute w-[500px] h-[500px] rounded-full bg-indigo-600/15 blur-3xl pointer-events-none" />
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mb-1">
+          KITEST<span className="text-blue-600 dark:text-sky-400">.UZ</span>
+        </h1>
+        <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-6">
+          Zamonaviy kasblar, fanlar va AI ustoz platformasi
+        </p>
 
-      {/* Center 3D K Emblem with 4 Orbital Pills (Image 4) */}
-      <div className="relative w-80 h-80 flex items-center justify-center mb-6">
-        {/* Orbital Ellipse Rings */}
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 18, repeat: Infinity, ease: 'linear' }}
-          className="absolute w-72 h-72 rounded-full border border-cyan-500/30 border-dashed"
-        />
-        <motion.div
-          animate={{ rotate: -360 }}
-          transition={{ duration: 14, repeat: Infinity, ease: 'linear' }}
-          className="absolute w-60 h-40 rounded-full border border-purple-500/40 shadow-[0_0_24px_rgba(168,85,247,0.3)]"
-          style={{ transform: 'rotate(-25deg)' }}
-        />
+        <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mb-2.5">
+          <motion.div
+            className="h-full rounded-full bg-blue-600 dark:bg-sky-500"
+            initial={{ width: '0%' }}
+            animate={{ width: `${Math.max(8, Math.min(100, progress))}%` }}
+            transition={{ duration: 0.25, ease: 'easeOut' }}
+          />
+        </div>
 
-        {/* 4 Orbital Feature Badges (Matching Image 4) */}
-        {/* 1. Top-Left: Online darslar */}
-        <motion.div
-          animate={{ y: [-4, 4, -4] }}
-          transition={{ duration: 3.5, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -top-1 -left-4 py-1.5 px-3 rounded-full bg-[#0b1329]/90 border border-sky-400/50 text-sky-300 text-xs font-black shadow-[0_0_16px_rgba(56,189,248,0.35)] flex items-center gap-1.5 backdrop-blur-md"
-        >
-          <span>🎓</span>
-          <span>Online darslar</span>
-        </motion.div>
-
-        {/* 2. Top-Right: Testlar */}
-        <motion.div
-          animate={{ y: [4, -4, 4] }}
-          transition={{ duration: 3.8, repeat: Infinity, ease: 'easeInOut', delay: 0.3 }}
-          className="absolute -top-1 -right-4 py-1.5 px-3 rounded-full bg-[#0b1329]/90 border border-purple-400/50 text-purple-300 text-xs font-black shadow-[0_0_16px_rgba(192,132,252,0.35)] flex items-center gap-1.5 backdrop-blur-md"
-        >
-          <span>☑️</span>
-          <span>Testlar</span>
-        </motion.div>
-
-        {/* 3. Bottom-Left: AI Chat */}
-        <motion.div
-          animate={{ y: [-3, 5, -3] }}
-          transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut', delay: 0.6 }}
-          className="absolute -bottom-2 -left-2 py-1.5 px-3 rounded-full bg-[#0b1329]/90 border border-cyan-400/50 text-cyan-300 text-xs font-black shadow-[0_0_16px_rgba(6,182,212,0.35)] flex items-center gap-1.5 backdrop-blur-md"
-        >
-          <span>🤖</span>
-          <span>AI Chat</span>
-        </motion.div>
-
-        {/* 4. Bottom-Right: Sertifikat */}
-        <motion.div
-          animate={{ y: [4, -3, 4] }}
-          transition={{ duration: 3.6, repeat: Infinity, ease: 'easeInOut', delay: 0.9 }}
-          className="absolute -bottom-2 -right-2 py-1.5 px-3 rounded-full bg-[#0b1329]/90 border border-amber-400/50 text-amber-300 text-xs font-black shadow-[0_0_16px_rgba(251,191,36,0.35)] flex items-center gap-1.5 backdrop-blur-md"
-        >
-          <span>🏆</span>
-          <span>Sertifikat</span>
-        </motion.div>
-
-        {/* Center 3D K Logo with Graduation Cap & Book */}
-        <motion.div
-          animate={{
-            scale: [0.98, 1.03, 0.98],
-            rotate: [-2, 2, -2],
-          }}
-          transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
-          className="relative z-10 w-36 h-36 flex items-center justify-center drop-shadow-[0_0_32px_rgba(56,189,248,0.6)]"
-        >
-          <svg viewBox="0 0 120 120" className="w-full h-full" fill="none">
-            <defs>
-              <linearGradient id="splashKStem" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#38bdf8" />
-                <stop offset="50%" stopColor="#0284c7" />
-                <stop offset="100%" stopColor="#1e3a8a" />
-              </linearGradient>
-              <linearGradient id="splashKTopArm" x1="0" y1="1" x2="1" y2="0">
-                <stop offset="0%" stopColor="#a855f7" />
-                <stop offset="100%" stopColor="#ec4899" />
-              </linearGradient>
-              <linearGradient id="splashKBotArm" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#06b6d4" />
-                <stop offset="100%" stopColor="#2563eb" />
-              </linearGradient>
-              <linearGradient id="goldCapGrad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#fbbf24" />
-                <stop offset="100%" stopColor="#d97706" />
-              </linearGradient>
-            </defs>
-
-            {/* Graduation Cap on top of K */}
-            <path d="M60 12 L85 22 L60 32 L35 22 Z" fill="#1e293b" stroke="#38bdf8" strokeWidth="1.5" />
-            <path d="M60 22 L78 29 L78 35 C78 40 60 45 60 45 C60 45 42 40 42 35 L42 29 Z" fill="#0f172a" />
-            <circle cx="60" cy="22" r="2.5" fill="url(#goldCapGrad)" />
-            <path d="M60 22 Q75 25 80 38" stroke="url(#goldCapGrad)" strokeWidth="1.5" fill="none" />
-            <circle cx="80" cy="38" r="2" fill="url(#goldCapGrad)" />
-
-            {/* 3D K Pillar */}
-            <rect x="28" y="32" width="16" height="58" rx="8" fill="url(#splashKStem)" stroke="#38bdf8" strokeWidth="1.2" />
-            <rect x="31" y="35" width="4" height="52" rx="2" fill="#fff" opacity="0.6" />
-
-            {/* Upper Arm (Magenta-Purple) */}
-            <path d="M46 58 L78 32 C82 28 88 29 91 33 C94 37 93 43 89 47 L58 68 Z" fill="url(#splashKTopArm)" />
-            {/* Lower Arm (Cyan-Blue) */}
-            <path d="M48 64 L80 96 C84 100 90 99 94 95 C98 91 97 85 93 81 L60 52 Z" fill="url(#splashKBotArm)" />
-
-            {/* Open Book Base under K */}
-            <path d="M30 96 Q60 92 60 102 Q60 92 90 96 L88 106 Q60 102 60 110 Q60 102 32 106 Z" fill="#0284c7" stroke="#38bdf8" strokeWidth="1" />
-            <path d="M34 98 Q60 95 60 104 Q60 95 86 98" stroke="#fff" strokeWidth="1.2" fill="none" opacity="0.8" />
-          </svg>
-        </motion.div>
-      </div>
-
-      {/* Brand Title */}
-      <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight mb-1 flex items-center gap-1.5">
-        <span>KITEST</span>
-        <span className="bg-gradient-to-r from-sky-400 to-indigo-400 bg-clip-text text-transparent">AI</span>
-      </h1>
-      <p className="text-xs text-slate-400 font-bold uppercase tracking-[0.2em] mb-4">
-        Ta'lim platformasi
-      </p>
-
-      {/* Loading Status & Percent */}
-      <div className="flex items-center gap-2 mb-3">
-        <span className="text-sm font-bold text-slate-300">Yuklanmoqda...</span>
-        <span className="text-sm font-mono font-black text-cyan-400">{Math.round(progress)}%</span>
-      </div>
-
-      {/* Glowing Neon Cosmic Progress Bar */}
-      <div className="w-64 sm:w-80 h-2.5 rounded-full bg-[#0d152c] p-0.5 border border-indigo-500/40 shadow-[0_0_16px_rgba(79,70,229,0.3)] overflow-hidden">
-        <motion.div
-          className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-indigo-500 to-purple-500 shadow-[0_0_12px_rgba(6,182,212,0.8)]"
-          initial={{ width: '0%' }}
-          animate={{ width: `${Math.max(5, Math.min(100, progress))}%` }}
-          transition={{ duration: 0.3, ease: 'easeOut' }}
-        />
+        <div className="flex items-center justify-between w-full text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+          <span>Yuklanmoqda...</span>
+          <span className="font-bold text-blue-600 dark:text-sky-400">{Math.round(progress)}%</span>
+        </div>
       </div>
     </div>
   );

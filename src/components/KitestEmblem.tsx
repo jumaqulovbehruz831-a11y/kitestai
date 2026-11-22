@@ -524,14 +524,14 @@ export const AnimatedLetters: React.FC<AnimatedLettersProps> = ({
       {chars.map((char, idx) => {
         if (char === ' ') {
           return (
-            <span key={idx} className="inline-block w-[0.3em]">
+            <span key={`ke_sp_${idx}`} className="inline-block w-[0.3em]">
               &nbsp;
             </span>
           );
         }
         return (
           <motion.span
-            key={idx}
+            key={`ke_ch_${idx}`}
             initial={{ opacity: 0, y: 6, filter: 'blur(4px)' }}
             animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
             transition={{

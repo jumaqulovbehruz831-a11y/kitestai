@@ -749,11 +749,11 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
               </div>
 
               <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                {opponentsList.map((opp) => {
+                {opponentsList.map((opp, idx) => {
                   const selected = opp.id === selectedOpponentId;
                   return (
                     <button
-                      key={opp.id}
+                      key={`duel_opp_${opp.id || 'o'}_${idx}`}
                       type="button"
                       onClick={() => setSelectedOpponentId(opp.id)}
                       className={`w-full p-3 rounded-2xl border text-left flex items-center justify-between gap-3 transition-all ${
@@ -798,9 +798,9 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
                   So‘nggi Duellar Tarixi
                 </div>
                 <div className="space-y-2">
-                  {duelHistory.slice(0, 5).map((h) => (
+                  {duelHistory.slice(0, 5).map((h, idx) => (
                     <div
-                      key={h.id}
+                      key={`duel_hist_${h.id || 'h'}_${idx}`}
                       className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
                     >
                       <div>
@@ -884,9 +884,9 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-2 py-1">
                   <span className="text-xs font-bold text-slate-400">Duel G'alaba Balli:</span>
                   <div className="flex items-center gap-2">
-                    {[20, 50, 100].map((pts) => (
+                    {[20, 50, 100].map((pts, idx) => (
                       <button
-                        key={pts}
+                        key={`hub_wager_${pts}_${idx}`}
                         type="button"
                         onClick={() => setDuelWagerPoints(pts)}
                         className={`py-1 px-3.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
@@ -930,7 +930,7 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
                   {DUEL_QUESTION_POOL[duelStep % DUEL_QUESTION_POOL.length].options.map(
                     (opt, idx) => (
                       <button
-                        key={idx}
+                        key={`hub_duel_${duelStep}_opt_${idx}`}
                         type="button"
                         onClick={() => handleDuelAnswer(idx)}
                         className="p-3.5 rounded-xl bg-slate-900 hover:bg-sky-600/25 border border-slate-800 hover:border-sky-500 text-left text-xs font-bold text-white flex items-center gap-2.5 transition-all"
@@ -989,11 +989,11 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
             </div>
 
             <div className="space-y-2">
-              {ALGO_TASKS.map((task) => {
+              {ALGO_TASKS.map((task, idx) => {
                 const active = task.id === activeAlgoTask.id;
                 return (
                   <button
-                    key={task.id}
+                    key={`hub_algo_${task.id}_${idx}`}
                     type="button"
                     onClick={() => handleSelectAlgoTask(task)}
                     className={`w-full p-3.5 rounded-2xl border text-left transition-all ${
@@ -1049,9 +1049,9 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
                     { id: 'javascript', label: 'Node.js' },
                     { id: 'direct', label: 'Natija (Javob)' },
                   ] as const
-                ).map((l) => (
+                ).map((l, idx) => (
                   <button
-                    key={l.id}
+                    key={`hub_clang_${l.id}_${idx}`}
                     type="button"
                     onClick={() => handleChangeLang(l.id)}
                     className={`py-1.5 px-2.5 rounded-lg text-[11px] font-mono font-bold transition-all ${
@@ -1157,9 +1157,9 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {judgeReport.results.map((r) => (
+                  {judgeReport.results.map((r, idx) => (
                     <div
-                      key={r.caseNum}
+                      key={`judge_res_${r.caseNum}_${idx}`}
                       className={`p-3 rounded-xl border text-xs font-mono ${
                         r.passed
                           ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
@@ -1225,9 +1225,9 @@ export const KITESTHubViews: React.FC<KITESTHubViewsProps> = ({
             </div>
 
             <div className="grid grid-cols-12 sm:grid-cols-21 gap-1.5">
-              {heatmapDays.map((d) => (
+              {heatmapDays.map((d, idx) => (
                 <div
-                  key={d.dateStr}
+                  key={`heatmap_${d.dateStr}_${idx}`}
                   title={`${d.dateStr}: ${d.count} ta urinish`}
                   className={`h-5 rounded-md border transition-all ${
                     d.count === 0

@@ -2204,6 +2204,7 @@ export const KiteshotGameView: React.FC<KiteshotGameViewProps> = ({
                 <AnimatePresence>
                   {isRespawning && (
                     <motion.div
+                      key="kiteshot-respawn-overlay"
                       initial={{ opacity: 0, scale: 0.9 }}
                       animate={{ opacity: 1, scale: 1 }}
                       exit={{ opacity: 0, scale: 0.95 }}
@@ -2256,6 +2257,7 @@ export const KiteshotGameView: React.FC<KiteshotGameViewProps> = ({
                   <AnimatePresence>
                     {streakBanner && (
                       <motion.div
+                        key="kiteshot-streak-banner"
                         initial={{ opacity: 0, scale: 0.6, y: -20 }}
                         animate={{ opacity: 1, scale: 1, y: 0 }}
                         exit={{ opacity: 0, scale: 0.7, y: -10 }}
@@ -2389,7 +2391,7 @@ export const KiteshotGameView: React.FC<KiteshotGameViewProps> = ({
                       const isCur = currentWeapon === wKey;
                       return (
                         <button
-                          key={wKey}
+                          key={`kiteshot_wpn_${wKey}_${idx}`}
                           type="button"
                           onClick={() => setCurrentWeapon(wKey)}
                           className={`py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
@@ -2483,7 +2485,7 @@ export const KiteshotGameView: React.FC<KiteshotGameViewProps> = ({
       {/* MATCH FINISH MODAL (User rule: 1-o'rin -> 3 ball, keyingi o'rinlar -> 1 ball) */}
       <AnimatePresence>
         {matchResult?.isOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+          <div key="kiteshot-match-result" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
             <motion.div
               initial={{ scale: 0.85, opacity: 0, y: 20 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}

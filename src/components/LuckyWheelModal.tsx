@@ -428,7 +428,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+      <div key="lucky-wheel-backdrop" className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
         <motion.div
           initial={{ opacity: 0, scale: 0.92, y: 18 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -572,7 +572,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
                         const shortTxt = getSegmentShortText(seg);
 
                         return (
-                          <g key={seg.id || idx}>
+                          <g key={`lw_svg_seg_${seg.id || 's'}_${idx}`}>
                             <path
                               d={buildSegmentPath(idx, 172, 180, 180)}
                               fill={col.bg}
@@ -637,6 +637,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
               <AnimatePresence>
                 {wonResult !== null && (
                   <motion.div
+                    key="lucky-wheel-won-banner"
                     initial={{ scale: 0.7, opacity: 0, y: 10 }}
                     animate={{ scale: 1, opacity: 1, y: 0 }}
                     exit={{ scale: 0.8, opacity: 0 }}
@@ -753,7 +754,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {activeSegments.map((seg, i) => (
                       <div
-                        key={seg.id || i}
+                        key={`lw_pseg_${seg.id || 's'}_${i}`}
                         className="p-2 rounded-xl border bg-slate-900 border-slate-800 text-center font-mono font-bold text-[11px] text-sky-200 truncate"
                       >
                         {seg.label}
@@ -768,7 +769,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
                     <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
                       {editableSegments.map((seg, idx) => (
                         <div
-                          key={seg.id || idx}
+                          key={`lw_eseg_${seg.id || 's'}_${idx}`}
                           className="p-2 rounded-xl bg-slate-900 border border-slate-800 grid grid-cols-12 gap-1.5 items-center text-xs"
                         >
                           <span className="col-span-1 font-mono text-slate-400 font-bold">
@@ -899,9 +900,9 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">
-                      {[1, 2, 3, 5, 10].map((cnt) => (
+                      {[1, 2, 3, 5, 10].map((cnt, cIdx) => (
                         <button
-                          key={cnt}
+                          key={`lw_cnt_${cnt}_${cIdx}`}
                           type="button"
                           onClick={() => setGrantSpinsCount(cnt)}
                           className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold border ${
@@ -950,9 +951,9 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
                         ⏳ Ruxsat so'raganlar ({pendingWheelUsers.length}):
                       </div>
                       <div className="max-h-28 overflow-y-auto space-y-1.5">
-                        {pendingWheelUsers.map((pu) => (
+                        {pendingWheelUsers.map((pu, idx) => (
                           <div
-                            key={pu.id}
+                            key={`wheel_pu_${pu.id || 'u'}_${idx}`}
                             className="p-2 rounded-lg bg-slate-900 border border-amber-500/30 flex items-center justify-between gap-2 text-xs"
                           >
                             <span className="text-white font-bold truncate">
@@ -993,9 +994,9 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
                   </div>
                 ) : (
                   <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-                    {wheelConfig.recentSpins.slice(0, 10).map((rec) => (
+                    {wheelConfig.recentSpins.slice(0, 10).map((rec, idx) => (
                       <div
-                        key={rec.id}
+                        key={`wheel_rec_${rec.id || 'r'}_${idx}`}
                         className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between text-xs"
                       >
                         <div>

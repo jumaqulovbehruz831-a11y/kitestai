@@ -3098,9 +3098,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       Belgi (Emoji)
                     </label>
                     <div className="flex flex-wrap gap-1.5">
-                      {['📢', '🏆', '🛍️', '🧑‍🏫', '⚡', '⭐', '🚀', '🎁'].map((emoji) => (
+                      {['📢', '🏆', '🛍️', '🧑‍🏫', '⚡', '⭐', '🚀', '🎁'].map((emoji, idx) => (
                         <button
-                          key={emoji}
+                          key={`adm_notif_emo_${idx}`}
                           type="button"
                           onClick={() => setNotifIcon(emoji)}
                           className={`w-9 h-9 rounded-xl text-lg flex items-center justify-center border cursor-pointer ${
@@ -3595,9 +3595,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {mediaItems.map((item) => (
+                {mediaItems.map((item, idx) => (
                   <div
-                    key={item.id}
+                    key={`adm_media_${item.id || 'm'}_${idx}`}
                     className="rounded-xl bg-slate-950 border border-slate-800 hover:border-rose-500/40 p-4 space-y-3 transition-all flex flex-col justify-between"
                   >
                     <div className="space-y-2.5">
@@ -4118,9 +4118,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[430px] overflow-y-auto pr-1">
-                  {storeCertificates.map((sc) => (
+                  {storeCertificates.map((sc, idx) => (
                     <div
-                      key={sc.id}
+                      key={`adm_sc_${sc.id || 'sc'}_${idx}`}
                       className="p-4 rounded-xl bg-slate-950 border border-amber-500/40 flex flex-col justify-between gap-3"
                     >
                       <div className="flex items-start gap-3">
@@ -4274,11 +4274,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
-                    {perfectSubmissions.map((sub) => {
+                    {perfectSubmissions.map((sub, idx) => {
                       const owner = users.find((u) => u.id === sub.userId);
                       return (
                         <div
-                          key={sub.id}
+                          key={`adm_perf_sub_${sub.id || 's'}_${idx}`}
                           className="p-4 rounded-xl bg-slate-950 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
                           <div>
@@ -4470,12 +4470,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div className="space-y-3">
-                {creatorsList.map((creator) => {
+                {creatorsList.map((creator, idx) => {
                   const isMainAdmin =
                     creator.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
                   return (
                     <div
-                      key={creator.id}
+                      key={`adm_creator_${creator.id || 'cr'}_${idx}`}
                       className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
                       <div className="space-y-1">
@@ -5108,9 +5108,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             <div className="lg:col-span-7 space-y-3">
-              {contests.map((c) => (
+              {contests.map((c, idx) => (
                 <div
-                  key={c.id}
+                  key={`adm_contest_${c.id || 'c'}_${idx}`}
                   className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                 >
                   <div className="space-y-1.5">
@@ -5473,8 +5473,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white font-mono"
                 >
                   <option value="auto">Avtomatik (Ball bo&apos;yicha)</option>
-                  {RANK_CLASS_LIST.map((rc) => (
-                    <option key={rc} value={rc}>
+                  {RANK_CLASS_LIST.map((rc, idx) => (
+                    <option key={`adm_rc_${rc}_${idx}`} value={rc}>
                       Daraja: {rc}
                     </option>
                   ))}
@@ -5802,9 +5802,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Tezkor Shabloni Tanlang:
               </label>
               <div className="flex flex-wrap gap-2">
-                {[+20, +50, +100, +200, -20, -50].map((d) => (
+                {[+20, +50, +100, +200, -20, -50].map((d, idx) => (
                   <button
-                    key={d}
+                    key={`adm_delta_${d}_${idx}`}
                     type="button"
                     onClick={() => setAdjustCodingDelta(d)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${

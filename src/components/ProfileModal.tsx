@@ -389,7 +389,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 overflow-y-auto bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+      <div key="profile-modal-backdrop" className="fixed inset-0 z-50 overflow-y-auto bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -618,12 +618,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   { id: 'boshqaruv', label: 'Boshqaruv & Tahrirlash', icon: Edit3 },
                   { id: 'sertifikatlar', label: 'Sertifikatlar', icon: Award },
                 ] as const
-              ).map((tab) => {
+              ).map((tab, tIdx) => {
                 const Icon = tab.icon;
                 const isActive = activeTab === tab.id;
                 return (
                   <button
-                    key={tab.id}
+                    key={`prof_tab_${tab.id}_${tIdx}`}
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
                     className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
@@ -897,8 +897,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       }}
                       className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-400"
                     >
-                      {REGIONS_LIST.map((r) => (
-                        <option key={r} value={r}>
+                      {REGIONS_LIST.map((r, rIdx) => (
+                        <option key={`prof_reg_${r}_${rIdx}`} value={r}>
                           {r}
                         </option>
                       ))}
@@ -912,8 +912,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       onChange={(e) => setDistrict(e.target.value)}
                       className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-400"
                     >
-                      {(UZBEKISTAN_LOCATIONS[region] || []).map((d) => (
-                        <option key={d} value={d}>
+                      {(UZBEKISTAN_LOCATIONS[region] || []).map((d, dIdx) => (
+                        <option key={`prof_dist_${d}_${dIdx}`} value={d}>
                           {d}
                         </option>
                       ))}

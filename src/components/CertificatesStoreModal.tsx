@@ -522,7 +522,7 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+      <div key="certs-store-modal-backdrop" className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
         <motion.div
           initial={{ opacity: 0, scale: 0.9, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -534,6 +534,7 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
           <AnimatePresence>
             {ceremonyActive && ceremonyStoreCert && (
               <motion.div
+                key={`certs_ceremony_${ceremonyStoreCert.id || 'active'}`}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -875,7 +876,7 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
 
               {/* Star Rank Items Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {starRankItems.map((item) => {
+                {starRankItems.map((item, idx) => {
                   const sColor: StarColor = item.starColor || 'blue';
                   const meta = STAR_COLOR_META[sColor] || STAR_COLOR_META.blue;
                   const mult = item.multiplier || meta.multiplier || 1;
@@ -891,7 +892,7 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
 
                   return (
                     <div
-                      key={item.id}
+                      key={`star_rank_${item.id || 'sr'}_${idx}`}
                       className={`p-5 rounded-2xl border-2 flex flex-col justify-between gap-4 transition-all ${
                         isCurrentActive
                           ? 'bg-gradient-to-br from-emerald-950/40 via-slate-950 to-slate-900 border-emerald-400 shadow-lg shadow-emerald-500/15'
@@ -1025,11 +1026,11 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {wheelAndCoinItems.map((item) => {
+                {wheelAndCoinItems.map((item, idx) => {
                   const isWheel = item.category === 'wheel_spin';
                   return (
                     <div
-                      key={item.id}
+                      key={`wheel_coin_${item.id || 'w'}_${idx}`}
                       className="p-5 rounded-2xl bg-slate-950 border-2 border-slate-800 hover:border-fuchsia-500/50 flex flex-col justify-between gap-4 transition-all"
                     >
                       <div className="space-y-2.5">
@@ -1110,7 +1111,7 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
           {activeTab === 'store' && (
             <div className="p-6 space-y-5 max-h-[72vh] overflow-y-auto">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {storeCertificates.map((cert) => {
+                {storeCertificates.map((cert, idx) => {
                   const ownedObj = myPurchasedCerts.find(
                     (p) => p.storeCertificateId === cert.id
                   );
@@ -1126,7 +1127,7 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
 
                   return (
                     <div
-                      key={cert.id}
+                      key={`store_cert_${cert.id || 'c'}_${idx}`}
                       className={`p-5 rounded-2xl border-2 flex flex-col justify-between gap-4 transition-all ${
                         ownedObj
                           ? 'bg-gradient-to-br from-emerald-950/30 via-slate-950 to-slate-900 border-emerald-500/60'

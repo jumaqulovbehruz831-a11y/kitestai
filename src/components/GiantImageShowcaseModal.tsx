@@ -190,7 +190,7 @@ export const GiantImageShowcaseModal: React.FC<GiantImageShowcaseModalProps> = (
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-2xl flex flex-col justify-between text-white select-none">
+      <div key="giant-showcase-backdrop" className="fixed inset-0 z-50 bg-black/95 backdrop-blur-2xl flex flex-col justify-between text-white select-none">
         {/* Top Control Bar */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-white/10 bg-black/40 backdrop-blur-md z-20">
           <div className="flex items-center gap-3">
@@ -311,9 +311,9 @@ export const GiantImageShowcaseModal: React.FC<GiantImageShowcaseModalProps> = (
             { id: 'contest', label: '🏆 Olimpiadalar & Hakamlar' },
             { id: 'platform', label: '🚀 Platforma & 3D Kiteshot' },
             { id: 'event', label: '📸 Talabalar & Yutuqlar' },
-          ].map((cat) => (
+          ].map((cat, cIdx) => (
             <button
-              key={cat.id}
+              key={`gs_cat_${cat.id}_${cIdx}`}
               type="button"
               onClick={() => {
                 setSelectedCategory(cat.id);
@@ -391,7 +391,7 @@ export const GiantImageShowcaseModal: React.FC<GiantImageShowcaseModalProps> = (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
               {filteredImages.map((img, idx) => (
                 <div
-                  key={img.id}
+                  key={`showcase_img_${img.id || 'img'}_${idx}`}
                   onClick={() => {
                     setCurrentIndex(idx);
                     setViewMode('lightbox');
@@ -448,7 +448,7 @@ export const GiantImageShowcaseModal: React.FC<GiantImageShowcaseModalProps> = (
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {filteredImages.slice(0, 8).map((img, idx) => (
               <button
-                key={`thumb_${img.id}`}
+                key={`thumb_${img.id || 'img'}_${idx}`}
                 type="button"
                 onClick={() => {
                   setCurrentIndex(idx);

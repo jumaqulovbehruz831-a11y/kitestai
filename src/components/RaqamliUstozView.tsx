@@ -490,7 +490,7 @@ export const RaqamliUstozView: React.FC<RaqamliUstozViewProps> = ({
                   const isSelected = simSelectedOpt === oIdx;
                   return (
                     <button
-                      key={oIdx}
+                      key={`ru_sim_opt_${simQuestionIdx}_${oIdx}`}
                       type="button"
                       onClick={() => setSimSelectedOpt(oIdx)}
                       className={`w-full p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer font-sans ${
@@ -738,7 +738,7 @@ export const RaqamliUstozView: React.FC<RaqamliUstozViewProps> = ({
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   {currentRoom.participants.map((p, idx) => (
                     <span
-                      key={idx}
+                      key={`ru_wait_p_${p.userId || 'u'}_${idx}`}
                       className="px-3 py-1.5 rounded-full bg-slate-900 border border-slate-700 text-xs font-bold text-white flex items-center gap-1.5 shadow-sm"
                     >
                       <span>{p.avatarEmoji || '🎓'}</span>
@@ -831,6 +831,7 @@ export const RaqamliUstozView: React.FC<RaqamliUstozViewProps> = ({
               <AnimatePresence>
                 {activeCard && (
                   <motion.div
+                    key="ru-active-card"
                     initial={{ opacity: 0, y: 20 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 20 }}
@@ -877,7 +878,7 @@ export const RaqamliUstozView: React.FC<RaqamliUstozViewProps> = ({
 
                         return (
                           <button
-                            key={optIdx}
+                            key={`ru_play_opt_${activeCard.id}_${optIdx}`}
                             type="button"
                             disabled={selectedOption !== null}
                             onClick={() => handleAnswerCard(optIdx)}

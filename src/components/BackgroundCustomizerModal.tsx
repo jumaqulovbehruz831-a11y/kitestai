@@ -386,7 +386,7 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+      <div key="bg-customizer-backdrop" className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
         <motion.div
           initial={{ opacity: 0, scale: 0.94, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -397,9 +397,9 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
           {/* Floating Emoji Bursts Overlay */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden z-40">
             <AnimatePresence>
-              {floatingBursts.map((b) => (
+              {floatingBursts.map((b, idx) => (
                 <motion.div
-                  key={b.id}
+                  key={`bg_burst_${b.id || 'b'}_${idx}`}
                   initial={{ opacity: 1, y: 420, x: `${b.x}%`, scale: 0.7 }}
                   animate={{ opacity: 0, y: 30, scale: 1.4 }}
                   exit={{ opacity: 0 }}
@@ -732,9 +732,9 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
                         </span>
                       </div>
                       <div className="grid grid-cols-4 gap-1.5">
-                        {[95, 100, 105, 110].map((scale) => (
+                        {[95, 100, 105, 110].map((scale, sIdx) => (
                           <button
-                            key={scale}
+                            key={`bg_scale_${scale}_${sIdx}`}
                             type="button"
                             onClick={() => {
                               onChangeConfig({ ...config, fontScale: scale });
@@ -760,12 +760,12 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
                     3. Tayyor Zamonaviy Fonlar To&apos;plami
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    {BACKGROUND_PRESETS.map((preset) => {
+                    {BACKGROUND_PRESETS.map((preset, idx) => {
                       const isSelected =
                         config.mode === 'preset' && config.presetId === preset.id;
                       return (
                         <button
-                          key={preset.id}
+                          key={`bg_preset_${preset.id}_${idx}`}
                           type="button"
                           onClick={() => {
                             playKitestSound('click', soundEnabled);
@@ -825,9 +825,9 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-                    {emotions.map((item) => (
+                    {emotions.map((item, idx) => (
                       <motion.button
-                        key={item.id}
+                        key={`bg_emo_${item.id || 'e'}_${idx}`}
                         type="button"
                         whileHover={{ scale: 1.04, y: -2 }}
                         whileTap={{ scale: 0.94 }}
@@ -861,11 +861,11 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    {TEXT_EFFECT_PRESETS.map((preset) => {
+                    {TEXT_EFFECT_PRESETS.map((preset, idx) => {
                       const active = textEffect === preset.id;
                       return (
                         <button
-                          key={preset.id}
+                          key={`txt_fx_${preset.id}_${idx}`}
                           type="button"
                           onClick={() => {
                             playKitestSound('click', soundEnabled);
@@ -908,9 +908,9 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
                         { id: 'slow', label: 'Sekin' },
                         { id: 'normal', label: "O'rtacha" },
                         { id: 'fast', label: 'Tezkor' },
-                      ].map((spd) => (
+                      ].map((spd, spIdx) => (
                         <button
-                          key={spd.id}
+                          key={`bg_spd_${spd.id}_${spIdx}`}
                           type="button"
                           onClick={() =>
                             onChangeConfig({

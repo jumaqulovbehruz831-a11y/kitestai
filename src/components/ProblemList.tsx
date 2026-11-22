@@ -218,9 +218,9 @@ export const ProblemList: React.FC<ProblemListProps> = ({
                 id: 'unsolved',
                 label: `Yechilmagan (${Math.max(0, tests.length - solvedTestIds.size)})`,
               },
-            ].map((tab) => (
+            ].map((tab, idx) => (
               <button
-                key={tab.id}
+                key={`pl_status_${tab.id}_${idx}`}
                 type="button"
                 onClick={() => setStatusFilter(tab.id as any)}
                 className={`py-1.5 px-3 rounded-xl text-xs font-bold transition-all ${

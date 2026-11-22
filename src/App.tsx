@@ -37,6 +37,7 @@ import { KitestAIGeminiAssistant } from './components/KitestAIGeminiAssistant';
 import { StoreShopView } from './components/StoreShopView';
 import { KitestGramView } from './components/KitestGramView';
 import { RaqamliUstozView } from './components/RaqamliUstozView';
+import { GoogleWorkspaceHubView } from './components/GoogleWorkspaceHubView';
 import { CurrencyExchangeModal } from './components/CurrencyExchangeModal';
 import {
   StudyPlansView,
@@ -54,7 +55,11 @@ import {
   DEFAULT_BG_CONFIG,
   BACKGROUND_PRESETS,
 } from './components/BackgroundCustomizerModal';
-import { signInWithRealGooglePopup } from './firebase';
+import {
+  signInWithRealGooglePopup,
+  signOutGoogleAccount,
+  getGoogleAuthErrorMessage,
+} from './firebase';
 import { getClientState } from './services/clientApiInterceptor';
 import {
   KitestKiteLogo,
@@ -136,6 +141,7 @@ import {
   Image as ImageIcon,
   ShoppingBag,
   Code2,
+  Cloud,
 } from 'lucide-react';
 
 const AUTH_STORAGE_KEY = 'kitest_clean_user_v3';
@@ -176,6 +182,7 @@ export const TAB_TO_HASH: Record<NavTab, string> = {
   gameball: '#/kiteshot',
   shop: '#/shop',
   raqamli_ustoz: '#/mentor',
+  workspace: '#/workspace',
   auth_portal: '#/portal',
 };
 
@@ -215,6 +222,7 @@ export const HASH_TO_TAB: Record<string, NavTab> = {
   '#/gameball': 'gameball',
   '#/shop': 'shop',
   '#/mentor': 'raqamli_ustoz',
+  '#/workspace': 'workspace',
   '#/portal': 'auth_portal',
 };
 
@@ -277,6 +285,21 @@ function stopIncomingCallRingtone() {
   }
 }
 
+function dedupeList<T>(items: unknown, getKey: (item: T) => string | undefined | null): T[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of items as T[]) {
+    const k = getKey(item);
+    if (k) {
+      if (seen.has(k)) continue;
+      seen.add(k);
+    }
+    result.push(item);
+  }
+  return result;
+}
+
 export default function App() {
   const [currentTab, setCurrentTab] = useState<NavTab>('home');
   const [selectedTest, setSelectedTest] = useState<TestItem | null>(null);
@@ -293,14 +316,19 @@ export default function App() {
     "⚠️ Xavfsizlik ogohlantiruvi: Ushbu hisobga boshqa qurilmadan kirildi. Bir vaqtning o'zida ikkita kishi bitta hisobdan foydalana olmaydi!"
   );
 
-  // Theme state: read saved theme or default to cosmic dark
+  // Theme state: read saved theme or default to clean Mohirdev light mode
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
       if (saved === 'light' || saved === 'dark') return saved;
     } catch {}
-    return 'dark';
+    return 'light';
   });
+
+  // Sync Tailwind v4 `.dark` class on <html> root with active theme state
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   // User-customizable Dashboard & Platform Background State
   const [bgConfig, setBgConfig] = useState<CustomBackgroundConfig>(() => {
@@ -310,7 +338,7 @@ export default function App() {
         return { ...DEFAULT_BG_CONFIG, ...JSON.parse(saved) };
       }
     } catch {}
-    return DEFAULT_BG_CONFIG;
+    return { ...DEFAULT_BG_CONFIG, presetId: 'clean-light' };
   });
 
   const [isBgCustomizerOpen, setIsBgCustomizerOpen] = useState(false);
@@ -331,11 +359,11 @@ export default function App() {
   };
 
   const handleResetBgConfig = () => {
-    setBgConfig(DEFAULT_BG_CONFIG);
-    setTheme('dark');
+    setBgConfig({ ...DEFAULT_BG_CONFIG, presetId: 'clean-light' });
+    setTheme('light');
     try {
       localStorage.removeItem(BG_CONFIG_STORAGE_KEY);
-      localStorage.setItem(THEME_STORAGE_KEY, 'dark');
+      localStorage.setItem(THEME_STORAGE_KEY, 'light');
     } catch {}
   };
 
@@ -380,50 +408,46 @@ export default function App() {
   }, []);
 
   const [users, setUsers] = useState<User[]>(() =>
-    Array.isArray(initialClientState.users) ? initialClientState.users : []
+    dedupeList<User>(initialClientState.users, (u) => u?.id)
   );
   const [tests, setTests] = useState<TestItem[]>(() =>
-    Array.isArray(initialClientState.tests) ? initialClientState.tests : []
+    dedupeList<TestItem>(initialClientState.tests, (t) => t?.id)
   );
   const [submissions, setSubmissions] = useState<Submission[]>(() =>
-    Array.isArray(initialClientState.submissions) ? initialClientState.submissions : []
+    dedupeList<Submission>(initialClientState.submissions, (s) => s?.id)
   );
   const [contests, setContests] = useState<Contest[]>(() =>
-    Array.isArray(initialClientState.contests) ? initialClientState.contests : []
+    dedupeList<Contest>(initialClientState.contests, (c) => c?.id)
   );
   const [courses, setCourses] = useState<CourseItem[]>(() =>
-    Array.isArray(initialClientState.courses) ? initialClientState.courses : []
+    dedupeList<CourseItem>(initialClientState.courses, (c) => c?.id)
   );
   const [studyPlans, setStudyPlans] = useState<StudyPlan[]>(() =>
-    Array.isArray(initialClientState.studyPlans) ? initialClientState.studyPlans : []
+    dedupeList<StudyPlan>(initialClientState.studyPlans, (p) => p?.id)
   );
   const [algorithms, setAlgorithms] = useState<AlgorithmTopic[]>(() =>
-    Array.isArray(initialClientState.algorithms) ? initialClientState.algorithms : []
+    dedupeList<AlgorithmTopic>(initialClientState.algorithms, (a) => a?.id)
   );
   const [classrooms, setClassrooms] = useState<Classroom[]>(() =>
-    Array.isArray(initialClientState.classrooms) ? initialClientState.classrooms : []
+    dedupeList<Classroom>(initialClientState.classrooms, (c) => c?.id)
   );
   const [blogs, setBlogs] = useState<BlogPost[]>(() =>
-    Array.isArray(initialClientState.blogs) ? initialClientState.blogs : []
+    dedupeList<BlogPost>(initialClientState.blogs, (b) => b?.id)
   );
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>(() =>
-    Array.isArray(initialClientState.teamMembers) ? initialClientState.teamMembers : []
+    dedupeList<TeamMember>(initialClientState.teamMembers, (m) => m?.id)
   );
   const [books, setBooks] = useState<Book3DItem[]>(() =>
-    Array.isArray(initialClientState.books) ? initialClientState.books : []
+    dedupeList<Book3DItem>(initialClientState.books, (b) => b?.id)
   );
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
   const [storeCertificates, setStoreCertificates] = useState<StoreCertificate[]>(() =>
-    Array.isArray(initialClientState.storeCertificates)
-      ? initialClientState.storeCertificates
-      : []
+    dedupeList<StoreCertificate>(initialClientState.storeCertificates, (c) => c?.id)
   );
   const [purchasedCertificates, setPurchasedCertificates] = useState<
     UserPurchasedCertificate[]
   >(() =>
-    Array.isArray(initialClientState.purchasedCertificates)
-      ? initialClientState.purchasedCertificates
-      : []
+    dedupeList<UserPurchasedCertificate>(initialClientState.purchasedCertificates, (p) => p?.id)
   );
   const [wheelConfig, setWheelConfig] = useState<PlatformWheelConfig>(() =>
     initialClientState.wheelConfig || {
@@ -435,13 +459,16 @@ export default function App() {
     }
   );
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    Array.isArray(initialClientState.messages) ? initialClientState.messages : []
+    dedupeList<ChatMessage>(initialClientState.messages, (m) => m?.id)
   );
   const [chatGroups, setChatGroups] = useState<ChatGroup[]>(() =>
-    Array.isArray(initialClientState.chatGroups) ? initialClientState.chatGroups : []
+    dedupeList<ChatGroup>(initialClientState.chatGroups, (g) => g?.id)
   );
   const [onlineUsers, setOnlineUsers] = useState<OnlinePresenceUser[]>(() =>
-    Array.isArray(initialClientState.onlineUsers) ? initialClientState.onlineUsers : []
+    dedupeList<OnlinePresenceUser>(
+      initialClientState.onlineUsers,
+      (u) => u?.userId || (u as any)?.id
+    )
   );
   const [screenshotProtectionEnabled, setScreenshotProtectionEnabled] =
     useState<boolean>(true);
@@ -557,6 +584,8 @@ export default function App() {
   // Separate Modals
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [landingGoogleLoading, setLandingGoogleLoading] = useState(false);
+  const [landingGoogleError, setLandingGoogleError] = useState('');
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isRegionsModalOpen, setIsRegionsModalOpen] = useState(false);
@@ -627,61 +656,90 @@ export default function App() {
     []
   );
 
+  const dedupeByKey = useCallback(<T,>(items: T[], getKey: (item: T) => string | undefined | null): T[] => {
+    const seen = new Set<string>();
+    const result: T[] = [];
+    for (const item of items) {
+      const k = getKey(item);
+      if (k) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+      }
+      result.push(item);
+    }
+    return result;
+  }, []);
+
   const fetchPlatformState = useCallback(async () => {
     try {
       const res = await fetch('/api/state');
       if (!res.ok) return;
       const data = await res.json();
 
-      const serverUsers: User[] = Array.isArray(data.users) ? data.users : [];
-      const serverTests: TestItem[] = Array.isArray(data.tests) ? data.tests : [];
-      const serverSubmissions: Submission[] = Array.isArray(data.submissions)
-        ? data.submissions
-        : [];
-      const serverContests: Contest[] = Array.isArray(data.contests)
-        ? data.contests
-        : [];
-      const serverCourses: CourseItem[] = Array.isArray(data.courses)
-        ? data.courses
-        : [];
-      const serverStudyPlans: StudyPlan[] = Array.isArray(data.studyPlans)
-        ? data.studyPlans
-        : [];
-      const serverAlgorithms: AlgorithmTopic[] = Array.isArray(data.algorithms)
-        ? data.algorithms
-        : [];
-      const serverClassrooms: Classroom[] = Array.isArray(data.classrooms)
-        ? data.classrooms
-        : [];
-      const serverBlogs: BlogPost[] = Array.isArray(data.blogs)
-        ? data.blogs
-        : [];
-      const serverTeamMembers: TeamMember[] = Array.isArray(data.teamMembers)
-        ? data.teamMembers
-        : [];
-      const serverBooks: Book3DItem[] = Array.isArray(data.books)
-        ? data.books
-        : [];
-      const serverStoreCertificates: StoreCertificate[] = Array.isArray(
-        data.storeCertificates
-      )
-        ? data.storeCertificates
-        : [];
-      const serverPurchasedCertificates: UserPurchasedCertificate[] =
-        Array.isArray(data.purchasedCertificates)
-          ? data.purchasedCertificates
-          : [];
-      const serverMessages: ChatMessage[] = Array.isArray(data.messages)
-        ? data.messages
-        : [];
-      const serverChatGroups: ChatGroup[] = Array.isArray(data.chatGroups)
-        ? data.chatGroups
-        : [];
-      const serverOnlineUsers: OnlinePresenceUser[] = Array.isArray(
-        data.onlineUsers
-      )
-        ? data.onlineUsers
-        : [];
+      const serverUsers: User[] = dedupeByKey(
+        Array.isArray(data.users) ? data.users : [],
+        (u) => u?.id
+      );
+      const serverTests: TestItem[] = dedupeByKey(
+        Array.isArray(data.tests) ? data.tests : [],
+        (t) => t?.id
+      );
+      const serverSubmissions: Submission[] = dedupeByKey(
+        Array.isArray(data.submissions) ? data.submissions : [],
+        (s) => s?.id
+      );
+      const serverContests: Contest[] = dedupeByKey(
+        Array.isArray(data.contests) ? data.contests : [],
+        (c) => c?.id
+      );
+      const serverCourses: CourseItem[] = dedupeByKey(
+        Array.isArray(data.courses) ? data.courses : [],
+        (c) => c?.id
+      );
+      const serverStudyPlans: StudyPlan[] = dedupeByKey(
+        Array.isArray(data.studyPlans) ? data.studyPlans : [],
+        (p) => p?.id
+      );
+      const serverAlgorithms: AlgorithmTopic[] = dedupeByKey(
+        Array.isArray(data.algorithms) ? data.algorithms : [],
+        (a) => a?.id
+      );
+      const serverClassrooms: Classroom[] = dedupeByKey(
+        Array.isArray(data.classrooms) ? data.classrooms : [],
+        (c) => c?.id
+      );
+      const serverBlogs: BlogPost[] = dedupeByKey(
+        Array.isArray(data.blogs) ? data.blogs : [],
+        (b) => b?.id
+      );
+      const serverTeamMembers: TeamMember[] = dedupeByKey(
+        Array.isArray(data.teamMembers) ? data.teamMembers : [],
+        (m) => m?.id
+      );
+      const serverBooks: Book3DItem[] = dedupeByKey(
+        Array.isArray(data.books) ? data.books : [],
+        (b) => b?.id
+      );
+      const serverStoreCertificates: StoreCertificate[] = dedupeByKey(
+        Array.isArray(data.storeCertificates) ? data.storeCertificates : [],
+        (c) => c?.id
+      );
+      const serverPurchasedCertificates: UserPurchasedCertificate[] = dedupeByKey(
+        Array.isArray(data.purchasedCertificates) ? data.purchasedCertificates : [],
+        (p) => p?.id
+      );
+      const serverMessages: ChatMessage[] = dedupeByKey(
+        Array.isArray(data.messages) ? data.messages : [],
+        (m) => m?.id
+      );
+      const serverChatGroups: ChatGroup[] = dedupeByKey(
+        Array.isArray(data.chatGroups) ? data.chatGroups : [],
+        (g) => g?.id
+      );
+      const serverOnlineUsers: OnlinePresenceUser[] = dedupeByKey(
+        Array.isArray(data.onlineUsers) ? data.onlineUsers : [],
+        (u) => u?.userId || (u as any)?.id
+      );
 
       setUsers(serverUsers);
       setTests(serverTests);
@@ -735,7 +793,7 @@ export default function App() {
                 setCurrentUser(syncData.user);
               }
               if (Array.isArray(syncData?.users)) {
-                setUsers(syncData.users);
+                setUsers(dedupeList<User>(syncData.users, (u) => u?.id));
               }
             })
             .catch(() => {});
@@ -749,7 +807,7 @@ export default function App() {
     fetchPlatformState();
   }, [fetchPlatformState]);
 
-  const handleAuthSuccess = (user: User, allUsers?: User[]) => {
+  const handleAuthSuccess = (user: User, allUsers?: User[], sessionToken?: string) => {
     playKitestSound('success', soundEnabled);
     setCurrentUser(user);
     setHasEnteredPortal(true);
@@ -760,12 +818,15 @@ export default function App() {
       } else {
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
       }
+      if (sessionToken) {
+        sessionStorage.setItem('kitest_session_token', sessionToken);
+      }
       sessionStorage.setItem('kitest_entered_session_v1', 'true');
     } catch {}
     if (!user.isIncognito) {
       setUsers((prev) => {
         if (Array.isArray(allUsers) && allUsers.length > 0) {
-          return allUsers;
+          return dedupeList<User>(allUsers, (u) => u?.id);
         }
         const exists = prev.some(
           (u) =>
@@ -834,14 +895,53 @@ export default function App() {
     setCurrentUser(null);
     setAdminPasscode('');
     setHasEnteredPortal(false);
+    void signOutGoogleAccount();
     try {
       localStorage.removeItem(AUTH_STORAGE_KEY);
+      sessionStorage.removeItem('kitest_session_token');
       sessionStorage.removeItem(ADMIN_PASSCODE_STORAGE_KEY);
       sessionStorage.removeItem('kitest_entered_session_v1');
     } catch {}
     setSelectedTest(null);
     setAuthPortalMode('login');
     setCurrentTab('home');
+  };
+
+  const handleDirectGoogleSignIn = async () => {
+    if (landingGoogleLoading) return;
+    playKitestSound('click', soundEnabled);
+    setLandingGoogleError('');
+    setLandingGoogleLoading(true);
+    try {
+      const verifiedGoogle = await signInWithRealGooglePopup();
+      const res = await fetch('/api/auth/google-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: verifiedGoogle.email,
+          name: verifiedGoogle.name,
+          avatarUrl: verifiedGoogle.photoURL,
+          idToken: verifiedGoogle.idToken,
+          googleUid: verifiedGoogle.uid,
+          institution: 'Google Account Foydalanuvchisi',
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.user) {
+        handleAuthSuccess(
+          data.user,
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken
+        );
+      } else {
+        setLandingGoogleError(data.error || 'Google orqali kirishda xatolik yuz berdi.');
+      }
+    } catch (err: unknown) {
+      const parsed = getGoogleAuthErrorMessage(err);
+      setLandingGoogleError(parsed.message);
+    } finally {
+      setLandingGoogleLoading(false);
+    }
   };
 
   const handleSelectTest = (test: TestItem) => {
@@ -1013,7 +1113,9 @@ export default function App() {
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data.onlineUsers)) {
-            setOnlineUsers(data.onlineUsers);
+            setOnlineUsers(
+              dedupeByKey(data.onlineUsers, (u: any) => u?.userId || u?.id)
+            );
           }
         }
       } catch {}
@@ -1326,6 +1428,9 @@ export default function App() {
               setAuthMode(mode);
               setIsAuthOpen(true);
             }}
+            onGoogleSignIn={handleDirectGoogleSignIn}
+            googleLoading={landingGoogleLoading}
+            googleError={landingGoogleError}
             onOpenFaceId={() => setIsFaceScannerOpen(true)}
             onOpenIncognito={() => {
               const incognitoUser: User = {
@@ -1371,113 +1476,80 @@ export default function App() {
             />
           )}
 
-          {/* LEFT SIDEBAR: Always on the left, never stacked above the page */}
+          {/* LEFT SIDEBAR: Clean Mohirdev Dual-Theme Navigation */}
           {sidebarOpen && (
-            <aside className="fixed sm:static inset-y-0 left-0 w-64 shrink-0 bg-[#070b18] border-r border-indigo-500/20 flex flex-col h-screen overflow-y-auto z-40 select-none shadow-[4px_0_24px_rgba(0,0,0,0.5)]">
-              {/* Brand Header matching Image 2: 3D K Logo + KITEST + Ta'lim platformasi */}
-              <div className="h-16 px-4 border-b border-indigo-500/20 flex items-center justify-between gap-2 shrink-0 bg-[#090f22]/70">
-                <div
-                  onClick={() => navigateTab('auth_portal')}
-                  className="flex items-center gap-2.5 cursor-pointer group"
-                  title="Portal (1-rasm) sahifasiga o'tish"
+            <aside className="fixed sm:static inset-y-0 left-0 w-64 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-screen overflow-y-auto z-40 select-none">
+              {/* Brand Header */}
+              <div className="h-16 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigateTab('home')}
+                  className="flex items-center gap-2.5 cursor-pointer text-left"
+                  title="Bosh sahifa"
                 >
-                  <KitestKiteLogo size={36} variant="flying" />
-                  <div className="flex flex-col">
-                    <span className="text-xl font-black tracking-tight text-white leading-none">
-                      KITEST
-                    </span>
-                    <span className="text-[10px] font-bold text-slate-400 leading-tight mt-0.5">
-                      Ta'lim platformasi
-                    </span>
-                  </div>
-                </div>
+                  <KitestKiteLogo size={34} showWordmark={true} showSlogan={true} />
+                </button>
                 <button
                   type="button"
                   onClick={() => setSidebarOpen(false)}
-                  className="p-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-indigo-500/20 cursor-pointer"
+                  className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer"
                   title="Menyuni yopish"
                 >
                   <PanelLeftClose className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-3.5 space-y-3.5 flex-1 overflow-y-auto">
-                {/* User Profile Card (Matching Image 2) */}
+              <div className="p-3.5 space-y-4 flex-1 overflow-y-auto">
+                {/* User Profile Card */}
                 {currentUser ? (
-                  <div className="p-3 rounded-2xl bg-[#0c1329]/90 border border-indigo-500/30 space-y-2.5 shadow-md">
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
                     <div className="flex items-center gap-3">
-                      <div className="relative">
-                        <img
-                          src={currentUser.avatarUrl || KIDTEST_LOGO_DATA_URL}
-                          alt={currentUser.name}
-                          onClick={() => setIsProfileOpen(true)}
-                          onError={(e) => {
-                            (e.currentTarget as HTMLImageElement).src = KIDTEST_LOGO_DATA_URL;
-                          }}
-                          className="w-12 h-12 rounded-full object-cover border-2 border-indigo-400 shadow-md cursor-pointer"
-                        />
-                        <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-gradient-to-r from-purple-600 to-pink-600 text-white text-[9px] font-black flex items-center gap-0.5 shadow-xs">
-                          👑 Pro
-                        </span>
-                      </div>
+                      <img
+                        src={currentUser.avatarUrl || KIDTEST_LOGO_DATA_URL}
+                        alt={currentUser.name}
+                        referrerPolicy="no-referrer"
+                        onClick={() => setIsProfileOpen(true)}
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).src = KIDTEST_LOGO_DATA_URL;
+                        }}
+                        className="w-11 h-11 rounded-full object-cover border border-slate-200 dark:border-slate-700 cursor-pointer shrink-0"
+                      />
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-black text-white truncate flex items-center gap-1">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {currentUser.name}
                         </div>
-                        <div className="flex items-center gap-2 text-[11px] font-mono font-bold mt-0.5">
-                          <span className="text-amber-400">⭐ {currentUser.totalScore ?? 996590}</span>
-                          <span className="text-amber-300">🪙 {currentUser.coins ?? 10000000}</span>
+                        <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums font-semibold mt-0.5 text-slate-600 dark:text-slate-300">
+                          <span>{(currentUser.totalScore ?? 0).toLocaleString()} ball</span>
+                          <span>·</span>
+                          <span>{(currentUser.coins ?? 0).toLocaleString()} coin</span>
                         </div>
-                        <div className="text-[11px] text-purple-300 font-bold flex items-center gap-1 mt-0.5">
-                          <span>🛡️ {currentUser.stars ?? 20} ★</span>
-                          <span className="text-slate-400">➔</span>
+                        <div className="text-[11px] text-blue-600 dark:text-sky-400 font-medium mt-0.5">
+                          {currentUser.rankClass || 'A'} daraja · {currentUser.stars ?? 0} yulduz
                         </div>
                       </div>
                     </div>
 
-                    {/* Profilni tahrirlash Button */}
                     <button
                       type="button"
                       onClick={() => setIsProfileOpen(true)}
-                      className="w-full py-1.5 px-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-200 border border-indigo-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs"
+                      className="w-full py-1.5 px-3 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer"
                     >
-                      <span>✏️</span>
-                      <span>Profilni tahrirlash</span>
+                      Profilni tahrirlash
                     </button>
                   </div>
-                ) : null}
-
-                {/* + Face ID Bilan Kirish Glowing Button (Matching Image 2) */}
-                <button
-                  type="button"
-                  onClick={() => setIsFaceScannerOpen(true)}
-                  className="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-blue-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(6,182,212,0.4)] transition-all cursor-pointer hover:scale-102"
-                >
-                  <ScanFace className="w-4 h-4 text-white" />
-                  <span>+ Face ID Bilan Kirish</span>
-                </button>
-
-                {/* Guest / Visitor Quick Sign-In Card */}
-                {!currentUser && (
-                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2.5">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sm font-bold text-sky-300">
-                        KT
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-white truncate">
-                          Mehmon rejimi
-                        </div>
-                        <div className="text-[10px] text-slate-400 truncate">
-                          Testlar va natijalarni saqlash
-                        </div>
-                      </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">
+                      Mehmon rejimi
                     </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Test natijalari va yutuqlarni saqlash uchun hisobingizga kiring.
+                    </p>
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
                         onClick={() => openDedicatedAuthPage('login')}
-                        className="py-1.5 px-2 rounded-lg bg-white hover:bg-slate-100 text-slate-950 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
+                        className="py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center justify-center gap-1 cursor-pointer"
                       >
                         <LogIn className="w-3 h-3" />
                         <span>Kirish</span>
@@ -1485,303 +1557,209 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => openDedicatedAuthPage('register')}
-                        className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs flex items-center justify-center gap-1 border border-slate-700 cursor-pointer"
+                        className="py-1.5 px-2 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1 border border-slate-200 dark:border-slate-700 cursor-pointer"
                       >
                         <UserPlus className="w-3 h-3" />
                         <span>Ro&apos;yxatdan</span>
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode('login');
-                        setIsAuthOpen(true);
-                      }}
-                      className="w-full py-1.5 px-2 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/70 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ScanFace className="w-3.5 h-3.5" />
-                      <span>Face ID orqali kirish</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          let email = '';
-                          let name = '';
-                          let photoURL = '';
-                          let uid = '';
-
-                          try {
-                            const verified = await signInWithRealGooglePopup();
-                            if (verified) {
-                              email = verified.email;
-                              name = verified.name;
-                              photoURL = verified.photoURL;
-                              uid = verified.uid;
-                            }
-                          } catch {
-                            const entered = prompt(
-                              "Google Sites yoki xavfsiz iframe muhitida Google popup ochilmadi.\nGoogle emailingizni kiriting:",
-                              "jumaqulovbehruz831@gmail.com"
-                            );
-                            if (entered && entered.includes('@')) {
-                              email = entered.trim().toLowerCase();
-                              name = email === 'jumaqulovbehruz831@gmail.com' ? 'Behruz Jumaqulov (Bosh Admin)' : email.split('@')[0];
-                              uid = `g_${email.replace(/[^a-z0-9]/g, '_')}`;
-                              photoURL = `https://api.dicebear.com/7.x/bottts/svg?seed=${email}`;
-                            }
-                          }
-
-                          if (email) {
-                            const res = await fetch('/api/auth/google-login', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                email,
-                                name,
-                                avatarUrl: photoURL,
-                                googleUid: uid,
-                              }),
-                            });
-                            const data = await res.json();
-                            if ((res.ok || data.ok || data.success) && data.user) {
-                              handleAuthSuccess(data.user, Array.isArray(data.users) ? data.users : undefined);
-                            }
-                          }
-                        } catch {}
-                      }}
-                      className="w-full py-1.5 px-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-white/10 text-slate-200 text-[10px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <svg className="w-3 h-3 shrink-0" viewBox="0 0 24 24">
-                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                      </svg>
-                      <span className="truncate">Google accountga kirish — KITEST</span>
-                    </button>
                   </div>
                 )}
 
-                {/* ASOSIY Section (Matching Image 2) */}
+                {/* Face ID Quick Login */}
+                <button
+                  type="button"
+                  onClick={() => setIsFaceScannerOpen(true)}
+                  className="w-full py-2 px-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-sky-300 border border-blue-200 dark:border-blue-800/60 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <ScanFace className="w-4 h-4" />
+                  <span>Face ID bilan kirish</span>
+                </button>
+
+                {/* ASOSIY */}
                 <div className="space-y-1">
-                  <div className="px-2 text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    ASOSIY
+                  <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                    Asosiy
                   </div>
 
-                  {/* 1. Bosh sahifa */}
                   <button
                     type="button"
                     onClick={() => navigateTab('home')}
-                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-black flex items-center gap-2.5 transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'home' && !selectedTest
-                        ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40 ring-1 ring-indigo-400'
-                        : 'text-slate-300 hover:bg-[#111936] hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <HomeIcon className="w-4 h-4 text-indigo-300" />
+                    <HomeIcon className="w-4 h-4 shrink-0" />
                     <span>Bosh sahifa</span>
                   </button>
 
-                  {/* 2. Masalalar */}
                   <button
                     type="button"
                     onClick={() => navigateTab('problems')}
-                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-between cursor-pointer whitespace-nowrap ${
                       currentTab === 'problems' && !selectedTest
-                        ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40'
-                        : 'text-slate-300 hover:bg-[#111936] hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <FileText className="w-4 h-4 text-sky-400" />
+                      <FileText className="w-4 h-4 shrink-0" />
                       <span>Masalalar</span>
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
+                    <span className="text-[11px] font-mono tabular-nums opacity-75">
                       {tests.length}
                     </span>
                   </button>
 
-                  {/* 3. Testlar */}
                   <button
                     type="button"
                     onClick={() => navigateTab('tests_list')}
-                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
-                      currentTab === 'tests_list' && !selectedTest
-                        ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40'
-                        : 'text-slate-300 hover:bg-[#111936] hover:text-white'
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-between cursor-pointer whitespace-nowrap ${
+                      (currentTab === 'tests_list' || currentTab === 'tests') && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <ClipboardCheck className="w-4 h-4 text-indigo-400" />
+                      <ClipboardCheck className="w-4 h-4 shrink-0" />
                       <span>Testlar</span>
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
+                    <span className="text-[11px] font-mono tabular-nums opacity-75">
                       {tests.length}
                     </span>
                   </button>
 
-                  {/* 4. Kod Poligoni */}
                   <button
                     type="button"
                     onClick={() => navigateTab('code_arena')}
-                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'code_arena' && !selectedTest
-                        ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40'
-                        : 'text-slate-300 hover:bg-[#111936] hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Terminal className="w-4 h-4 text-emerald-400" />
+                    <Terminal className="w-4 h-4 shrink-0" />
                     <span>Kod Poligoni</span>
                   </button>
 
-                  {/* 5. 1v1 Duellar */}
                   <button
                     type="button"
                     onClick={() => navigateTab('duels')}
-                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'duels' && !selectedTest
-                        ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/40'
-                        : 'text-slate-300 hover:bg-[#111936] hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Swords className="w-4 h-4 text-rose-400" />
+                    <Swords className="w-4 h-4 shrink-0" />
                     <span>1v1 Duellar</span>
                   </button>
                 </div>
 
-                {/* Qo'shimcha Section (Matching Image 2) */}
-                <div className="space-y-1 pt-1 border-t border-indigo-500/20">
-                  <div className="px-2 text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    Qo'shimcha
+                {/* AI & BULUT */}
+                <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                    AI va Bulut
                   </div>
 
-                  {/* 1. Kod Yozish & IDE [PYTHON/C++] */}
                   <button
                     type="button"
-                    onClick={() => {
-                      if (externalLinks.kodYozishUrl) {
-                        window.open(externalLinks.kodYozishUrl, '_blank');
-                      } else {
-                        navigateTab('code_arena');
-                      }
-                    }}
-                    className="w-full py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-between text-slate-300 hover:bg-[#111936] hover:text-white transition-all cursor-pointer"
+                    onClick={() => navigateTab('gemini_ai')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'gemini_ai' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
                   >
-                    <span className="flex items-center gap-2">
-                      <Code2 className="w-4 h-4 text-sky-400" />
-                      <span>Kod Yozish & IDE</span>
-                    </span>
-                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-blue-500/25 text-blue-300 border border-blue-400/30">
-                      PYTHON/C++
-                    </span>
+                    <Sparkles className="w-4 h-4 shrink-0 text-blue-600 dark:text-sky-400" />
+                    <span>AI Ustoz (KitestAI)</span>
                   </button>
 
-                  {/* 2. Do'kon & Bozor [YANGI ➔] */}
                   <button
                     type="button"
-                    onClick={() => navigateTab('shop')}
-                    className="w-full py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-between text-slate-300 hover:bg-[#111936] hover:text-white transition-all cursor-pointer"
+                    onClick={() => navigateTab('create_test')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'create_test' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
                   >
-                    <span className="flex items-center gap-2">
-                      <ShoppingBag className="w-4 h-4 text-emerald-400" />
-                      <span>Do'kon & Bozor</span>
-                    </span>
-                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/25 text-emerald-300 border border-emerald-400/30">
-                      YANGI ➔
-                    </span>
+                    <PlusCircle className="w-4 h-4 shrink-0" />
+                    <span>AI Test Tuzuvchi</span>
                   </button>
 
-                  {/* 3. Raqamli Yuzlar */}
                   <button
                     type="button"
-                    onClick={() => navigateTab('activity_map')}
-                    className="w-full py-2 px-2.5 rounded-xl text-xs font-bold flex items-center gap-2 text-slate-300 hover:bg-[#111936] hover:text-white transition-all cursor-pointer"
+                    onClick={() => navigateTab('workspace')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'workspace' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
                   >
-                    <ScanFace className="w-4 h-4 text-purple-400" />
-                    <span>Raqamli Yuzlar</span>
+                    <Cloud className="w-4 h-4 shrink-0" />
+                    <span>Bulut &amp; Eslatmalar</span>
                   </button>
-
-                  {/* 4. Olimpiadalar */}
-                  <button
-                    type="button"
-                    onClick={() => navigateTab('contests')}
-                    className="w-full py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-between text-slate-300 hover:bg-[#111936] hover:text-white transition-all cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Trophy className="w-4 h-4 text-amber-400" />
-                      <span>Olimpiadalar</span>
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {Math.max(1, contests.length)}
-                    </span>
-                  </button>
-                </div>
-
-                {/* Bottom KITEST Pro Gold Banner (Matching Image 2) */}
-                <div className="pt-2">
-                  <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#211709] via-[#1b162f] to-[#121c3b] border border-amber-500/40 shadow-lg flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0 border border-amber-400/30">
-                        <Trophy className="w-6 h-6 text-amber-400" />
-                      </div>
-                      <div>
-                        <div className="text-xs font-black text-white flex items-center gap-1">
-                          <span>KITEST</span>
-                          <span className="text-amber-400">Pro</span>
-                        </div>
-                        <div className="text-[10px] text-slate-300">
-                          Barcha imkoniyatlar bir joyda!
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsPremiumModalOpen(true)}
-                      className="py-1.5 px-3 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold text-[11px] shrink-0 cursor-pointer shadow-md"
-                    >
-                      Faollashtirish ➔
-                    </button>
-                  </div>
                 </div>
 
                 {/* TA'LIM */}
-                <div className="space-y-0.5 pt-2 border-t border-slate-800/70">
-                  <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Ta'lim va 3D Kitoblar
+                <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                    Ta&apos;lim va Resurslar
                   </div>
+
                   <button
                     type="button"
                     onClick={() => navigateTab('courses')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-between cursor-pointer whitespace-nowrap ${
                       currentTab === 'courses' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <Youtube className="w-4 h-4 text-rose-400" />
+                      <Youtube className="w-4 h-4 shrink-0" />
                       <span>Video Kurslar</span>
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
+                    <span className="text-[11px] font-mono tabular-nums opacity-75">
                       {courses.length}
                     </span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => navigateTab('books_3d')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
-                      currentTab === 'books_3d' && !selectedTest
-                        ? 'bg-indigo-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                    onClick={() => navigateTab('contests')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-between cursor-pointer whitespace-nowrap ${
+                      currentTab === 'contests' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <BookOpen className="w-4 h-4 text-indigo-400" />
+                      <Trophy className="w-4 h-4 shrink-0" />
+                      <span>Olimpiadalar</span>
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums opacity-75">
+                      {Math.max(1, contests.length)}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('books_3d')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-between cursor-pointer whitespace-nowrap ${
+                      currentTab === 'books_3d' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <BookOpen className="w-4 h-4 shrink-0" />
                       <span>3D Kitoblar</span>
                     </span>
-                    <span className="text-[10px] font-mono text-indigo-300">
+                    <span className="text-[11px] font-mono tabular-nums opacity-75">
                       {books.length}
                     </span>
                   </button>
@@ -1789,276 +1767,219 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => navigateTab('study_plans')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'study_plans' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <Target className="w-4 h-4 text-sky-400" />
-                      <span>O'quv rejalari</span>
-                    </span>
+                    <Target className="w-4 h-4 shrink-0" />
+                    <span>O&apos;quv rejalari</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => navigateTab('algorithms')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'algorithms' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <Cpu className="w-4 h-4 text-amber-400" />
-                      <span>Algoritmlar</span>
-                    </span>
+                    <Cpu className="w-4 h-4 shrink-0" />
+                    <span>Algoritmlar</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => navigateTab('roadmap')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'roadmap' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <Compass className="w-4 h-4 text-purple-400" />
-                      <span>Yo'l xaritasi</span>
-                    </span>
+                    <Compass className="w-4 h-4 shrink-0" />
+                    <span>Yo&apos;l xaritasi</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => navigateTab('my_classes')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'my_classes' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <GraduationCap className="w-4 h-4 text-rose-400" />
-                      <span>Mening sinflarim</span>
-                    </span>
+                    <GraduationCap className="w-4 h-4 shrink-0" />
+                    <span>Mening sinflarim</span>
                   </button>
                 </div>
 
                 {/* HAMJAMIYAT */}
-                <div className="space-y-0.5 pt-2 border-t border-slate-800/70">
-                  <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
                     Hamjamiyat
                   </div>
+
                   <button
                     type="button"
                     onClick={() => navigateTab('all_users')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
-                      (currentTab === 'all_users' || currentTab === 'leaderboard') &&
-                      !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-between cursor-pointer whitespace-nowrap ${
+                      (currentTab === 'all_users' || currentTab === 'leaderboard') && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <Users className="w-4 h-4 text-purple-400" />
-                      <span>Reyting va A'zolar</span>
+                      <Users className="w-4 h-4 shrink-0" />
+                      <span>Reyting va A&apos;zolar</span>
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
+                    <span className="text-[11px] font-mono tabular-nums opacity-75">
                       {users.length}
                     </span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => navigateTab('subscriptions')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
-                      currentTab === 'subscriptions' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Bell className="w-4 h-4 text-rose-400" />
-                      <span>Obunalar</span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigateTab('blogs')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
-                      currentTab === 'blogs' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <BookOpen className="w-4 h-4 text-amber-400" />
-                      <span>Maqolalar</span>
-                    </span>
-                  </button>
-
-                  {/* Dedicated KitestAI Pro (Ultra-tezkor neyrotizim) */}
-                  <button
-                    type="button"
-                    onClick={() => navigateTab('gemini_ai')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
-                      currentTab === 'gemini_ai' && !selectedTest
-                        ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-500/30'
-                        : 'text-indigo-300 hover:bg-indigo-500/15'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Sparkles className="w-4 h-4 text-amber-400" />
-                      <span>🤖 KitestAI Pro</span>
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/30 text-[9px] font-black text-indigo-200">
-                      PRO AI
-                    </span>
-                  </button>
-
-                  {/* Dedicated AI Savol va Test Tuzish */}
-                  <button
-                    type="button"
-                    onClick={() => navigateTab('create_test')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
-                      currentTab === 'create_test' && !selectedTest
-                        ? 'bg-purple-600 text-white'
-                        : 'text-purple-300 hover:bg-purple-500/15'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <HelpCircle className="w-4 h-4 text-purple-400" />
-                      <span>✨ KitestAI: Test Tuzuvchi</span>
-                    </span>
-                  </button>
-
-                  {/* Dedicated KitestGram (xuddi Telegram dek) */}
-                  <button
-                    type="button"
                     onClick={() => navigateTab('kitestgram')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       (currentTab === 'kitestgram' || currentTab === 'chat') && !selectedTest
-                        ? 'bg-[#2AABEE] text-white shadow-lg shadow-sky-500/30'
-                        : 'text-sky-300 hover:bg-sky-500/15'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <Send className="w-4 h-4 text-[#2AABEE] -rotate-12 translate-x-0.5" />
-                      <span>✈️ KitestGram (Onlayn)</span>
-                    </span>
-                    <span className="flex h-2 w-2 relative">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                    </span>
+                    <Send className="w-4 h-4 shrink-0" />
+                    <span>KitestGram Chat</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => navigateTab('majlis')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center justify-between transition-all cursor-pointer ${
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                       currentTab === 'majlis' && !selectedTest
-                        ? 'bg-rose-600 text-white'
-                        : 'text-rose-300 hover:bg-rose-500/15'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <Video className="w-4 h-4 text-rose-400" />
-                      <span>🎥 Video Majlis</span>
+                    <Video className="w-4 h-4 shrink-0" />
+                    <span>Video Majlis</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('blogs')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'blogs' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <BookOpen className="w-4 h-4 shrink-0" />
+                    <span>Maqolalar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('shop')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'shop' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <ShoppingBag className="w-4 h-4 shrink-0" />
+                    <span>Do&apos;kon</span>
+                  </button>
+                </div>
+
+                {/* Pro Upgrade Card */}
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Trophy className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">
+                      KITEST Pro
                     </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Cheksiz AI tahlil, olimpiada testlari va maxsus sertifikatlar.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsPremiumModalOpen(true)}
+                    className="w-full py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs cursor-pointer transition-colors"
+                  >
+                    Faollashtirish
                   </button>
                 </div>
 
                 {/* TIZIM */}
-                <div className="space-y-0.5 pt-2 border-t border-slate-800/70">
-                  <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Tizim va Sozlamalar
+                <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                    Sozlamalar va Boshqaruv
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsBgCustomizerOpen(true)}
-                    className="sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-bold text-sky-300 hover:bg-sky-500/15 flex items-center gap-2.5 transition-all cursor-pointer"
-                  >
-                    <Settings className="w-4 h-4 text-sky-400" />
-                    <span>⚙️ Nastroyka (Dizayn)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleOpenImageShowcase()}
-                    className="sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-bold text-amber-300 hover:bg-amber-500/15 flex items-center gap-2.5 transition-all cursor-pointer"
-                  >
-                    <ImageIcon className="w-4 h-4 text-amber-400" />
-                    <span>🖼️ Katta Rasmlar (Ultra HD)</span>
-                  </button>
 
                   <button
                     type="button"
                     onClick={() => setIsCertificatesStoreOpen(true)}
-                    className="sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold text-slate-300 hover:bg-slate-900 hover:text-white flex items-center gap-2.5 transition-all cursor-pointer"
+                    className="sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
-                    <Award className="w-4 h-4 text-amber-400" />
+                    <Award className="w-4 h-4 shrink-0" />
                     <span>Sertifikatlar</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setIsLuckyWheelOpen(true)}
-                    className="sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold text-slate-300 hover:bg-slate-900 hover:text-white flex items-center gap-2.5 transition-all cursor-pointer"
+                    className="sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
-                    <Zap className="w-4 h-4 text-purple-400" />
+                    <Zap className="w-4 h-4 shrink-0" />
                     <span>Omad barabani</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => navigateTab('our_team')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-all cursor-pointer ${
-                      currentTab === 'our_team' && !selectedTest
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                    }`}
+                    onClick={() => setIsBgCustomizerOpen(true)}
+                    className="sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
-                    <HeartHandshake className="w-4 h-4 text-emerald-400" />
-                    <span>Bizning jamoa</span>
+                    <Settings className="w-4 h-4 shrink-0" />
+                    <span>Dizayn sozlamalari</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setIsOnboardingOpen(true)}
-                    className="sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-bold text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2.5 transition-all cursor-pointer"
+                    className="sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
-                    <HelpCircle className="w-4 h-4 text-emerald-400" />
-                    <span>📖 Interaktiv Tutorial</span>
+                    <HelpCircle className="w-4 h-4 shrink-0" />
+                    <span>Qo&apos;llanma</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => navigateTab('create_test')}
-                    className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2.5 transition-all cursor-pointer ${
-                      currentTab === 'create_test' && !selectedTest
-                        ? 'bg-emerald-600 text-white'
-                        : 'text-emerald-300 hover:bg-emerald-500/15'
+                    onClick={() => navigateTab('our_team')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'our_team' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Sparkles className="w-4 h-4 text-emerald-400" />
-                    <span>✨ AI Savol va Test Tuzish</span>
+                    <HeartHandshake className="w-4 h-4 shrink-0" />
+                    <span>Bizning jamoa</span>
                   </button>
 
                   {isMainAdmin && (
                     <button
                       type="button"
                       onClick={() => navigateTab('admin')}
-                      className={`sidebar-neon-hover w-full py-2 px-2.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-all cursor-pointer ${
+                      className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
                         currentTab === 'admin' && !selectedTest
-                          ? 'bg-amber-600 text-white'
-                          : 'text-amber-300 hover:bg-amber-500/15'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30'
                       }`}
                     >
-                      <ShieldCheck className="w-4 h-4 text-amber-400" />
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
                       <span>Boshqaruv paneli</span>
                     </button>
                   )}
@@ -2066,18 +1987,18 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => openDedicatedAuthPage('login')}
-                    className="w-full py-2 px-2.5 rounded-lg text-xs font-semibold text-sky-300 hover:bg-sky-500/15 flex items-center gap-2.5 mt-1"
+                    className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-blue-600 dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
-                    <LogIn className="w-4 h-4 text-sky-400" />
-                    <span>Kirish / Hisob almashtirish</span>
+                    <LogIn className="w-4 h-4 shrink-0" />
+                    <span>Hisob almashtirish</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="w-full py-2 px-2.5 rounded-lg text-xs font-semibold text-rose-300 hover:bg-rose-500/15 flex items-center gap-2.5 mt-0.5"
+                    className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
-                    <LogOut className="w-4 h-4 text-rose-400" />
+                    <LogOut className="w-4 h-4 shrink-0" />
                     <span>Chiqish</span>
                   </button>
                 </div>
@@ -2510,32 +2431,38 @@ export default function App() {
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                         onNavigateTab={(tab) => navigateTab(tab as NavTab)}
                       />
+                    ) : currentTab === 'workspace' ? (
+                      <GoogleWorkspaceHubView
+                        currentUser={currentUser}
+                        soundEnabled={soundEnabled}
+                        onRequireLogin={() => openDedicatedAuthPage('login')}
+                      />
                     ) : null}
                 </motion.div>
               </AnimatePresence>
             </main>
 
-            <footer className="border-t border-slate-800/80 py-5 px-6 bg-slate-950/80 backdrop-blur-sm">
-              <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+            <footer className="border-t border-slate-200 dark:border-slate-800 py-5 px-6 bg-white dark:bg-slate-900">
+              <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex items-center gap-2.5">
-                  <KitestEmblem size="sm" showVerifiedSeal={true} />
-                  <span>· © {new Date().getFullYear()} Dunyo yoshlar qo'lida</span>
+                  <KitestKiteLogo size={24} showWordmark={true} showSlogan={false} />
+                  <span>· © {new Date().getFullYear()} Dunyo yoshlar qo&apos;lida</span>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-center gap-3">
+                <div className="flex flex-wrap items-center justify-center gap-4">
                   <a
                     href={OFFICIAL_YOUTUBE_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="py-1 px-3 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-200 font-bold flex items-center gap-1.5"
+                    className="text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-sky-400 font-medium flex items-center gap-1.5 transition-colors"
                   >
-                    <Youtube className="w-3.5 h-3.5 text-rose-400" />
+                    <Youtube className="w-3.5 h-3.5 text-rose-600" />
                     <span>YouTube: @FC_UZB-67b</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                   <span>
                     Bosh Admin:{' '}
-                    <strong className="text-slate-200 font-mono">{ADMIN_EMAIL}</strong>
+                    <strong className="text-slate-800 dark:text-slate-200 font-mono">{ADMIN_EMAIL}</strong>
                   </span>
                 </div>
               </div>
@@ -2545,30 +2472,29 @@ export default function App() {
       )}
 
 
-      {/* ========================================================================= */}
-      {/* TEST YECHISH OYNASI - USTIDAN OCHILADIGAN MAXSUS OYNA (MODAL OVERLAY)     */}
-      {/* 100% Matching: "funksiyalar bosilganda uning pastidan emas ustidan ochilsin" */}
-      {/* ========================================================================= */}
+      {/* TEST YECHISH OYNASI - MODAL OVERLAY */}
       <AnimatePresence>
         {selectedTest && (
           <motion.div
+            key={`test-modal-overlay-${selectedTest.id}`}
             initial={{ opacity: 0, scale: 0.98, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.98, y: 16 }}
-            transition={{ duration: 0.22 }}
-            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md overflow-y-auto flex flex-col"
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-50 bg-slate-50 dark:bg-slate-950 overflow-y-auto flex flex-col"
           >
             {/* Window Top Bar */}
-            <div className="sticky top-0 z-30 bg-white/95 border-b border-sky-100 px-4 sm:px-6 py-3 flex items-center justify-between shadow-sm">
+            <div className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between">
               <div className="flex items-center gap-3 min-w-0">
-                <div onClick={() => setSelectedTest(null)} className="cursor-pointer">
-                  <KitestKiteLogo size={32} showWordmark={true} />
-                </div>
-                <div className="hidden sm:flex items-center gap-2 min-w-0">
-                  <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-200 shrink-0">
+                <button type="button" onClick={() => setSelectedTest(null)} className="cursor-pointer shrink-0">
+                  <KitestKiteLogo size={30} showWordmark={true} showSlogan={false} />
+                </button>
+                <div className="hidden sm:flex items-center gap-2 min-w-0 text-xs text-slate-600 dark:text-slate-300">
+                  <span className="font-semibold text-blue-600 dark:text-sky-400 shrink-0">
                     {selectedTest.subject}
                   </span>
-                  <span className="text-xs font-bold text-slate-800 truncate">
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-slate-900 dark:text-white truncate">
                     #{selectedTest.id} · {selectedTest.title}
                   </span>
                 </div>
@@ -2578,10 +2504,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setSelectedTest(null)}
-                  className="px-4 py-2 rounded-full bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-slate-200"
+                  className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer border border-slate-200 dark:border-slate-700"
                 >
                   <X className="w-4 h-4" />
-                  <span>Yopish (Orqaga)</span>
+                  <span>Yopish</span>
                 </button>
               </div>
             </div>
@@ -2690,7 +2616,7 @@ export default function App() {
           setCurrentUser(updated);
           saveUserToLocalStorage(updated);
           if (Array.isArray(allUsers)) {
-            setUsers(allUsers);
+            setUsers(dedupeList<User>(allUsers, (u) => u?.id));
           }
           fetchPlatformState();
         }}
@@ -2705,7 +2631,7 @@ export default function App() {
             sessionStorage.removeItem('kitest_entered_session_v1');
           } catch {}
           if (Array.isArray(remainingUsers)) {
-            setUsers(remainingUsers);
+            setUsers(dedupeList<User>(remainingUsers, (u) => u?.id));
           }
           setSelectedTest(null);
           setAuthPortalMode('login');
@@ -2813,6 +2739,7 @@ export default function App() {
       <AnimatePresence>
         {screenshotBlockedAlert && (
           <motion.div
+            key="screenshot-blocked-overlay"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}

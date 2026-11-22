@@ -464,6 +464,7 @@ export const StoreShopView: React.FC<StoreShopViewProps> = ({
       <AnimatePresence>
         {successToast && (
           <motion.div
+            key="shop-success-toast"
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
@@ -488,9 +489,9 @@ export const StoreShopView: React.FC<StoreShopViewProps> = ({
             { id: 'avatar_frame', label: '🎨 Profil Ramkalari' },
             { id: 'weapon', label: '🔫 Kiteshot Qurollari' },
             { id: 'wheel_ticket', label: '🎰 Baraban Biletlari' },
-          ].map((cat) => (
+          ].map((cat, cIdx) => (
             <button
-              key={cat.id}
+              key={`shop_cat_${cat.id}_${cIdx}`}
               type="button"
               onClick={() => setActiveCategory(cat.id as any)}
               className={`py-2 px-3.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
@@ -564,7 +565,7 @@ export const StoreShopView: React.FC<StoreShopViewProps> = ({
                 {/* Perks Checklist */}
                 <div className="space-y-1.5 pt-1">
                   {item.perks.map((perk, i) => (
-                    <div key={i} className="flex items-center gap-2 text-[11px] text-slate-700 font-medium">
+                    <div key={`shop_perk_${item.id}_${i}`} className="flex items-center gap-2 text-[11px] text-slate-700 font-medium">
                       <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>{perk}</span>
                     </div>

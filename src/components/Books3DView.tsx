@@ -254,6 +254,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
       <AnimatePresence>
         {isBuilderOpen && isCreatorOrAdmin && (
           <motion.form
+            key="books3d-builder-form"
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
@@ -361,7 +362,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {pages.map((p, idx) => (
                   <div
-                    key={idx}
+                    key={`b3d_edit_pg_${p.pageNumber ?? idx}_${idx}`}
                     className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2"
                   >
                     <div className="flex items-center justify-between">
@@ -628,7 +629,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     {activePages.map((pg, i) => (
                       <button
-                        key={i}
+                        key={`b3d_pg_pill_${activeBook.id}_${i}`}
                         type="button"
                         onClick={() => {
                           setFlipDirection(i > currentPageIdx ? 'next' : 'prev');

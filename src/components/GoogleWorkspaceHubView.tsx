@@ -78,11 +78,11 @@ interface ConfirmDialogState {
 }
 
 const NOTE_COLOR_CLASSES: Record<string, string> = {
-  slate: 'bg-[#0f172a]/90 border-indigo-500/25',
-  indigo: 'bg-indigo-950/60 border-indigo-400/40',
-  emerald: 'bg-emerald-950/50 border-emerald-400/40',
-  amber: 'bg-amber-950/50 border-amber-400/40',
-  rose: 'bg-rose-950/50 border-rose-400/40',
+  slate: 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100',
+  indigo: 'bg-blue-50/70 dark:bg-indigo-950/60 border-blue-200 dark:border-indigo-500/40 text-slate-900 dark:text-slate-100',
+  emerald: 'bg-emerald-50/70 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-500/40 text-slate-900 dark:text-slate-100',
+  amber: 'bg-amber-50/70 dark:bg-amber-950/50 border-amber-200 dark:border-amber-500/40 text-slate-900 dark:text-slate-100',
+  rose: 'bg-rose-50/70 dark:bg-rose-950/50 border-rose-200 dark:border-rose-500/40 text-slate-900 dark:text-slate-100',
 };
 
 export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
@@ -550,16 +550,16 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="rounded-3xl bg-gradient-to-r from-[#170e38] via-[#111936] to-[#0c1a38] border border-indigo-500/30 p-6 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
-            Google Workspace & Cloud Eslatmalar
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+            Google Workspace &amp; Cloud Eslatmalar
           </h1>
-          <p className="text-xs sm:text-sm text-slate-300">
-            Google Drive fayllari, Gmail xabarlari va Cloud SQL (Keep uslubidagi) o‘quv eslatmalari yagona markazda.
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+            Google Drive fayllari, Gmail xabarlari va Cloud SQL o‘quv eslatmalari yagona bulutli markazda.
           </p>
           {workspaceEmail && (
-            <p className="text-xs text-emerald-400 font-mono">
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 font-mono">
               Ulangan hisob: {workspaceEmail}
             </p>
           )}
@@ -607,6 +607,7 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
       <AnimatePresence>
         {statusBanner && (
           <motion.div
+            key="ws-status-banner"
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
@@ -733,9 +734,9 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
                 />
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
-                    {['slate', 'indigo', 'emerald', 'amber', 'rose'].map((c) => (
+                    {['slate', 'indigo', 'emerald', 'amber', 'rose'].map((c, idx) => (
                       <button
-                        key={c}
+                        key={`ws_col_${c}_${idx}`}
                         type="button"
                         onClick={() => setNoteColor(c)}
                         className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${
@@ -789,7 +790,7 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
             {notesLoading ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {[1, 2, 3, 4].map((i) => (
-                  <div key={i} className="h-36 rounded-2xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
+                  <div key={`ws_nskel_${i}`} className="h-36 rounded-2xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
                 ))}
               </div>
             ) : notes.length === 0 ? (
@@ -804,28 +805,28 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {notes.map((n) => (
+                {notes.map((n, idx) => (
                   <div
-                    key={n.id}
-                    className={`rounded-2xl border p-4 space-y-3 text-white kitest-card-3d ${
+                    key={`ws_note_${n.id || 'n'}_${idx}`}
+                    className={`rounded-2xl border p-4 space-y-3 kitest-card-3d ${
                       NOTE_COLOR_CLASSES[n.color] || NOTE_COLOR_CLASSES.slate
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <h4 className="text-sm font-extrabold text-white line-clamp-1">{n.title}</h4>
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-1">{n.title}</h4>
                       <button
                         type="button"
                         onClick={() => handleTogglePinNote(n)}
-                        className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+                        className="p-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 cursor-pointer"
                         title={n.isPinned ? 'Qadoqdan olish' : 'Yuqoriga qadash'}
                       >
-                        {n.isPinned ? <Pin className="w-3.5 h-3.5 text-amber-400" /> : <PinOff className="w-3.5 h-3.5" />}
+                        {n.isPinned ? <Pin className="w-3.5 h-3.5 text-amber-500" /> : <PinOff className="w-3.5 h-3.5" />}
                       </button>
                     </div>
-                    <p className="text-xs text-slate-200 whitespace-pre-wrap line-clamp-4 leading-relaxed">
+                    <p className="text-xs text-slate-700 dark:text-slate-200 whitespace-pre-wrap line-clamp-4 leading-relaxed">
                       {n.content}
                     </p>
-                    <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
@@ -835,7 +836,7 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
                             setNoteContent(n.content);
                             setNoteColor(n.color || 'slate');
                           }}
-                          className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+                          className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
                           title="Tahrirlash"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
@@ -843,7 +844,7 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleBackupNoteToDrive(n)}
-                          className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-300 cursor-pointer"
+                          className="p-1.5 rounded-lg hover:bg-blue-100 dark:hover:bg-sky-500/20 text-blue-600 dark:text-sky-300 cursor-pointer"
                           title="Google Drive-ga saqlash"
                         >
                           <CloudUpload className="w-3.5 h-3.5" />
@@ -852,7 +853,7 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
                       <button
                         type="button"
                         onClick={() => requestDeleteNote(n)}
-                        className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                        className="p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 cursor-pointer"
                         title="O‘chirish"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -925,7 +926,7 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
               {driveLoading ? (
                 <div className="space-y-2.5">
                   {[1, 2, 3, 4].map((i) => (
-                    <div key={i} className="h-14 rounded-2xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
+                    <div key={`ws_dskel_${i}`} className="h-14 rounded-2xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
                   ))}
                 </div>
               ) : driveFiles.length === 0 ? (
@@ -935,9 +936,9 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                  {driveFiles.map((file) => (
+                  {driveFiles.map((file, idx) => (
                     <div
-                      key={file.id}
+                      key={`ws_drive_${file.id || 'f'}_${idx}`}
                       className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-900/60 transition-colors"
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -1049,7 +1050,7 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
               {gmailLoading ? (
                 <div className="space-y-2.5">
                   {[1, 2, 3, 4].map((i) => (
-                    <div key={i} className="h-16 rounded-2xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
+                    <div key={`ws_gskel_${i}`} className="h-16 rounded-2xl bg-slate-200 dark:bg-slate-800/60 animate-pulse" />
                   ))}
                 </div>
               ) : gmailMessages.length === 0 ? (
@@ -1060,9 +1061,9 @@ export const GoogleWorkspaceHubView: React.FC<GoogleWorkspaceHubViewProps> = ({
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                   <div className="lg:col-span-6 divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden max-h-[460px] overflow-y-auto">
-                    {gmailMessages.map((msg) => (
+                    {gmailMessages.map((msg, idx) => (
                       <div
-                        key={msg.id}
+                        key={`ws_gmail_${msg.id || 'm'}_${idx}`}
                         onClick={() => setSelectedEmail(msg)}
                         className={`p-3.5 cursor-pointer transition-colors ${
                           selectedEmail?.id === msg.id

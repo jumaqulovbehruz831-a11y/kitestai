@@ -336,6 +336,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       <AnimatePresence>
         {feedbackToast && (
           <motion.div
+            key="lb-feedback-toast"
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
@@ -467,9 +468,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     { id: 'all', label: `Barchasi (${users.length})` },
                     { id: 'following', label: `Obunalarim (${myFollowingCount})` },
                     { id: 'followers', label: `Obunachilarim (${myFollowersCount})` },
-                  ].map((f) => (
+                  ].map((f, fIdx) => (
                     <button
-                      key={f.id}
+                      key={`lb_subf_${f.id}_${fIdx}`}
                       type="button"
                       onClick={() => setSubFilter(f.id as any)}
                       className={`py-1 px-2.5 rounded-md text-[11px] font-semibold transition-colors ${
@@ -1205,7 +1206,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       {/* ========================================== */}
       <AnimatePresence>
         {inspectedUser && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div key="lb-inspected-user-modal" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
             <motion.div
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}

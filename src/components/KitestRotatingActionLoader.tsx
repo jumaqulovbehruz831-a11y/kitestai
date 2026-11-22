@@ -64,7 +64,10 @@ export const KitestRotatingActionLoader: React.FC<KitestRotatingActionLoaderProp
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 select-none">
+      <div
+        key="rotating-loader-backdrop"
+        className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 select-none"
+      >
         <motion.div
           initial={{ opacity: 0, scale: 0.88, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -154,7 +157,7 @@ export const KitestRotatingActionLoader: React.FC<KitestRotatingActionLoaderProp
           <div className="mt-5 flex items-center gap-2">
             {[0, 1, 2, 3].map((idx) => (
               <motion.div
-                key={idx}
+                key={`kral_dot_${idx}`}
                 animate={{
                   scale: [1, 1.6, 1],
                   opacity: [0.3, 1, 0.3],

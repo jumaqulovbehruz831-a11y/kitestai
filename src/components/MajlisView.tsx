@@ -1076,9 +1076,9 @@ export const MajlisView: React.FC<MajlisViewProps> = ({
                   Majlis davomida savol va fikrlaringizni shu yerda yozing.
                 </div>
               ) : (
-                (room?.messages || []).map((msg) => (
+                (room?.messages || []).map((msg, idx) => (
                   <div
-                    key={msg.id}
+                    key={`majlis_msg_${msg.id || 'm'}_${idx}`}
                     className={`rounded-2xl p-3 text-xs ${
                       msg.userId === user.id
                         ? 'bg-indigo-600/25 border border-indigo-500/30 ml-4'
@@ -1197,9 +1197,9 @@ export const MajlisView: React.FC<MajlisViewProps> = ({
                   Oldingi Saqlangan Majlislar ({recordingsList.length})
                 </h4>
                 <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
-                  {recordingsList.map((rec) => (
+                  {recordingsList.map((rec, idx) => (
                     <div
-                      key={rec.id}
+                      key={`majlis_rec_${rec.id || 'r'}_${idx}`}
                       className="p-3 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between gap-3 text-xs"
                     >
                       <div>

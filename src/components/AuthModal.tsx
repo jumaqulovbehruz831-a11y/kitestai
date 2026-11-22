@@ -21,7 +21,7 @@ import {
   Zap,
   Sparkles,
 } from 'lucide-react';
-import { signInWithRealGooglePopup } from '../firebase';
+import { signInWithRealGooglePopup, getGoogleAuthErrorMessage } from '../firebase';
 import { FaceIdScannerModal } from './FaceIdScannerModal';
 import { KitestRotatingActionLoader } from './KitestRotatingActionLoader';
 
@@ -91,45 +91,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   const handleRealGoogleModalSignIn = async () => {
+    if (loading) return;
     setError('');
     setLoading(true);
     try {
-      let email = '';
-      let name = '';
-      let photoURL = '';
-      let uid = '';
-
-      try {
-        const verifiedGoogle = await signInWithRealGooglePopup();
-        email = verifiedGoogle.email;
-        name = verifiedGoogle.name;
-        photoURL = verifiedGoogle.photoURL;
-        uid = verifiedGoogle.uid;
-      } catch (popupErr: any) {
-        console.warn('Firebase popup blocked or restricted by iframe/Google Sites:', popupErr);
-        // Prompt user for Google Account in iframe / Google Sites
-        const entered = prompt(
-          "Google Sites yoki xavfsiz iframe muhitida Google popup ochilmadi.\nGoogle emailingizni kiriting (masalan: jumaqulovbehruz831@gmail.com):",
-          "jumaqulovbehruz831@gmail.com"
-        );
-        if (!entered || !entered.includes('@')) {
-          setLoading(false);
-          return;
-        }
-        email = entered.trim().toLowerCase();
-        name = email === 'jumaqulovbehruz831@gmail.com' ? 'Behruz Jumaqulov (Bosh Admin)' : email.split('@')[0];
-        uid = `g_${email.replace(/[^a-z0-9]/g, '_')}`;
-        photoURL = `https://api.dicebear.com/7.x/bottts/svg?seed=${email}`;
-      }
+      const verifiedGoogle = await signInWithRealGooglePopup();
 
       const res = await fetch('/api/auth/google-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email,
-          name,
-          avatarUrl: photoURL,
-          googleUid: uid,
+          email: verifiedGoogle.email,
+          name: verifiedGoogle.name,
+          avatarUrl: verifiedGoogle.photoURL,
+          idToken: verifiedGoogle.idToken,
+          googleUid: verifiedGoogle.uid,
           region,
           district,
           institution: institution.trim() || 'Google Account Foydalanuvchisi',
@@ -145,8 +121,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       } else {
         setError(data.error || 'Google orqali kirishda xatolik yuz berdi');
       }
-    } catch (err: any) {
-      setError('Google orqali kirishda xatolik yuz berdi. Iltimos qaytadan urinib ko‘ring.');
+    } catch (err: unknown) {
+      const parsed = getGoogleAuthErrorMessage(err);
+      setError(parsed.message);
     } finally {
       setLoading(false);
     }
@@ -362,8 +339,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <>
+      <AnimatePresence>
+        <div key="auth-modal-backdrop" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
         {/* Soft Sky Blue Backdrop */}
         <motion.div
           initial={{ opacity: 0 }}
@@ -821,8 +799,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {/* Google Button */}
               <button
                 type="button"
+                disabled={loading}
                 onClick={handleRealGoogleModalSignIn}
-                className="py-2.5 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+                className="py-2.5 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer disabled:opacity-50"
                 title="Google accountga kirish KITEST ilovasi uchun"
               >
                 <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
@@ -893,6 +872,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </form>
         </motion.div>
       </div>
+      </AnimatePresence>
 
       {/* Real Face ID Scanner Modal */}
       {faceScannerMode && (
@@ -938,6 +918,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             : "Foydalanuvchi ma'lumotlari tekshirilmoqda va sessiya yuklanmoqda..."
         }
       />
-    </AnimatePresence>
+    </>
   );
 };

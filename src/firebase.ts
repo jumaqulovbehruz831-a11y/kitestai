@@ -79,6 +79,134 @@ export const getFirebaseIdToken = async (): Promise<string | null> => {
   }
 };
 
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export function getGoogleAuthErrorMessage(err: unknown): {
+  cancelled: boolean;
+  code: string;
+  message: string;
+} {
+  const code = String((err as any)?.code || '');
+  const rawMessage = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/user-cancelled') {
+    return {
+      cancelled: true,
+      code,
+      message: "Google kirish oynasi yopildi. Davom etish uchun hisobingizni tanlang.",
+    };
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return {
+      cancelled: true,
+      code,
+      message: "Avvalgi Google kirish oynasi bekor qilindi. Iltimos, qayta bosing.",
+    };
+  }
+  if (code === 'auth/popup-blocked') {
+    return {
+      cancelled: false,
+      code,
+      message:
+        "Brauzer Google kirish oynasini (popup) blokladi. Brauzer manzil satridan popup oynalarga ruxsat bering va qayta urinib ko‘ring.",
+    };
+  }
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return {
+      cancelled: false,
+      code,
+      message: `Ushbu domen (${host}) Firebase Google Auth ro‘yxatida ruxsat etilmagan.`,
+    };
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      cancelled: false,
+      code,
+      message: "Firebase loyihasida Google orqali kirish (Google Provider) yoqilmagan.",
+    };
+  }
+  if (code === 'auth/network-request-failed') {
+    return {
+      cancelled: false,
+      code,
+      message: "Internet yoki Google serveri bilan aloqa uzildi. Tarmoqni tekshirib qayta urining.",
+    };
+  }
+  if (code === 'auth/web-storage-unsupported') {
+    return {
+      cancelled: false,
+      code,
+      message: "Brauzerda Cookie/Web Storage o‘chirilgan. Uchinchi tomon cookie ruxsatini yoqing.",
+    };
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return {
+      cancelled: false,
+      code,
+      message: "Ushbu email boshqa kirish usuli bilan bog‘langan. Email/parol orqali kirib ko‘ring.",
+    };
+  }
+  return {
+    cancelled: false,
+    code,
+    message:
+      rawMessage && !rawMessage.startsWith('Firebase:')
+        ? rawMessage
+        : `Google orqali kirishda xatolik (${code || 'xato'}). Brauzerda popupga ruxsat bering yoki qayta urining.`,
+  };
+}
+
 // Validate connection to Firestore cleanly on startup
 async function testConnection() {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -115,7 +243,7 @@ export async function signInWithRealGooglePopup(): Promise<VerifiedGoogleAccount
   try {
     const result = await signInWithPopup(auth, googleProvider);
     const fbUser = result.user;
-    const idToken = await fbUser.getIdToken();
+    const idToken = await fbUser.getIdToken(true);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (credential?.accessToken) {
       cachedWorkspaceAccessToken = credential.accessToken;
@@ -132,18 +260,23 @@ export async function signInWithRealGooglePopup(): Promise<VerifiedGoogleAccount
       accessToken: credential?.accessToken,
     };
 
-    try {
-      await setDoc(
-        doc(db, 'users_public', fbUser.uid),
-        {
-          uid: fbUser.uid,
-          displayName: verified.name.slice(0, 120),
-          photoURL: verified.photoURL.slice(0, 1024),
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-    } catch {}
+    const profilePath = `users_public/${fbUser.uid}`;
+    void setDoc(
+      doc(db, 'users_public', fbUser.uid),
+      {
+        uid: fbUser.uid,
+        displayName: verified.name.slice(0, 120),
+        photoURL: verified.photoURL.slice(0, 1024),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch((err) => {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, profilePath);
+      } catch {
+        // Logged via handleFirestoreError without blocking Google sign-in
+      }
+    });
 
     return verified;
   } finally {

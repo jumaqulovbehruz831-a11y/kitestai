@@ -469,9 +469,9 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
               { id: 'channels', label: 'Kanallar' },
               { id: 'dms', label: 'Shaxsiy' },
               { id: 'saved', label: 'Saqlangan' },
-            ].map((tab) => (
+            ].map((tab, tIdx) => (
               <button
-                key={tab.id}
+                key={`kg_folder_${tab.id}_${tIdx}`}
                 type="button"
                 onClick={() => setActiveFolder(tab.id as any)}
                 className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
@@ -712,9 +712,9 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                   {/* Emoji Reactions Pill */}
                   {msg.reactions && Object.keys(msg.reactions).length > 0 && (
                     <div className="flex flex-wrap gap-1 mt-2 pt-1 border-t border-white/10">
-                      {Object.entries(msg.reactions).map(([emo, uids]) => (
+                      {Object.entries(msg.reactions).map(([emo, uids], eIdx) => (
                         <button
-                          key={emo}
+                          key={`kg_rx_${msg.id}_${emo}_${eIdx}`}
                           type="button"
                           onClick={() => handleReactToMessage(msg.id, emo)}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-transform hover:scale-105 cursor-pointer ${
@@ -785,6 +785,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
         <AnimatePresence>
           {replyingTo && (
             <motion.div
+              key="kg-reply-banner"
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
@@ -837,14 +838,15 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
           <AnimatePresence>
             {isEmojiPickerOpen && (
               <motion.div
+                key="kg-emoji-picker"
                 initial={{ opacity: 0, scale: 0.95, y: 10 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 10 }}
                 className="absolute bottom-16 left-4 z-50 p-3 rounded-2xl border border-[#242F3D] bg-[#17212B] shadow-2xl flex flex-wrap gap-2 w-72"
               >
-                {TELEGRAM_EMOJIS.map((emoji) => (
+                {TELEGRAM_EMOJIS.map((emoji, eIdx) => (
                   <button
-                    key={emoji}
+                    key={`kg_emo_${emoji}_${eIdx}`}
                     type="button"
                     onClick={() => {
                       setInputText((prev) => prev + emoji);

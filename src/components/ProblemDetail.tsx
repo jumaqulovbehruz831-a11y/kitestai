@@ -863,7 +863,7 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
           <div className="lg:col-span-8">
             <AnimatePresence mode="wait">
               <motion.div
-                key={currentQuestion.id}
+                key={`q_active_${currentQuestion.id || 'q'}_${currentIndex}`}
                 initial={{ opacity: 0, x: 12 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -12 }}
@@ -1076,7 +1076,7 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
 
                   return (
                     <button
-                      key={q.id}
+                      key={`q_map_${q.id || 'q'}_${idx}`}
                       type="button"
                       onClick={() => setCurrentIndex(idx)}
                       className={`relative h-10 rounded-lg font-mono tabular-nums text-xs font-bold transition-all border ${
@@ -1391,7 +1391,7 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
 
             return (
               <div
-                key={q.id}
+                key={`q_res_${q.id || 'q'}_${idx}`}
                 className="p-5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3"
               >
                 <div className="flex items-start justify-between gap-4">

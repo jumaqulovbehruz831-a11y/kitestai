@@ -470,8 +470,8 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
               >
-                {REGIONS_LIST.filter((r) => r !== 'Barchasi').map((r) => (
-                  <option key={r} value={r}>
+                {REGIONS_LIST.filter((r) => r !== 'Barchasi').map((r, idx) => (
+                  <option key={`upp_reg_${r}_${idx}`} value={r}>
                     {r}
                   </option>
                 ))}
@@ -485,8 +485,8 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                 onChange={(e) => setDistrict(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
               >
-                {(UZBEKISTAN_LOCATIONS[region] || []).map((d) => (
-                  <option key={d} value={d}>
+                {(UZBEKISTAN_LOCATIONS[region] || []).map((d, idx) => (
+                  <option key={`upp_dist_${d}_${idx}`} value={d}>
                     {d}
                   </option>
                 ))}
@@ -619,8 +619,8 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {mySubmissions.slice(0, 8).map((sub) => (
-              <div key={sub.id} className="py-3 flex items-center justify-between gap-3">
+            {mySubmissions.slice(0, 8).map((sub, idx) => (
+              <div key={`prof_sub_${sub.id || 's'}_${idx}`} className="py-3 flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-bold text-slate-900 dark:text-white">{sub.testTitle}</div>
                   <div className="text-xs text-slate-500 font-mono">
@@ -629,7 +629,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
                 </div>
                 <div className="text-right font-mono tabular-nums">
                   <div className="text-sm font-extrabold text-emerald-500">
-                    {sub.score} / {sub.total} ({sub.percentage}%)
+                    {sub.earnedPoints ?? sub.score ?? 0} / {sub.maxPoints ?? sub.totalQuestions ?? 0} ({sub.percentage}%)
                   </div>
                 </div>
               </div>

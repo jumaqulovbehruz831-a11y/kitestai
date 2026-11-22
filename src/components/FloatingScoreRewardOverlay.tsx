@@ -12,6 +12,8 @@ export interface ScoreRewardEvent {
   y?: number;
 }
 
+let _rewardSeq = 0;
+
 // Global dispatcher so any component can trigger floating score celebrations
 export function triggerScoreReward(
   arg1: Omit<ScoreRewardEvent, 'id'> | 'points' | 'coins' | 'stars' | 'level',
@@ -21,10 +23,12 @@ export function triggerScoreReward(
   y?: number
 ) {
   if (typeof window !== 'undefined') {
+    _rewardSeq += 1;
+    const uid = `rew_${Date.now()}_${_rewardSeq}_${Math.random().toString(36).substring(2, 6)}`;
     let detail: ScoreRewardEvent;
     if (typeof arg1 === 'string') {
       detail = {
-        id: `rew_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        id: uid,
         type: arg1,
         amount: amount ?? 1,
         label,
@@ -34,7 +38,7 @@ export function triggerScoreReward(
     } else {
       detail = {
         ...arg1,
-        id: `rew_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        id: uid,
       };
     }
     window.dispatchEvent(new CustomEvent('kitest:score_reward', { detail }));
@@ -71,13 +75,13 @@ export const FloatingScoreRewardOverlay: React.FC<FloatingScoreRewardOverlayProp
   return (
     <div className="fixed inset-0 pointer-events-none z-[9999] overflow-hidden">
       <AnimatePresence>
-        {rewards.map((reward) => {
+        {rewards.map((reward, rIdx) => {
           const startX = reward.x ?? (typeof window !== 'undefined' ? window.innerWidth / 2 : 300);
           const startY = reward.y ?? (typeof window !== 'undefined' ? window.innerHeight / 2 : 400);
 
           return (
             <motion.div
-              key={reward.id}
+              key={`rew_item_${reward.id || 'r'}_${rIdx}`}
               initial={{
                 opacity: 0,
                 scale: 0.3,

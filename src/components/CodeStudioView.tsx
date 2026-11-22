@@ -517,9 +517,9 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
             { id: 'cpp', label: 'C++ 20', icon: '⚡', color: 'from-sky-500 to-blue-600' },
             { id: 'html', label: 'HTML & CSS Veb', icon: '🌐', color: 'from-orange-500 to-rose-600' },
             { id: 'javascript', label: 'JavaScript (ES6+)', icon: '💻', color: 'from-yellow-400 to-amber-500 text-slate-950' },
-          ].map((lang) => (
+          ].map((lang, idx) => (
             <button
-              key={lang.id}
+              key={`cs_lang_${lang.id}_${idx}`}
               type="button"
               onClick={() => handleSelectLanguage(lang.id as CodeLanguage)}
               className={`px-4 py-2.5 rounded-xl font-black text-xs flex items-center gap-2 transition-all cursor-pointer ${
@@ -585,7 +585,7 @@ export const CodeStudioView: React.FC<CodeStudioViewProps> = ({
           </span>
           {TEMPLATES[activeLang].map((t, idx) => (
             <button
-              key={idx}
+              key={`cs_tpl_${activeLang}_${idx}`}
               type="button"
               onClick={() => handleSelectTemplate(t)}
               className="px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap"

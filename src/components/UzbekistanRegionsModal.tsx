@@ -46,7 +46,7 @@ export const UzbekistanRegionsModal: React.FC<UzbekistanRegionsModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 overflow-y-auto bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+      <div key="uzb-regions-backdrop" className="fixed inset-0 z-50 overflow-y-auto bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -72,9 +72,9 @@ export const UzbekistanRegionsModal: React.FC<UzbekistanRegionsModalProps> = ({
                   { id: '90', label: '90 kun' },
                   { id: '365', label: '365 kun' },
                 ] as const
-              ).map((t) => (
+              ).map((t, tIdx) => (
                 <button
-                  key={t.id}
+                  key={`uzr_rng_${t.id}_${tIdx}`}
                   type="button"
                   onClick={() => setTimeRange(t.id)}
                   className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
@@ -145,11 +145,11 @@ export const UzbekistanRegionsModal: React.FC<UzbekistanRegionsModalProps> = ({
                     <path d="M 410 140 L 380 230" stroke="#0f766e" strokeWidth="1.5" strokeDasharray="3 3" />
 
                     {/* Regional Interactive Nodes */}
-                    {REGION_STATS.map((reg) => {
+                    {REGION_STATS.map((reg, idx) => {
                       const isHovered = hoveredRegion.id === reg.id;
                       return (
                         <g
-                          key={reg.id}
+                          key={`uzr_node_${reg.id}_${idx}`}
                           className="cursor-pointer"
                           onMouseEnter={() => setHoveredRegion(reg)}
                         >
@@ -205,12 +205,12 @@ export const UzbekistanRegionsModal: React.FC<UzbekistanRegionsModalProps> = ({
                 </div>
 
                 <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
-                  {REGION_STATS.map((reg) => {
+                  {REGION_STATS.map((reg, idx) => {
                     const isHovered = hoveredRegion.id === reg.id;
                     const pct = (reg.total / maxTotal) * 100;
                     return (
                       <div
-                        key={reg.id}
+                        key={`uzr_row_${reg.id}_${idx}`}
                         onMouseEnter={() => setHoveredRegion(reg)}
                         className={`p-2 rounded-xl border transition-all cursor-pointer ${
                           isHovered

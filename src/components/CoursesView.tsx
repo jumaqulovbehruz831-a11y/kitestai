@@ -618,6 +618,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
       <AnimatePresence>
         {isCreatorOrAdmin && isBuilderOpen && (
           <motion.form
+            key="courses-builder-form"
             initial={{ opacity: 0, y: -12 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -12 }}
@@ -640,9 +641,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                 <span className="text-xs font-semibold text-slate-300">
                   Kurs qismlari soni:
                 </span>
-                {[1, 2, 3, 4, 5, 7, 10].map((num) => (
+                {[1, 2, 3, 4, 5, 7, 10].map((num, idx) => (
                   <button
-                    key={num}
+                    key={`crs_cnt_${num}_${idx}`}
                     type="button"
                     onClick={() => handleSetPartsCount(num)}
                     className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold border transition-all ${
@@ -788,7 +789,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {builderLessons.map((part, idx) => (
                     <button
-                      key={part.id}
+                      key={`builder_part_${part.id || 'p'}_${idx}`}
                       type="button"
                       onClick={() => setActiveBuilderPartIdx(idx)}
                       className={`py-1.5 px-3 rounded-xl text-xs font-bold border transition-all ${
@@ -887,9 +888,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                       </span>
                       <div className="flex items-center gap-2 text-xs">
                         <span className="text-slate-400">Tomonlar nisbati:</span>
-                        {(['16:9', '4:3', '21:9', '9:16'] as const).map((ratio) => (
+                        {(['16:9', '4:3', '21:9', '9:16'] as const).map((ratio, rIdx) => (
                           <button
-                            key={ratio}
+                            key={`crs_ratio_${ratio}_${rIdx}`}
                             type="button"
                             onClick={() =>
                               updateCurrentBuilderPart({ aspectRatio: ratio })
@@ -907,9 +908,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                      {VIDEO_SIZE_OPTIONS.map((opt) => (
+                      {VIDEO_SIZE_OPTIONS.map((opt, oIdx) => (
                         <button
-                          key={opt.id}
+                          key={`crs_sz_${opt.id}_${oIdx}`}
                           type="button"
                           onClick={() =>
                             updateCurrentBuilderPart({
@@ -1026,7 +1027,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                         />
                       </div>
                       {newQOpts.map((opt, oIdx) => (
-                        <div key={oIdx} className="md:col-span-2">
+                        <div key={`crs_qopt_${oIdx}`} className="md:col-span-2">
                           <label className="block text-[11px] text-slate-400 mb-1 flex items-center justify-between">
                             <span>Variant {String.fromCharCode(65 + oIdx)}</span>
                             <input
@@ -1265,9 +1266,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {(activeCourse.pendingUserIds || []).map((uid: string) => (
+                      {(activeCourse.pendingUserIds || []).map((uid: string, idx: number) => (
                         <div
-                          key={uid}
+                          key={`pending_uid_${uid}_${idx}`}
                           className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-2 text-xs"
                         >
                           <span className="font-mono text-slate-200">
@@ -1359,9 +1360,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                     <span className="text-[11px] text-slate-400 mr-1">
                       Video o'lchami:
                     </span>
-                    {VIDEO_SIZE_OPTIONS.map((sz) => (
+                    {VIDEO_SIZE_OPTIONS.map((sz, sIdx) => (
                       <button
-                        key={sz.id}
+                        key={`crs_vsz_${sz.id}_${sIdx}`}
                         type="button"
                         onClick={() => setViewerSizeOverride(sz.id)}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
@@ -1399,7 +1400,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                     const active = idx === activePartIndex;
                     return (
                       <button
-                        key={part.id}
+                        key={`course_part_${part.id || 'p'}_${idx}`}
                         type="button"
                         onClick={() => {
                           playKitestSound('click', soundEnabled);
@@ -1540,7 +1541,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
 
                           return (
                             <div
-                              key={q.id}
+                              key={`inline_q_${q.id || 'q'}_${qIdx}`}
                               className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3"
                             >
                               <div className="text-sm font-bold text-white flex items-start gap-2">
@@ -1569,7 +1570,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
 
                                   return (
                                     <button
-                                      key={oIdx}
+                                      key={`crs_iq_${q.id || qIdx}_opt_${oIdx}`}
                                       type="button"
                                       onClick={() => {
                                         playKitestSound(
@@ -1742,9 +1743,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
 
                 {activeCourse.comments.length > 0 && (
                   <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                    {activeCourse.comments.map((c) => (
+                    {activeCourse.comments.map((c, cIdx) => (
                       <div
-                        key={c.id}
+                        key={`course_comment_${c.id || 'c'}_${cIdx}`}
                         className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-start gap-3"
                       >
                         {c.userAvatarUrl ? (

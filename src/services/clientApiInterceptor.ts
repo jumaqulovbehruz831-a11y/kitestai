@@ -20,12 +20,55 @@ export function isStaticOrGitHubEnvironment(): boolean {
 // In-memory & localStorage state cache
 let stateCache: Record<string, any> | null = null;
 
+function dedupeArrayById<T extends Record<string, any>>(arr: unknown, keyField = 'id'): T[] {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const rawKey = item[keyField] ?? item.userId ?? item.code;
+    if (rawKey !== undefined && rawKey !== null && rawKey !== '') {
+      const k = String(rawKey);
+      if (seen.has(k)) continue;
+      seen.add(k);
+    }
+    out.push(item as T);
+  }
+  return out;
+}
+
+function sanitizeClientState(rawState: Record<string, any>): Record<string, any> {
+  const arrayKeys = [
+    'users',
+    'tests',
+    'contests',
+    'courses',
+    'books',
+    'certificates',
+    'shopItems',
+    'blogs',
+    'classrooms',
+    'submissions',
+    'messages',
+    'teamMembers',
+    'announcements',
+    'tradeOffers',
+  ];
+  const next = { ...rawState };
+  for (const k of arrayKeys) {
+    if (Array.isArray(next[k])) {
+      next[k] = dedupeArrayById(next[k]);
+    }
+  }
+  return next;
+}
+
 export function getClientState(): Record<string, any> {
   if (stateCache) return stateCache;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      stateCache = JSON.parse(raw);
+      stateCache = sanitizeClientState(JSON.parse(raw));
       return stateCache!;
     }
   } catch (e) {
@@ -33,7 +76,7 @@ export function getClientState(): Record<string, any> {
   }
 
   // Deep clone seedData to avoid mutations
-  stateCache = JSON.parse(JSON.stringify(seedData));
+  stateCache = sanitizeClientState(JSON.parse(JSON.stringify(seedData)));
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(stateCache));
   } catch {}
@@ -152,7 +195,14 @@ export function compareFaceBiometricVectors(
 export function getQuizRooms(): any[] {
   try {
     const raw = localStorage.getItem(QUIZ_ROOMS_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return dedupeArrayById<any>(parsed).map((room) => ({
+        ...room,
+        participants: dedupeArrayById(room.participants, 'userId'),
+        cards: dedupeArrayById(room.cards, 'id'),
+      }));
+    }
   } catch {}
   return [
     {
@@ -418,54 +468,92 @@ export async function handleClientApiRequest(
     });
   }
 
-  // 6. Google Login (Handles both Firebase popups and Google Sites iframe authentication)
+  // 6. Google Login (Static/offline fallback when Express backend is unavailable)
   if (path === '/api/auth/google-login') {
-    const { uid, email, name, avatarUrl, photoURL } = body;
-    const cleanEmail = (email || '').trim().toLowerCase();
-    const isBehruz = cleanEmail === 'jumaqulovbehruz831@gmail.com';
+    const { uid, googleUid, idToken, email, name, avatarUrl, photoURL, region, district, institution } = body;
+    let verifiedEmail = '';
+    let verifiedName = name || '';
+    let verifiedAvatar = avatarUrl || photoURL || '';
+    let verifiedSub = googleUid || uid || '';
+    let verifiedByToken = false;
 
+    if (typeof idToken === 'string' && idToken.split('.').length === 3) {
+      try {
+        const payloadB64 = idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const decoded = JSON.parse(atob(payloadB64));
+        if (decoded && decoded.email && decoded.email_verified !== false) {
+          verifiedEmail = String(decoded.email).trim().toLowerCase();
+          verifiedSub = String(decoded.user_id || decoded.sub || verifiedSub || '');
+          if (!verifiedName && decoded.name) verifiedName = String(decoded.name).trim();
+          if (!verifiedAvatar && decoded.picture) verifiedAvatar = String(decoded.picture).trim();
+          verifiedByToken = true;
+        }
+      } catch {}
+    }
+
+    const cleanEmail = (verifiedEmail || email || '').trim().toLowerCase();
+    if (!cleanEmail || !verifiedByToken) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Google hisobi tasdiqlanmadi. Rasmiy Google oynasi orqali qaytadan kiring!',
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const isBehruz = cleanEmail === 'jumaqulovbehruz831@gmail.com';
     const users: any[] = state.users || [];
     let user = users.find(
       (u) =>
-        (uid && u.id === uid) ||
+        (verifiedSub && u.id === `usr_ggl_${verifiedSub.slice(0, 12)}`) ||
         (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail) ||
         (isBehruz && u.username === 'behruz_admin')
     );
 
     if (!user) {
+      const baseUsername =
+        (isBehruz ? 'behruz_admin' : cleanEmail.split('@')[0].replace(/[^a-z0-9_]/g, '_')) ||
+        'google_user';
       user = {
-        id: uid || `g_${Date.now()}`,
-        username: isBehruz
-          ? 'behruz_admin'
-          : cleanEmail
-          ? cleanEmail.split('@')[0]
-          : 'google_user',
-        name: isBehruz ? 'Behruz Jumaqulov' : name || 'Google Foydalanuvchi',
-        email: cleanEmail || 'google@kitest.uz',
+        id: verifiedSub ? `usr_ggl_${verifiedSub.slice(0, 12)}` : `usr_ggl_${Date.now()}`,
+        username: baseUsername,
+        name: isBehruz ? 'Behruz Jumaqulov' : verifiedName || cleanEmail.split('@')[0],
+        email: cleanEmail,
         role: isBehruz ? 'admin' : 'user',
-        avatar:
-          avatarUrl ||
-          photoURL ||
-          `https://api.dicebear.com/7.x/bottts/svg?seed=${cleanEmail || uid}`,
-        coins: isBehruz ? 9999 : 50,
-        balls: isBehruz ? 9999 : 100,
-        stars: isBehruz ? 50 : 1,
-        rankClass: isBehruz ? 'SSS' : 'D',
+        rating: isBehruz ? 1500 : 0,
+        ratingTitle: isBehruz ? 'Grossmeyster' : "Boshlang'ich",
+        rank: users.length + 1,
         solvedCount: 0,
+        submissionsCount: 0,
+        totalScore: isBehruz ? 996590 : 0,
+        coins: isBehruz ? 10000000 : 0,
+        stars: isBehruz ? 20 : 0,
+        starColor: 'blue',
+        starRankTitle: isBehruz ? 'Grandmaster' : "Boshlang'ich",
+        scoreMultiplier: 1,
+        rankClass: isBehruz ? 'SSS' : 'F',
+        region: region || 'Toshkent shahri',
+        district: district || 'Yunusobod tumani',
+        institution: institution || 'Google Account Foydalanuvchisi',
+        avatarUrl: verifiedAvatar,
         createdAt: new Date().toISOString(),
       };
       users.unshift(user);
-    } else if (isBehruz) {
-      user.role = 'admin';
-      user.rankClass = 'SSS';
+    } else {
+      if (verifiedAvatar && !user.avatarUrl) user.avatarUrl = verifiedAvatar;
+      if (isBehruz) {
+        user.role = 'admin';
+        user.rankClass = 'SSS';
+      }
     }
 
     saveClientState({ users });
 
-    return new Response(JSON.stringify({ ok: true, user, users, success: true }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({ ok: true, verifiedByGoogle: true, user, users, success: true }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 
   // ==========================================

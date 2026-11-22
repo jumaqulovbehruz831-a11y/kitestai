@@ -4,9 +4,11 @@ import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import { WebSocketServer, WebSocket } from "ws";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import dotenv from "dotenv";
 import { requireAuth, AuthRequest } from "./src/middleware/auth.ts";
+import { adminAuth } from "./src/lib/firebase-admin.ts";
+import firebaseConfig from "./firebase-applet-config.json";
 import { getOrCreateSqlUser } from "./src/db/users.ts";
 import {
   getUserNotesByUid,
@@ -14,6 +16,7 @@ import {
   updateNoteForSqlUser,
   deleteNoteForSqlUser,
 } from "./src/db/notes.ts";
+import { createKitestAiRouter } from "./src/routes/kitestAiRouter.ts";
 
 dotenv.config();
 
@@ -40,7 +43,7 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-// Resilient multi-model Gemini caller with automatic fallback for high reliability
+// Resilient Gemini caller using verified active Gemini models (no deprecated models)
 export async function callGeminiAi(
   ai: GoogleGenAI,
   request: {
@@ -51,10 +54,14 @@ export async function callGeminiAi(
 ) {
   const modelCandidates = [
     request.preferredModel,
-    "gemini-3.8-flash",
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
+    "gemini-4-hydrogen",
+    "gemini-3.1-flash-lite",
   ].filter(Boolean) as string[];
+
+  const normalizedConfig = {
+    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    ...(request.config || {}),
+  };
 
   let lastError: any = null;
   for (const m of modelCandidates) {
@@ -62,12 +69,12 @@ export async function callGeminiAi(
       const result = await ai.models.generateContent({
         model: m,
         contents: request.contents,
-        config: request.config,
+        config: normalizedConfig,
       });
       return result;
     } catch (err: any) {
       lastError = err;
-      console.warn(`[Gemini Engine] Model ${m} fallback trigger: ${err?.status || err?.message}`);
+      console.warn(`[Gemini Engine] Model ${m} error: ${err?.status || err?.message}`);
     }
   }
   throw lastError;
@@ -2528,7 +2535,7 @@ function buildSmartTopicQuestions(
   return out;
 }
 
-// 1. Generate multiple Telegram Quiz questions by Topic & Subject
+// 1. Generate multiple Quiz questions by Topic & Subject (Strict Schema, Real Gemini)
 app.post("/api/ai/generate-questions", async (req, res) => {
   const { subject, topic, difficulty, count, defaultPoints } = req.body || {};
   const questionCount = Math.min(20, Math.max(1, Number(count) || 5));
@@ -2539,20 +2546,13 @@ app.post("/api/ai/generate-questions", async (req, res) => {
 
   const ai = getGeminiClient();
   if (!ai) {
-    return res.json({
-      success: true,
-      questions: buildSmartTopicQuestions(
-        cleanSubject,
-        cleanTopic,
-        cleanDifficulty,
-        questionCount,
-        pointsPerQ
-      ),
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. AI Studio Settings > Secrets bo'limida API kalitini tekshiring.",
     });
   }
 
   try {
-    const prompt = `Sen O'zbekistonning KITEST CHSB va Olimpiada imtihon platformasining professional fan ustozi va test tuzuvchisisan.
+    const prompt = `Sen O'zbekistonning KITESTAI imtihon va olimpiada platformasining professional fan ustozi hamda test tuzuvchisisan.
 Fan: "${cleanSubject}"
 Mavzu / Yo'nalish: "${cleanTopic}"
 Qiyinchilik darajasi: "${cleanDifficulty}"
@@ -2569,20 +2569,15 @@ Har bir savolda:
     const response = await callGeminiAi(ai, {
       contents: prompt,
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.ARRAY,
           items: {
             type: Type.OBJECT,
             properties: {
-              text: {
-                type: Type.STRING,
-                description: "Savol matni o'zbek tilida",
-              },
-              codeSnippet: {
-                type: Type.STRING,
-                description: "Agar dasturlash savoli bo'lsa kod parchasi, bo'lmasa bo'sh satr",
-              },
+              text: { type: Type.STRING, description: "Savol matni o'zbek tilida" },
+              codeSnippet: { type: Type.STRING, description: "Kod parchasi yoki bo'sh satr" },
               options: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
@@ -2603,25 +2598,19 @@ Har bir savolda:
       },
     });
 
-    const rawText = response.text || "[]";
+    const rawText = (response.text ?? "[]").trim();
     const parsed = JSON.parse(rawText);
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return res.json({
-        success: true,
-        questions: buildSmartTopicQuestions(
-          cleanSubject,
-          cleanTopic,
-          cleanDifficulty,
-          questionCount,
-          pointsPerQ
-        ),
+      return res.status(422).json({
+        error: "Gemini AI savollar ro'yxatini qaytarmadi. Mavzuni aniqlashtirib qayta urinib ko'ring.",
       });
     }
 
     const generatedQuestions: QuizQuestion[] = parsed.map((item: any, idx: number) => {
-      const opts = Array.isArray(item.options) && item.options.length >= 2
-        ? item.options.slice(0, 6).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
-        : ["Variant A", "Variant B", "Variant C", "Variant D"];
+      const opts =
+        Array.isArray(item.options) && item.options.length >= 2
+          ? item.options.slice(0, 6).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
+          : ["Variant A", "Variant B", "Variant C", "Variant D"];
       const validCorrect =
         typeof item.correctOptionIndex === "number" &&
         item.correctOptionIndex >= 0 &&
@@ -2632,7 +2621,10 @@ Har bir savolda:
       return {
         id: `q_ai_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
         text: String(item.text || "").trim(),
-        codeSnippet: item.codeSnippet && String(item.codeSnippet).trim().length > 0 ? String(item.codeSnippet).trim() : undefined,
+        codeSnippet:
+          item.codeSnippet && String(item.codeSnippet).trim().length > 0
+            ? String(item.codeSnippet).trim()
+            : undefined,
         options: opts,
         correctOptionIndex: validCorrect,
         explanation: item.explanation ? String(item.explanation).trim() : undefined,
@@ -2645,16 +2637,9 @@ Har bir savolda:
       questions: generatedQuestions,
     });
   } catch (err: any) {
-    console.error("Gemini generate-questions fallback used:", err?.message);
-    res.json({
-      success: true,
-      questions: buildSmartTopicQuestions(
-        cleanSubject,
-        cleanTopic,
-        cleanDifficulty,
-        questionCount,
-        pointsPerQ
-      ),
+    console.error("Gemini generate-questions error:", err?.message);
+    res.status(502).json({
+      error: err?.message || "Gemini AI orqali savollar yaratishda xatolik yuz berdi.",
     });
   }
 });
@@ -2680,112 +2665,114 @@ app.post("/api/ai/generate-test", async (req, res) => {
     : "O'rta") as Difficulty;
   const pointsPerQ = 10;
 
-  let generatedQuestions: QuizQuestion[] = [];
   const ai = getGeminiClient();
-
-  if (ai) {
-    try {
-      const response = await callGeminiAi(ai, {
-        contents: `O'zbek tilida "${cleanSubject}" fanidan "${cleanTopic}" mavzusida (${cleanDifficulty} darajada) ${numQuestions} ta sifatli test savoli tuzib ber. Har bir savolda 4 ta variant (options), to'g'ri javob indeksi (0..3) va izoh (explanation) bo'lsin.`,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                text: { type: Type.STRING },
-                codeSnippet: { type: Type.STRING },
-                options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                correctOptionIndex: { type: Type.INTEGER },
-                explanation: { type: Type.STRING },
-              },
-              required: ["text", "options", "correctOptionIndex", "explanation"],
-            },
-          },
-        },
-      });
-      const parsed = JSON.parse(response.text || "[]");
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        generatedQuestions = parsed.map((item: any, idx: number) => {
-          const opts =
-            Array.isArray(item.options) && item.options.length >= 2
-              ? item.options
-                  .slice(0, 4)
-                  .map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
-              : ["A javob", "B javob", "C javob", "D javob"];
-          return {
-            id: `q_ai_${Date.now()}_${idx}`,
-            text: String(item.text || "").trim(),
-            codeSnippet: item.codeSnippet ? String(item.codeSnippet).trim() : undefined,
-            options: opts,
-            correctOptionIndex:
-              typeof item.correctOptionIndex === "number" &&
-              item.correctOptionIndex >= 0 &&
-              item.correctOptionIndex < opts.length
-                ? item.correctOptionIndex
-                : 0,
-            explanation: String(item.explanation || "").trim(),
-            points: pointsPerQ,
-          };
-        });
-      }
-    } catch {}
-  }
-
-  if (generatedQuestions.length === 0) {
-    generatedQuestions = buildSmartTopicQuestions(
-      cleanSubject,
-      cleanTopic,
-      cleanDifficulty,
-      numQuestions,
-      pointsPerQ
-    );
-  }
-
-  if (saveToPlatform !== false) {
-    const nextNumericId =
-      db.tests.length > 0 ? Math.max(...db.tests.map((t) => t.numericId)) + 1 : 1;
-    const formattedId = String(nextNumericId).padStart(4, "0");
-    const totalPoints = generatedQuestions.reduce((acc, q) => acc + q.points, 0);
-
-    const newTest: StoredTest = {
-      id: formattedId,
-      numericId: nextNumericId,
-      title: `AI Test: ${cleanTopic}`,
-      subject: cleanSubject,
-      difficulty: cleanDifficulty,
-      description: `Sun'iy intellekt (KITEST AI Studio) tomonidan "${cleanTopic}" mavzusida tuzilgan maxsus test.`,
-      durationMinutes: Math.max(10, numQuestions * 3),
-      passingPercent: 60,
-      shuffleQuestions: false,
-      showExplanations: true,
-      questions: generatedQuestions,
-      totalPoints,
-      authorId: "kitest_ai",
-      authorName: String(authorName || "KITEST AI Studio"),
-      authorEmail: String(authorEmail || ADMIN_EMAIL),
-      createdAt: new Date().toISOString(),
-      totalAttempts: 0,
-      passedAttempts: 0,
-      acceptanceRate: 100,
-    };
-
-    db.tests.unshift(newTest);
-    saveDb();
-
-    return res.json({
-      success: true,
-      test: newTest,
-      questions: generatedQuestions,
-      tests: db.tests,
+  if (!ai) {
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. AI test yaratish uchun API kalit talab qilinadi.",
     });
   }
 
-  res.json({
-    success: true,
-    questions: generatedQuestions,
-  });
+  try {
+    const response = await callGeminiAi(ai, {
+      contents: `O'zbek tilida "${cleanSubject}" fanidan "${cleanTopic}" mavzusida (${cleanDifficulty} darajada) ${numQuestions} ta sifatli test savoli tuzib ber. Har bir savolda 4 ta variant (options), to'g'ri javob indeksi (0..3) va izoh (explanation) bo'lsin.`,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              text: { type: Type.STRING },
+              codeSnippet: { type: Type.STRING },
+              options: { type: Type.ARRAY, items: { type: Type.STRING } },
+              correctOptionIndex: { type: Type.INTEGER },
+              explanation: { type: Type.STRING },
+            },
+            required: ["text", "options", "correctOptionIndex", "explanation"],
+          },
+        },
+      },
+    });
+    const parsed = JSON.parse((response.text ?? "[]").trim());
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return res.status(422).json({
+        error: "Gemini AI savollar yarata olmadi. Qayta urinib ko'ring.",
+      });
+    }
+
+    const generatedQuestions: QuizQuestion[] = parsed.map((item: any, idx: number) => {
+      const opts =
+        Array.isArray(item.options) && item.options.length >= 2
+          ? item.options
+              .slice(0, 4)
+              .map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
+          : ["A javob", "B javob", "C javob", "D javob"];
+      return {
+        id: `q_ai_${Date.now()}_${idx}`,
+        text: String(item.text || "").trim(),
+        codeSnippet: item.codeSnippet ? String(item.codeSnippet).trim() : undefined,
+        options: opts,
+        correctOptionIndex:
+          typeof item.correctOptionIndex === "number" &&
+          item.correctOptionIndex >= 0 &&
+          item.correctOptionIndex < opts.length
+            ? item.correctOptionIndex
+            : 0,
+        explanation: String(item.explanation || "").trim(),
+        points: pointsPerQ,
+      };
+    });
+
+    if (saveToPlatform !== false) {
+      const nextNumericId =
+        db.tests.length > 0 ? Math.max(...db.tests.map((t) => t.numericId)) + 1 : 1;
+      const formattedId = String(nextNumericId).padStart(4, "0");
+      const totalPoints = generatedQuestions.reduce((acc, q) => acc + q.points, 0);
+
+      const newTest: StoredTest = {
+        id: formattedId,
+        numericId: nextNumericId,
+        title: `AI Test: ${cleanTopic}`,
+        subject: cleanSubject,
+        difficulty: cleanDifficulty,
+        description: `Sun'iy intellekt (KITESTAI) tomonidan "${cleanTopic}" mavzusida tuzilgan maxsus test.`,
+        durationMinutes: Math.max(10, numQuestions * 3),
+        passingPercent: 60,
+        shuffleQuestions: false,
+        showExplanations: true,
+        questions: generatedQuestions,
+        totalPoints,
+        authorId: "kitest_ai",
+        authorName: String(authorName || "KITESTAI Studio"),
+        authorEmail: String(authorEmail || ADMIN_EMAIL),
+        createdAt: new Date().toISOString(),
+        totalAttempts: 0,
+        passedAttempts: 0,
+        acceptanceRate: 100,
+      };
+
+      db.tests.unshift(newTest);
+      saveDb();
+
+      return res.json({
+        success: true,
+        test: newTest,
+        questions: generatedQuestions,
+        tests: db.tests,
+      });
+    }
+
+    return res.json({
+      success: true,
+      questions: generatedQuestions,
+    });
+  } catch (err: any) {
+    console.error("Gemini generate-test error:", err?.message);
+    return res.status(502).json({
+      error: err?.message || "Gemini AI bilan test tuzishda xatolik yuz berdi.",
+    });
+  }
 });
 
 // 2. Enhance or auto-complete a single question card with AI
@@ -2797,26 +2784,25 @@ app.post("/api/ai/enhance-question", async (req, res) => {
 
   const ai = getGeminiClient();
   if (!ai) {
-    const fallback = buildSmartTopicQuestions(cleanSubject, cleanText || cleanSubject, cleanDifficulty, 1, 10)[0];
-    return res.json({
-      success: true,
-      question: fallback,
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. AI yordamchi uchun API kalit talab qilinadi.",
     });
   }
 
   try {
     const prompt = cleanText
-      ? `Sen KITEST platformasi sun'iy intellekt test ustasisan.
+      ? `Sen KITESTAI platformasi sun'iy intellekt test ustasisan.
 Fan: "${cleanSubject}", Qiyinchilik: "${cleanDifficulty}".
 Foydalanuvchi quyidagi savol yoki mavzuni yozdi: "${cleanText}".
 Shu asosida to'liq, mukammal 1 ta test savoli, 4 ta javob varianti (A, B, C, D harflarisiz), to'g'ri javob indeksi (0..3) va qisqa tushuntirish (explanation) tayyorlab ber.`
-      : `Sen KITEST platformasi sun'iy intellekt test ustasisan.
+      : `Sen KITESTAI platformasi sun'iy intellekt test ustasisan.
 Fan: "${cleanSubject}", Qiyinchilik: "${cleanDifficulty}".
 Shu fan bo'yicha 1 ta juda qiziqarli va sifatli CHSB/Olimpiada test savoli, 4 ta javob varianti, to'g'ri javob indeksi (0..3) va izohini tuzib ber.`;
 
     const response = await callGeminiAi(ai, {
       contents: prompt,
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
@@ -2835,10 +2821,11 @@ Shu fan bo'yicha 1 ta juda qiziqarli va sifatli CHSB/Olimpiada test savoli, 4 ta
       },
     });
 
-    const parsed = JSON.parse(response.text || "{}");
-    const opts = Array.isArray(parsed.options) && parsed.options.length >= 2
-      ? parsed.options.slice(0, 6).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
-      : ["Variant 1", "Variant 2", "Variant 3", "Variant 4"];
+    const parsed = JSON.parse((response.text ?? "{}").trim());
+    const opts =
+      Array.isArray(parsed.options) && parsed.options.length >= 2
+        ? parsed.options.slice(0, 6).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
+        : ["Variant 1", "Variant 2", "Variant 3", "Variant 4"];
     const validCorrect =
       typeof parsed.correctOptionIndex === "number" &&
       parsed.correctOptionIndex >= 0 &&
@@ -2850,22 +2837,24 @@ Shu fan bo'yicha 1 ta juda qiziqarli va sifatli CHSB/Olimpiada test savoli, 4 ta
       success: true,
       question: {
         text: String(parsed.text || cleanText).trim(),
-        codeSnippet: parsed.codeSnippet && String(parsed.codeSnippet).trim().length > 0 ? String(parsed.codeSnippet).trim() : "",
+        codeSnippet:
+          parsed.codeSnippet && String(parsed.codeSnippet).trim().length > 0
+            ? String(parsed.codeSnippet).trim()
+            : "",
         options: opts,
         correctOptionIndex: validCorrect,
         explanation: String(parsed.explanation || "").trim(),
       },
     });
   } catch (err: any) {
-    const fallback = buildSmartTopicQuestions(cleanSubject, cleanText || cleanSubject, cleanDifficulty, 1, 10)[0];
-    res.json({
-      success: true,
-      question: fallback,
+    console.error("Gemini enhance-question error:", err?.message);
+    res.status(502).json({
+      error: err?.message || "Savolni AI orqali boyitishda xatolik yuz berdi.",
     });
   }
 });
 
-// 2.5 Multimodal Image Question Reader & Solver ("rasmlarni hammasini oʻqi va qur")
+// 2.5 Multimodal Image Question Reader & Solver
 app.post("/api/ai/analyze-image-question", async (req, res) => {
   const { imageData, subject, difficulty } = req.body || {};
   if (!imageData || typeof imageData !== "string") {
@@ -2877,10 +2866,8 @@ app.post("/api/ai/analyze-image-question", async (req, res) => {
   const ai = getGeminiClient();
 
   if (!ai) {
-    const fallback = buildSmartTopicQuestions(cleanSubject, "Rasmli test savoli", cleanDifficulty, 1, 10)[0];
-    return res.json({
-      success: true,
-      question: { ...fallback, imageUrl: imageData },
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. Rasm tahlili uchun API kalit talab qilinadi.",
     });
   }
 
@@ -2894,7 +2881,7 @@ app.post("/api/ai/analyze-image-question", async (req, res) => {
       base64Content = match[2];
     }
 
-    const prompt = `Sen KITEST ta'lim platformasining professional test ekspertisan.
+    const prompt = `Sen KITESTAI ta'lim platformasining professional test ekspertisan.
 Ushbu rasmda ko'rsatilgan test savolini, matematik/fizik formulalarni, chizma yoki biologik/kimyoviy diagrammani diqqat bilan O'QI va TAHLIL QIL.
 Fan: "${cleanSubject}", Qiyinchilik: "${cleanDifficulty}".
 Vazifa:
@@ -2914,6 +2901,7 @@ Vazifa:
         prompt,
       ],
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
@@ -2933,10 +2921,11 @@ Vazifa:
       },
     });
 
-    const parsed = JSON.parse(response.text || "{}");
-    const opts = Array.isArray(parsed.options) && parsed.options.length >= 2
-      ? parsed.options.slice(0, 4).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
-      : ["A javob", "B javob", "C javob", "D javob"];
+    const parsed = JSON.parse((response.text ?? "{}").trim());
+    const opts =
+      Array.isArray(parsed.options) && parsed.options.length >= 2
+        ? parsed.options.slice(0, 4).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
+        : ["A javob", "B javob", "C javob", "D javob"];
 
     const questionResult: QuizQuestion = {
       id: `q_img_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -2960,16 +2949,13 @@ Vazifa:
     });
   } catch (err: any) {
     console.error("Gemini analyze-image-question error:", err);
-    const fallback = buildSmartTopicQuestions(cleanSubject, "Rasmli test savoli", cleanDifficulty, 1, 10)[0];
-    res.json({
-      success: true,
-      question: { ...fallback, imageUrl: imageData },
+    res.status(502).json({
+      error: err?.message || "Rasmni Gemini Vision orqali tahlil qilishda xatolik yuz berdi.",
     });
   }
 });
 
-// 2.6 Advanced Multimodal AI Question Generator:
-// STRICT USER RULE: "AI'ga rasm, jest yoki kanal havolasi tashlab berilsa, u oʻzi savol qilib berishi kerak."
+// 2.6 Advanced Multimodal AI Question Generator
 app.post("/api/ai/generate-multimodal", async (req, res) => {
   const {
     imageData,
@@ -2987,40 +2973,32 @@ app.post("/api/ai/generate-multimodal", async (req, res) => {
   const pts = Math.max(1, Number(defaultPoints) || 1);
 
   const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. Multimodal generator uchun API kalit kerak.",
+    });
+  }
 
   const promptDetails = [
     `Fan: "${cleanSubject}"`,
     `Qiyinchilik darajasi: "${cleanDifficulty}"`,
     gestureText ? `Jest yoki amaliy harakat: "${String(gestureText).trim()}"` : "",
     channelLink ? `Kanal yoki post havolasi / matni: "${String(channelLink).trim()}"` : "",
-  ].filter(Boolean).join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
-  const fullPrompt = `Sen O'zbekistondagi eng ilg'or KITEST ta'lim platformasining Sun'iy Intellekt Ustozisan.
+  const fullPrompt = `Sen O'zbekistondagi eng ilg'or KITESTAI ta'lim platformasining Sun'iy Intellekt Ustozisan.
 Quyidagi ma'lumotlar, jest/harakat, kanal havolasi yoki rasm asosida ${numQuestions} ta juda sifatli, tushunarli va qiziqarli ko'p tanlovli (A, B, C, D) test savoli tuzib ber:
 
 ${promptDetails}
 
 TALABLAR:
-1. Har bir savolda aniq savol matni ("text") bo'lsin. Agar jest yoki rasm bo'lsa, undagi qoida (masalan, Fizikada o'ng qo'l qoidasi, matematikada burchaklar yoki dasturlashda algoritm) savolga singdirilsin.
+1. Har bir savolda aniq savol matni ("text") bo'lsin.
 2. 4 ta javob varianti ro'yxati ("options").
 3. To'g'ri javob indeksi ("correctOptionIndex": 0, 1, 2 yoki 3).
 4. Batafsil ilmiy va tushunarli yechim ("explanation").
 5. O'zbek tilida, imlo xatolarisiz yoz.`;
-
-  if (!ai) {
-    const fallbackList = buildSmartTopicQuestions(
-      cleanSubject,
-      gestureText || channelLink || "Jest va Amaliy Mashq",
-      cleanDifficulty,
-      numQuestions,
-      pts
-    );
-    return res.json({
-      success: true,
-      questions: fallbackList,
-      source: "local_intelligent_engine",
-    });
-  }
 
   try {
     const contents: any[] = [];
@@ -3040,6 +3018,7 @@ TALABLAR:
     const response = await callGeminiAi(ai, {
       contents,
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.ARRAY,
@@ -3062,12 +3041,14 @@ TALABLAR:
       },
     });
 
-    const parsed = JSON.parse(response.text || "[]");
+    const parsed = JSON.parse((response.text ?? "[]").trim());
     const resultList: QuizQuestion[] = (Array.isArray(parsed) ? parsed : [parsed])
+      .filter((x) => x && x.text)
       .map((item: any, idx: number) => {
-        const cleanOpts = Array.isArray(item.options) && item.options.length >= 2
-          ? item.options.slice(0, 4).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
-          : ["A variant", "B variant", "C variant", "D variant"];
+        const cleanOpts =
+          Array.isArray(item.options) && item.options.length >= 2
+            ? item.options.slice(0, 4).map((o: any) => String(o).replace(/^[A-Da-d][\.\)]\s*/, "").trim())
+            : ["A variant", "B variant", "C variant", "D variant"];
         const rightIdx = Number(item.correctOptionIndex);
         return {
           id: `q_ai_mm_${Date.now()}_${idx + 1}`,
@@ -3081,29 +3062,24 @@ TALABLAR:
         };
       });
 
+    if (resultList.length === 0) {
+      return res.status(422).json({ error: "Savollar generatsiya qilinmadi. Qayta urining." });
+    }
+
     res.json({
       success: true,
-      questions: resultList.length > 0 ? resultList : buildSmartTopicQuestions(cleanSubject, "Jest va Havola", cleanDifficulty, numQuestions, pts),
+      questions: resultList,
       source: "gemini_multimodal",
     });
   } catch (err: any) {
     console.error("Multimodal AI question generation error:", err);
-    const fallbackList = buildSmartTopicQuestions(
-      cleanSubject,
-      gestureText || channelLink || "Amaliy test",
-      cleanDifficulty,
-      numQuestions,
-      pts
-    );
-    res.json({
-      success: true,
-      questions: fallbackList,
-      source: "fallback_engine",
+    res.status(502).json({
+      error: err?.message || "Multimodal Gemini tahlilida xatolik yuz berdi.",
     });
   }
 });
 
-// 3. AI Tutor / Assistant Chat endpoint
+// 3. AI Tutor / Assistant Chat endpoint (Non-streaming REST compatibility)
 app.post("/api/ai/chat", async (req, res) => {
   const { message, userName, history } = req.body || {};
   if (!message || !String(message).trim()) {
@@ -3112,60 +3088,41 @@ app.post("/api/ai/chat", async (req, res) => {
 
   const ai = getGeminiClient();
   if (!ai) {
-    return res.json({
-      success: true,
-      reply: `Salom ${userName || "Do'stim"}! Savolingiz ("${String(message).trim()}") bo'yicha maslahatim: masalani shartlari bo'yicha qadamma-qadam tahlil qiling. Agar xohlasangiz, "AI Savol Tuzish" bo'limida shu mavzuda mashq testlarini yaratib ishlashingiz mumkin!`,
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. AI yordamchi hozircha mavjud emas.",
     });
   }
 
   try {
     const recentHistory = Array.isArray(history)
       ? history
-          .slice(-6)
-          .map((h: any) => `${h.role === "user" ? "O'quvchi" : "KITEST AI Ustoz"}: ${h.text}`)
+          .slice(-8)
+          .map((h: any) => `${h.role === "user" ? "O'quvchi" : "KITESTAI"}: ${h.text}`)
           .join("\n")
       : "";
 
     const response = await callGeminiAi(ai, {
       contents: `${recentHistory ? `Oldingi suhbat:\n${recentHistory}\n\n` : ""}Foydalanuvchi (${userName || "Ishtirokchi"}) savoli: ${String(message).trim()}`,
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
-          "Sen KITEST platformasining rasmiy Sun'iy Intellekt Ustozi (KITEST AI Ustoz) san. O'zbek tilida samimiy, aniq, tushunarli va ilmiy asoslangan javob ber. Matematika, Informatika, Fizika, Kimyo, Biologiya, Tarix, Ingliz tili va CHSB imtihon savollarini yechishda hamda tushuntirishda yordam ber.",
+          "Sen KITESTAI platformasining rasmiy Sun'iy Intellekt Ustozi san. O'zbek tilida samimiy, aniq, tushunarli va ilmiy asoslangan javob ber.",
       },
     });
 
     res.json({
       success: true,
-      reply: response.text || "Kechirasiz, javob tayyorlashda xatolik yuz berdi.",
+      reply: response.text || "Javob olinmadi, qayta urinib ko'ring.",
     });
   } catch (err: any) {
     console.error("Gemini AI chat error:", err);
-    res.json({
-      success: true,
-      reply: `Salom ${userName || "Ishtirokchi"}! "${String(message).trim()}" mavzusi bo'yicha asosiy qoidalarni eslab oling va "Test Yaratish" bo'limida AI orqali test tuzib bilimingizni mustahkamlang!`,
+    res.status(502).json({
+      error: err?.message || "Gemini AI javob berishda xatolik yuz berdi.",
     });
   }
 });
 
-function generateLocalSmartResponse(prompt: string): string {
-  const lower = prompt.toLowerCase();
-
-  if (lower.includes('c++') || lower.includes('cout') || lower.includes('cin') || lower.includes('vector')) {
-    return `### ⚡ KitestAI Pro (C++ Dasturlash):\n\n**Savol tahlili:** C++ tilida optimal ishlash uchun \`std::ios_base::sync_with_stdio(false); cin.tie(NULL);\` tezkor kiritish/chiqarishdan foydalanish kerak.\n\n\`\`\`cpp\n#include <iostream>\n#include <vector>\n#include <algorithm>\n\nusing namespace std;\n\nint main() {\n    ios_base::sync_with_stdio(false);\n    cin.tie(NULL);\n    \n    // Yechim\n    cout << "KITEST C++ algoritmi muvaffaqiyatli ishga tushdi!" << "\\n";\n    return 0;\n}\n\`\`\`\n\n📌 **Maslahat:** Chegaralardan chiqmaslik uchun o'lchamlarni \`long long\` bilan tekshiring!`;
-  }
-
-  if (lower.includes('python') || lower.includes('def ') || lower.includes('list') || lower.includes('for in')) {
-    return `### 🐍 KitestAI Pro (Python Yechimi):\n\n**Tahlil:** Python tilida ixcham va toza yechim:\n\n\`\`\`python\ndef solve():\n    data = [1, 2, 3, 4, 5]\n    result = sum(x * 2 for x in data)\n    return result\n\nprint("Natija:", solve())\n\`\`\`\n\n💡 **Tavsiya:** Katta hajmdagi ma'lumotlar uchun \`set\` yoki \`dict\` lardan foydalaning.`;
-  }
-
-  if (lower.includes('matematika') || lower.includes('tenglama') || lower.includes('ildiz') || lower.includes('hosila')) {
-    return `### 📐 KitestAI Pro (Matematik Yechim):\n\n1. **Berilgan shart:** Masalaning boshlang'ich qiymatlarini aniqlaymiz.\n2. **Formulani qo'llash:** Asosiy teoremalar asosida qadam-baqadam soddalashtiramiz.\n3. **Tekshirish:** Topilgan natijani boshlang'ich tenglamaga qo'yib tekshiramiz.\n\n🎯 **Xulosa:** Tenglama qonuniyatlari asosida yechim to'liq topildi!`;
-  }
-
-  return `### 🎓 KitestAI Pro (Universal Ta'lim Yordamchisi):\n\nSavolingiz: **"${prompt}"**\n\n**Tavsiya va Yechim:**\n1. Ushbu mavzu bo'yicha KITEST platformasidagi darsliklar va testlar bazasida batafsil materiallar mavjud.\n2. Masalani yechishda bosqichma-bosqich rejalashtirish eng yaxshi samara beradi.\n3. Natijalarni "Code Studio" yoki "Raqamli Ustoz" bo'limida amalda sinab ko'rishingiz mumkin! 🚀`;
-}
-
-// 4. KITEST AI UNIVERSAL GEMINI ASSISTANT ("xuddi gemini dek hamma savollarga javob beradigan alohida AI")
+// 4. KITESTAI UNIVERSAL GEMINI ASSISTANT (Legacy REST endpoint backed cleanly by Gemini 4 Hydrogen)
 app.post("/api/ai/ask-gemini", async (req, res) => {
   const { prompt, history, userName = "O'quvchi" } = req.body || {};
   const cleanPrompt = String(prompt || "").trim();
@@ -3175,15 +3132,15 @@ app.post("/api/ai/ask-gemini", async (req, res) => {
 
   const ai = getGeminiClient();
   if (!ai) {
-    // Immediate smart educational response
-    const answer = generateLocalSmartResponse(cleanPrompt);
-    return res.json({ success: true, answer });
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. AI Studio Settings > Secrets bo'limida kalitni ulang.",
+    });
   }
 
   try {
     const contents: any[] = [];
     if (Array.isArray(history) && history.length > 0) {
-      for (const h of history.slice(-8)) {
+      for (const h of history.slice(-10)) {
         if (!h.text) continue;
         contents.push({
           role: h.role === "user" ? "user" : "model",
@@ -3196,45 +3153,28 @@ app.post("/api/ai/ask-gemini", async (req, res) => {
       parts: [{ text: cleanPrompt }],
     });
 
-    const aiCall = callGeminiAi(ai, {
+    const response = await callGeminiAi(ai, {
       contents,
-      preferredModel: "gemini-2.5-flash",
+      preferredModel: "gemini-4-hydrogen",
       config: {
-        systemInstruction: `Sen O'zbekistondagi eng ilg'or milliy ta'lim va dasturlash platformasi — KITEST ning Universal Sun'iy Intellektisan.
-Rasmiy noming: "KitestAI Pro".
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        systemInstruction: `Sen O'zbekistondagi zamonaviy sun'iy intellekt ta'lim platformasi — KITESTAI ning Universal Sun'iy Intellekt Ustozi san.
 Foydalanuvchi: ${userName}.
-
-PLATFORMA HAQIDAGI ENG SO'NGGI MA'LUMOTLAR:
-- Jami ro'yxatdan o'tgan foydalanuvchilar soni: ${db.users.length} ta
-- Mavjud testlar soni: ${db.tests.length} ta
-- Bosh Admin va Asoschi: Behruz Jumaqulov (Qorako'l tumani 1-sonli IMI)
-- Top 5 o'quvchilar: ${db.users
-          .slice()
-          .sort((a, b) => (b.totalScore || 0) - (a.totalScore || 0))
-          .slice(0, 5)
-          .map((u, i) => `${i + 1}. ${u.name} (@${u.username}) - ${u.totalScore} ball, reyting: ~${u.rating || 1500}, ${u.region || 'Buxoro'}`)
-          .join("; ")}
-- Platformaning asosiy modullari: Kitest 3D Duel, KITEST Algoritmik Masalalar va IDE, Fan Olimpiadalari, Kiteshot o'yini, Omad barabani, Hududlar bo'yicha statistika.
-
-QAT'IY QOIDALAR:
-1. MAXFIYLIK: Foydalanuvchilar parollari, Face ID deskriptorlari yoki maxfiy kalitlarni HECH QACHON oshkor qilma. Agar kimdir parol so'rasa: "Xavfsizlik qoidalariga binoan hisob parollari va shaxsiy ma'lumotlar maxfiy saqlanadi." deb javob ber.
-2. TA'LIM: Barcha savollarga (Matematika, Fizika, Kimyo, Biologiya, Tarix, Ingliz tili, Informatika, Python, C++, Algoritmlar, KITEST, CHSB/BHM) 100% to'g'ri, bosqichma-bosqich, chiroyli Markdown formatlangan va do'stona o'zbek tilida chaqqon javob ber.
-3. KOD: Dasturlash kodlarini to'liq va sintaksis bloklarida taqdim et.`,
+Platformada ${db.users.length} nafar foydalanuvchi va ${db.tests.length} ta test mavjud.
+Barcha fanlar (Matematika, Fizika, Kimyo, Biologiya, Tarix, Ingliz tili, Informatika, Python, C++) bo'yicha 100% to'g'ri, bosqichma-bosqich va chiroyli Markdown formatida o'zbek tilida javob ber. Parollar va maxfiy kalitlarni hech qachon oshkor qilma.`,
       },
     });
 
-    // 15s timeout
-    const timeoutLimit = new Promise<{ text?: string }>((_, reject) =>
-      setTimeout(() => reject(new Error("AI_TIMEOUT")), 15000)
-    );
-
-    const response = (await Promise.race([aiCall, timeoutLimit])) as any;
-    const answer = response?.text || generateLocalSmartResponse(cleanPrompt);
+    const answer = response?.text;
+    if (!answer) {
+      return res.status(502).json({ error: "Gemini AI bo'sh javob qaytardi." });
+    }
     return res.json({ success: true, answer });
   } catch (err: any) {
-    console.warn("[KitestAI Pro Fallback Triggered]:", err?.message);
-    const answer = generateLocalSmartResponse(cleanPrompt);
-    return res.json({ success: true, answer });
+    console.error("[KITESTAI Ask-Gemini Error]:", err?.message);
+    return res.status(502).json({
+      error: err?.message || "Gemini AI bilan bog'lanishda xatolik yuz berdi.",
+    });
   }
 });
 
@@ -4749,10 +4689,12 @@ app.post("/api/auth/login", (req, res) => {
     recalculateRanksAndRoles();
     saveDb();
     const allSanitized = db.users.map(sanitizeUser);
+    const sessionToken = issueSessionToken(user.id);
     broadcastWs({ type: "users:updated", users: allSanitized });
     return res.json({
       success: true,
       user: sanitizeUser(user),
+      sessionToken,
       users: allSanitized,
     });
   }
@@ -4848,39 +4790,84 @@ app.post("/api/auth/reset-password", (req, res) => {
   });
 });
 
-// Real Google Account OAuth Login / Registration via Firebase Authentication
-app.post("/api/auth/google-login", (req, res) => {
-  let rawEmail = String(req.body?.email || "").trim().toLowerCase();
-  let rawName = String(req.body?.name || "").trim();
-  let avatarUrl = req.body?.avatarUrl ? String(req.body.avatarUrl).trim() : "";
-  const idToken = req.body?.idToken ? String(req.body.idToken).trim() : "";
-  const googleUid = req.body?.googleUid ? String(req.body.googleUid).trim() : "";
-  const region = req.body?.region ? String(req.body.region).trim() : "Toshkent shahri";
-  const district = req.body?.district ? String(req.body.district).trim() : "Yunusobod tumani";
-  const institution = req.body?.institution ? String(req.body.institution).trim() : "KITEST Ishtirokchisi";
+// Real Google Account OAuth Login / Registration via verified Firebase / Google ID Token
+app.post("/api/auth/google-login", async (req, res) => {
+  const idToken = typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
+  if (!idToken || idToken.length < 20) {
+    return res.status(401).json({
+      error: "Google hisobi tasdiqlanmadi! Iltimos, rasmiy Google oynasi orqali qaytadan kiring.",
+    });
+  }
 
+  let rawEmail = "";
+  let rawName = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 120) : "";
+  let avatarUrl =
+    typeof req.body?.avatarUrl === "string" ? req.body.avatarUrl.trim().slice(0, 1024) : "";
+  let verifiedUid =
+    typeof req.body?.googleUid === "string" ? req.body.googleUid.trim().slice(0, 128) : "";
   let verifiedByGoogle = false;
-  // Verify JWT payload from Firebase Google Auth idToken if provided
-  if (idToken && idToken.split(".").length === 3) {
+
+  // 1. Primary: Verify Firebase Authentication ID token cryptographically
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    if (decoded && decoded.email && decoded.email_verified !== false) {
+      rawEmail = String(decoded.email).trim().toLowerCase();
+      verifiedUid = decoded.uid || verifiedUid;
+      if (!rawName && decoded.name) {
+        rawName = String(decoded.name).trim().slice(0, 120);
+      }
+      if (!avatarUrl && decoded.picture) {
+        avatarUrl = String(decoded.picture).trim().slice(0, 1024);
+      }
+      verifiedByGoogle = true;
+    }
+  } catch {
+    // 2. Secondary: Verify direct Google Identity Services ID token pinned to oAuthClientId
     try {
-      const payloadB64 = idToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-      const decoded = JSON.parse(Buffer.from(payloadB64, "base64").toString("utf8"));
-      if (decoded && decoded.email) {
-        rawEmail = String(decoded.email).trim().toLowerCase();
-        verifiedByGoogle = true;
-      }
-      if (decoded && decoded.name && !rawName) {
-        rawName = String(decoded.name).trim();
-      }
-      if (decoded && decoded.picture && !avatarUrl) {
-        avatarUrl = String(decoded.picture).trim();
+      const infoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+      );
+      if (infoRes.ok) {
+        const info: any = await infoRes.json();
+        const isEmailVerified = info?.email_verified === true || info?.email_verified === "true";
+        const expectedAudience = firebaseConfig.oAuthClientId;
+        if (
+          info?.email &&
+          isEmailVerified &&
+          (!expectedAudience || info.aud === expectedAudience)
+        ) {
+          rawEmail = String(info.email).trim().toLowerCase();
+          verifiedUid = String(info.sub || verifiedUid || "").slice(0, 128);
+          if (!rawName && info.name) {
+            rawName = String(info.name).trim().slice(0, 120);
+          }
+          if (!avatarUrl && info.picture) {
+            avatarUrl = String(info.picture).trim().slice(0, 1024);
+          }
+          verifiedByGoogle = true;
+        }
       }
     } catch {}
   }
 
-  if (!rawEmail) {
-    return res.status(400).json({ error: "Haqiqiy Google account tasdiqlanmadi!" });
+  if (!verifiedByGoogle || !rawEmail) {
+    return res.status(401).json({
+      error: "Google OAuth tokeni tasdiqlanmadi yoki muddati tugagan. Qaytadan Google orqali kiring!",
+    });
   }
+
+  const region =
+    typeof req.body?.region === "string" && req.body.region.trim()
+      ? req.body.region.trim().slice(0, 80)
+      : "Toshkent shahri";
+  const district =
+    typeof req.body?.district === "string" && req.body.district.trim()
+      ? req.body.district.trim().slice(0, 80)
+      : "Yunusobod tumani";
+  const institution =
+    typeof req.body?.institution === "string" && req.body.institution.trim()
+      ? req.body.institution.trim().slice(0, 120)
+      : "KITEST Ishtirokchisi";
 
   if (!rawName) {
     rawName = rawEmail.split("@")[0] || "Google Foydalanuvchi";
@@ -4889,16 +4876,9 @@ app.post("/api/auth/google-login", (req, res) => {
   const normalizedEmail = rawEmail.includes("@") ? rawEmail : `${rawEmail}@gmail.com`;
   let user = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
 
-  // Strict check: Require verified Google JWT token when signing into Admin or existing accounts
-  if (normalizedEmail === ADMIN_EMAIL && !verifiedByGoogle) {
+  if (user && user.isBanned && normalizedEmail !== ADMIN_EMAIL) {
     return res.status(403).json({
-      error: "❌ Xavfsizlik: Bosh Admin hisobiga faqat rasmiy tasdiqlangan Google OAuth tokeni orqali kirish mumkin!",
-    });
-  }
-
-  if (user && user.password && user.password !== "google_verified_oauth" && !verifiedByGoogle) {
-    return res.status(403).json({
-      error: "❌ Xavfsizlik: Ushbu hisob mavjud va parol bilan himoyalangan. Begona hisobga Google orqali kirish taqiqlanadi!",
+      error: "Sizning profilingiz admin tomonidan bloklangan!",
     });
   }
 
@@ -4915,7 +4895,9 @@ app.post("/api/auth/google-login", (req, res) => {
     const isCreator = isOwnerAdmin || db.creatorEmails.includes(normalizedEmail);
 
     user = {
-      id: googleUid ? `usr_ggl_${googleUid.slice(0, 12)}` : `usr_ggl_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
+      id: verifiedUid
+        ? `usr_ggl_${verifiedUid.slice(0, 12)}`
+        : `usr_ggl_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
       name: rawName,
       username: uniqueUsername,
       email: normalizedEmail,
@@ -4951,6 +4933,9 @@ app.post("/api/auth/google-login", (req, res) => {
     if (rawName && (!user.name || user.name === "Foydalanuvchi")) {
       user.name = rawName;
     }
+    if (normalizedEmail === ADMIN_EMAIL) {
+      user.role = "admin";
+    }
   }
 
   recalculateRanksAndRoles();
@@ -4961,9 +4946,9 @@ app.post("/api/auth/google-login", (req, res) => {
 
   const sessionToken = issueSessionToken(user.id);
 
-  res.json({
+  return res.json({
     success: true,
-    verifiedByGoogle,
+    verifiedByGoogle: true,
     user: sanitizeUser(user),
     sessionToken,
     users: allSanitized,
@@ -9601,6 +9586,18 @@ app.post("/api/workspace/gmail/messages/:id/trash", async (req, res) => {
     res.status(500).json({ error: err?.message || "Gmail xabarini o'chirishda xatolik" });
   }
 });
+
+// Mount Cloud SQL-backed KITESTAI SSE Streaming, Memory Center & RAG Knowledge Base Router
+app.use(
+  "/api",
+  createKitestAiRouter({
+    getGeminiClient,
+    getAppUsers: () => db.users,
+    getActiveSessions: () => activeUserSessions,
+    adminSecretPasscode: ADMIN_SECRET_PASSCODE,
+    adminEmail: ADMIN_EMAIL,
+  })
+);
 
 // ==========================================
 // VITE DEV SERVER & STATIC SERVING

@@ -152,7 +152,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
                 const active = idx === activeStep;
                 return (
                   <button
-                    key={s.id}
+                    key={`tut_step_${s.id}_${idx}`}
                     onClick={() => setActiveStep(idx)}
                     className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-black whitespace-nowrap transition-all cursor-pointer ${
                       active
@@ -185,7 +185,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
               <div className="space-y-2 pt-2">
                 {current.tips.map((tip, i) => (
                   <div
-                    key={i}
+                    key={`tut_tip_${activeStep}_${i}`}
                     className="flex items-start gap-2.5 rounded-2xl bg-white/5 border border-white/10 p-3 text-xs text-slate-200"
                   >
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />

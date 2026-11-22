@@ -3,13 +3,13 @@ import { motion, AnimatePresence } from 'motion/react';
 import { X, ShieldCheck, ArrowRight, Sparkles } from 'lucide-react';
 import { KitestGloriousKite } from './KitestKiteLogo';
 import { KitestRotatingActionLoader } from './KitestRotatingActionLoader';
-import { signInWithRealGooglePopup, VerifiedGoogleAccount } from '../firebase';
+import { signInWithRealGooglePopup, VerifiedGoogleAccount, getGoogleAuthErrorMessage } from '../firebase';
 import { User } from '../types';
 
 interface GoogleContinueModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (user: User, allUsers?: User[]) => void;
+  onSuccess: (user: User, allUsers?: User[], sessionToken?: string) => void;
   soundEnabled?: boolean;
 }
 
@@ -24,6 +24,7 @@ export const GoogleContinueModal: React.FC<GoogleContinueModalProps> = ({
   if (!isOpen) return null;
 
   const handleContinueWithGoogle = async () => {
+    if (loading) return;
     setError(null);
     setLoading(true);
     try {
@@ -42,19 +43,24 @@ export const GoogleContinueModal: React.FC<GoogleContinueModalProps> = ({
       });
       const data = await res.json();
       if (res.ok && data.user) {
+        if (data.sessionToken) {
+          try {
+            sessionStorage.setItem('kitest_session_token', data.sessionToken);
+          } catch {}
+        }
         onSuccess(
           data.user,
-          Array.isArray(data.users) ? data.users : undefined
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken
         );
         onClose();
       } else {
         setError(data.error || 'Google orqali ulanishda xatolik');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Google Sign-In Error:', err);
-      setError(
-        "Google oynasiga ruxsat berilmadi yoki bekor qilindi. Qaytadan urinib ko'ring."
-      );
+      const parsed = getGoogleAuthErrorMessage(err);
+      setError(parsed.message);
     } finally {
       setLoading(false);
     }
@@ -62,7 +68,7 @@ export const GoogleContinueModal: React.FC<GoogleContinueModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md">
+      <div key="google-continue-backdrop" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md">
         <motion.div
           initial={{ opacity: 0, scale: 0.94, y: 14 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}

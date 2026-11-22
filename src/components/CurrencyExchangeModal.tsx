@@ -387,7 +387,7 @@ export const CurrencyExchangeModal: React.FC<CurrencyExchangeModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
+      <div key="currency-exchange-backdrop" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto">
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -519,9 +519,9 @@ export const CurrencyExchangeModal: React.FC<CurrencyExchangeModalProps> = ({
                   Qaysi valyutadan ayirboshlaysiz?
                 </label>
                 <div className="grid grid-cols-3 gap-2">
-                  {(['points', 'coins', 'stars'] as CurrencyType[]).map((c) => (
+                  {(['points', 'coins', 'stars'] as CurrencyType[]).map((c, idx) => (
                     <button
-                      key={`from_${c}`}
+                      key={`from_${c}_${idx}`}
                       type="button"
                       onClick={() => {
                         playKitestSound('click', soundEnabled);
@@ -560,9 +560,9 @@ export const CurrencyExchangeModal: React.FC<CurrencyExchangeModalProps> = ({
                   Qaysi valyutaga o'tkazasiz?
                 </label>
                 <div className="grid grid-cols-3 gap-2">
-                  {(['points', 'coins', 'stars'] as CurrencyType[]).map((c) => (
+                  {(['points', 'coins', 'stars'] as CurrencyType[]).map((c, idx) => (
                     <button
-                      key={`to_${c}`}
+                      key={`to_${c}_${idx}`}
                       type="button"
                       onClick={() => {
                         playKitestSound('click', soundEnabled);
@@ -606,9 +606,9 @@ export const CurrencyExchangeModal: React.FC<CurrencyExchangeModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 pt-1">
-                  {[10, 25, 50, 100].map((preset) => (
+                  {[10, 25, 50, 100].map((preset, idx) => (
                     <button
-                      key={preset}
+                      key={`preset_${preset}_${idx}`}
                       type="button"
                       onClick={() => setAmount(preset)}
                       className="py-1 px-3 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] font-mono text-slate-300 hover:text-white transition-colors cursor-pointer"
@@ -681,11 +681,11 @@ export const CurrencyExchangeModal: React.FC<CurrencyExchangeModalProps> = ({
                   {(onlineUsers.length > 0
                     ? onlineUsers.filter((u) => !currentUser || (u.userId || (u as any).id) !== currentUser.id)
                     : allUsers.filter((u) => !currentUser || u.id !== currentUser.id).slice(0, 8)
-                  ).map((p: any) => {
+                  ).map((p: any, idx: number) => {
                     const targetId = p.userId || p.id;
                     return (
                       <div
-                        key={targetId}
+                        key={`invite_target_${targetId || 'u'}_${idx}`}
                         className="shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-purple-500/25 hover:border-purple-400/50 transition-all text-xs"
                       >
                         <div className="w-6 h-6 rounded-lg bg-purple-600/30 border border-purple-400/40 flex items-center justify-center font-bold text-white text-[10px] overflow-hidden">
@@ -798,9 +798,9 @@ export const CurrencyExchangeModal: React.FC<CurrencyExchangeModalProps> = ({
 
               {/* List of active trades */}
               <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {tradeOffers.map((t) => (
+                {tradeOffers.map((t, idx) => (
                   <div
-                    key={t.id}
+                    key={`trade_offer_${t.id || 't'}_${idx}`}
                     className="p-3.5 rounded-2xl bg-[#070b18] border border-indigo-500/20 hover:border-purple-400/40 flex items-center justify-between gap-3 transition-colors"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -864,9 +864,9 @@ export const CurrencyExchangeModal: React.FC<CurrencyExchangeModalProps> = ({
                   O'tkaziladigan valyuta:
                 </label>
                 <div className="grid grid-cols-3 gap-2">
-                  {(['coins', 'points', 'stars'] as CurrencyType[]).map((c) => (
+                  {(['coins', 'points', 'stars'] as CurrencyType[]).map((c, idx) => (
                     <button
-                      key={`trans_${c}`}
+                      key={`trans_${c}_${idx}`}
                       type="button"
                       onClick={() => setTransferCurrencyType(c)}
                       className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${

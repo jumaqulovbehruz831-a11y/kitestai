@@ -17,7 +17,11 @@ import {
   CodingConfig,
   MediaItem,
 } from '../types';
-import { ADMIN_PASSCODE_VALUE } from './AdminAuthModal';
+import {
+  getInMemoryAdminSessionToken,
+  setInMemoryAdminSessionToken,
+  setInMemoryUserSessionToken,
+} from '../utils/authHeaders';
 import {
   ShieldCheck,
   UserPlus,
@@ -78,7 +82,7 @@ interface AdminPanelProps {
   currentUser: User | null;
   isAdminUnlocked: boolean;
   adminPasscode: string;
-  onUnlockAdmin: (passcode: string) => void;
+  onUnlockAdmin: (adminSessionToken: string, adminUser?: User, allUsers?: User[]) => void;
   onLockAdmin: () => void;
   users: User[];
   tests: TestItem[];
@@ -110,7 +114,10 @@ type AdminSectionTab =
   | 'tests'
   | 'contests'
   | 'platform_controls'
-  | 'external_links';
+  | 'external_links'
+  | 'security_audit'
+  | 'kitest_lite_admin'
+  | 'ai_apps_admin';
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   currentUser,
@@ -330,10 +337,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       };
       const res = await fetch('/api/admin/external-links', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-passcode': ADMIN_PASSCODE_VALUE,
-        },
+        headers: adminHeaders,
         body: JSON.stringify(payload),
       });
       const data = await res.json();
@@ -544,11 +548,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const res = await fetch('/api/cloud/sync-firestore', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-passcode': adminPasscode,
-        },
-        body: JSON.stringify({ adminPasscode }),
+        headers: adminHeaders,
+        body: JSON.stringify({}),
       });
       const data = await res.json();
       if (res.ok) {
@@ -596,11 +597,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const parsed = JSON.parse(content);
         const res = await fetch('/api/admin/backup-import', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-admin-passcode': adminPasscode,
-          },
-          body: JSON.stringify({ adminPasscode, backupData: parsed }),
+          headers: adminHeaders,
+          body: JSON.stringify({ backupData: parsed }),
         });
         const data = await res.json();
         if (res.ok) {
@@ -629,12 +627,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const res = await fetch('/api/admin/broadcast-notification', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-passcode': adminPasscode,
-        },
+        headers: adminHeaders,
         body: JSON.stringify({
-          adminPasscode,
           title: notifBroadcastTitle.trim(),
           text: notifBroadcastText.trim(),
           icon: notifBroadcastIcon || '🔔',
@@ -708,20 +702,91 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [grantReason, setGrantReason] = useState<string>("Faollik va rag'bat uchun");
   const [grantStatusMsg, setGrantStatusMsg] = useState<string | null>(null);
 
-  const isMainAdminAccount =
-    currentUser &&
-    (currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
-      currentUser.role === 'admin' ||
-      currentUser.username.toLowerCase() === 'behruz_admin');
+  // 3. Security & 2FA Audit, KITEST LITE Rooms, Published AI Apps
+  const [securityAuditLogs, setSecurityAuditLogs] = useState<any[]>([]);
+  const [securityUsersSummary, setSecurityUsersSummary] = useState<any[]>([]);
+  const [adminLiteRooms, setAdminLiteRooms] = useState<any[]>([]);
+  const [adminAiApps, setAdminAiApps] = useState<any[]>([]);
+  const [secSectionLoading, setSecSectionLoading] = useState(false);
 
-  const hasAdminAccess = Boolean(isAdminUnlocked || isMainAdminAccount);
-  const effectivePasscode = adminPasscode || ADMIN_PASSCODE_VALUE;
+  const activeAdminToken = adminPasscode || getInMemoryAdminSessionToken();
+  const hasAdminAccess = Boolean(isAdminUnlocked && activeAdminToken);
 
   const adminHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-admin-email': currentUser?.email || ADMIN_EMAIL,
-    'x-admin-passcode': effectivePasscode,
+    ...(activeAdminToken ? { 'x-admin-session': activeAdminToken } : {}),
   };
+
+  const fetchSecurityOverview = async () => {
+    if (!activeAdminToken) return;
+    setSecSectionLoading(true);
+    try {
+      const res = await fetch('/api/admin/security-overview', { headers: adminHeaders });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSecurityAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
+        setSecurityUsersSummary(Array.isArray(data.users) ? data.users : []);
+      }
+    } catch {}
+    setSecSectionLoading(false);
+  };
+
+  const fetchLiteRoomsAdmin = async () => {
+    if (!activeAdminToken) return;
+    setSecSectionLoading(true);
+    try {
+      const res = await fetch('/api/admin/kitest-lite/rooms', { headers: adminHeaders });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.rooms)) {
+        setAdminLiteRooms(data.rooms);
+      }
+    } catch {}
+    setSecSectionLoading(false);
+  };
+
+  const handleDeleteLiteRoomAdmin = async (pin: string) => {
+    try {
+      const res = await fetch(`/api/admin/kitest-lite/rooms/${encodeURIComponent(pin)}`, {
+        method: 'DELETE',
+        headers: adminHeaders,
+      });
+      if (res.ok) {
+        setAdminLiteRooms((prev) => prev.filter((r) => r.pin !== pin));
+      }
+    } catch {}
+  };
+
+  const fetchAiAppsAdmin = async () => {
+    setSecSectionLoading(true);
+    try {
+      const res = await fetch('/api/ai-apps');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.apps)) {
+        setAdminAiApps(data.apps);
+      }
+    } catch {}
+    setSecSectionLoading(false);
+  };
+
+  const handleDeleteAiAppAdmin = async (idOrSlug: string) => {
+    try {
+      const res = await fetch(`/api/ai-apps/${encodeURIComponent(idOrSlug)}`, {
+        method: 'DELETE',
+        headers: adminHeaders,
+      });
+      if (res.ok) {
+        setAdminAiApps((prev) => prev.filter((a) => a.id !== idOrSlug && a.slug !== idOrSlug));
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!hasAdminAccess) return;
+    if (activeSection === 'security_audit') void fetchSecurityOverview();
+    if (activeSection === 'kitest_lite_admin') void fetchLiteRoomsAdmin();
+    if (activeSection === 'ai_apps_admin') void fetchAiAppsAdmin();
+  }, [activeSection, hasAdminAccess]);
 
   // All 100% submissions
   const perfectSubmissions = useMemo(
@@ -758,16 +823,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handlePasscodeChange = (val: string) => {
     setInputPasscode(val);
     setPasscodeError(null);
-    if (val.trim() === ADMIN_PASSCODE_VALUE) {
-      onUnlockAdmin(ADMIN_PASSCODE_VALUE);
-    }
   };
 
   const handlePasscodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = inputPasscode.trim();
-    if (trimmed === ADMIN_PASSCODE_VALUE) {
-      onUnlockAdmin(ADMIN_PASSCODE_VALUE);
+    if (!trimmed) {
+      setPasscodeError('Iltimos, maxsus admin parolini kiriting!');
       return;
     }
     try {
@@ -777,8 +839,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         body: JSON.stringify({ passcode: trimmed }),
       });
       const data = await res.json();
-      if (res.ok && data.unlocked) {
-        onUnlockAdmin(trimmed);
+      if (res.ok && data.unlocked && data.adminSessionToken) {
+        setInMemoryAdminSessionToken(data.adminSessionToken);
+        if (data.sessionToken) setInMemoryUserSessionToken(data.sessionToken);
+        onUnlockAdmin(
+          data.adminSessionToken,
+          data.user,
+          Array.isArray(data.users) ? data.users : undefined
+        );
       } else {
         setPasscodeError(
           data.error || "Maxsus admin paroli noto'g'ri kiritildi!"
@@ -867,9 +935,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           title="@behruz_admin — Admin Face ID Tekshiruvi"
           subtitle="Bosh Admin (@behruz_admin) yuz biometrik tasdig'i orqali Admin Panelga kirish"
           onClose={() => setIsAdminFaceScannerOpen(false)}
-          onAdminUnlocked={(code) => {
+          onAdminUnlocked={(adminToken, adminUser, allUsers) => {
             setIsAdminFaceScannerOpen(false);
-            onUnlockAdmin(code || ADMIN_PASSCODE_VALUE);
+            if (adminToken) {
+              setInMemoryAdminSessionToken(adminToken);
+              onUnlockAdmin(adminToken, adminUser, allUsers);
+            }
           }}
         />
       </div>
@@ -1030,7 +1101,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEditCoins(u.coins ?? 0);
     setEditStars(u.stars ?? 0);
     setEditRankClass(u.rankClass || 'auto');
-    setEditPassword(u.rawPassword || '');
+    setEditPassword('');
     setEditWheelSpins(u.wheelSpinsLeft ?? 0);
     setEditIsPremium(Boolean(u.isPremium));
     setEditScreenshotAllowed(Boolean(u.screenshotAllowed));
@@ -1910,7 +1981,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               : 'bg-slate-900 text-emerald-300 hover:text-white border border-emerald-500/40'
           }`}
         >
-          <Radio className="w-4 h-4 animate-pulse" />
+          <Radio className="w-4 h-4" />
           <span>👁️ Onlayn Kuzatuv & Huquqlar ({Math.max(1, liveOnlineUsers.length)})</span>
         </button>
 
@@ -1994,6 +2065,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         >
           <Sliders className="w-4 h-4 text-purple-400" />
           <span>🎮 Platforma Boshqaruvi (Do'kon, Baraban, Gameball, Jamoa)</span>
+        </button>
+
+        <button
+          onClick={() => setActiveSection('security_audit')}
+          className={`py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+            activeSection === 'security_audit'
+              ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/30'
+              : 'bg-slate-900 text-cyan-300 hover:text-white border border-cyan-500/40'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4 text-cyan-400" />
+          <span>🔐 Xavfsizlik & 2FA Audit</span>
+        </button>
+
+        <button
+          onClick={() => setActiveSection('kitest_lite_admin')}
+          className={`py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+            activeSection === 'kitest_lite_admin'
+              ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
+              : 'bg-slate-900 text-violet-300 hover:text-white border border-violet-500/40'
+          }`}
+        >
+          <Gamepad2 className="w-4 h-4 text-violet-400" />
+          <span>⚡ KITEST LITE Xonalar</span>
+        </button>
+
+        <button
+          onClick={() => setActiveSection('ai_apps_admin')}
+          className={`py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+            activeSection === 'ai_apps_admin'
+              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+              : 'bg-slate-900 text-indigo-300 hover:text-white border border-indigo-500/40'
+          }`}
+        >
+          <Bot className="w-4 h-4 text-indigo-400" />
+          <span>✨ AI Studio Ilovalar</span>
         </button>
       </div>
 
@@ -2298,9 +2405,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             )}
                           </div>
                           <div className="text-xs text-slate-400 font-mono">
-                            @{u.username} · Parol:{' '}
-                            <span className="text-amber-300 font-bold">
-                              {u.rawPassword || '••••'}
+                            @{u.username} ·{' '}
+                            <span className="text-emerald-300 font-bold">
+                              {u.twoFactorEnabled ? '🔐 2FA Faol' : u.emailVerified ? '✓ Email' : 'Shifrlangan'}
                             </span>
                           </div>
                         </td>
@@ -4683,9 +4790,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 🎓 Ishtirokchi
                               </span>
                             )}
-                            {u.rawPassword && (
-                              <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono text-amber-300">
-                                🔑 {u.rawPassword}
+                            {u.emailVerified && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-[11px] font-mono text-emerald-300">
+                                ✓ Email Tasdiqlangan
+                              </span>
+                            )}
+                            {u.twoFactorEnabled && (
+                              <span className="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/30 text-[11px] font-mono text-cyan-300">
+                                🔐 2FA Faol
                               </span>
                             )}
                           </div>
@@ -5154,6 +5266,229 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION: SECURITY & 2FA AUDIT LOGS                                    */}
+      {/* ===================================================================== */}
+      {activeSection === 'security_audit' && (
+        <div className="space-y-6">
+          <div className="p-5 rounded-2xl bg-slate-900 border border-cyan-500/30 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-cyan-400" />
+                  <span>Xavfsizlik, 2FA Statusi &amp; Admin Audit Jurnal</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Admin sessiyasi faqat RAM da saqlanadi (brauzer yopilsa chiqadi), barcha buyruq va audit jurnali bazada saqlanadi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={fetchSecurityOverview}
+                className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer"
+              >
+                {secSectionLoading ? 'Yangilanmoqda...' : 'Yangilash'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 max-h-96 overflow-y-auto">
+                <h3 className="text-xs font-bold text-cyan-300 uppercase tracking-wider">
+                  Foydalanuvchilar Xavfsizlik Holati ({securityUsersSummary.length})
+                </h3>
+                {securityUsersSummary.map((su) => (
+                  <div
+                    key={su.id}
+                    className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">
+                        {su.name} <span className="text-slate-400 font-mono">@{su.username}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate">{su.email}</div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          su.emailVerified
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {su.emailVerified ? 'Email ✓' : 'Email —'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          su.faceIdEnabled
+                            ? 'bg-blue-500/20 text-blue-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {su.faceIdEnabled ? 'Face ID ✓' : 'Face —'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          su.twoFactor?.enabled
+                            ? 'bg-cyan-500/20 text-cyan-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {su.twoFactor?.enabled
+                          ? `2FA (${(su.twoFactor.methods || []).join(',')})`
+                          : '2FA Yo‘q'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 max-h-96 overflow-y-auto">
+                <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                  Saqlangan Admin &amp; Xavfsizlik Buyruqlari ({securityAuditLogs.length})
+                </h3>
+                {securityAuditLogs.length === 0 ? (
+                  <p className="text-xs text-slate-500">Hali audit yozuvlari yo&apos;q.</p>
+                ) : (
+                  securityAuditLogs.map((log, idx) => (
+                    <div
+                      key={log.id || idx}
+                      className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-xs space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-cyan-300">{log.action}</span>
+                        <span className="text-[11px] text-slate-500 font-mono">
+                          {log.createdAt ? new Date(log.createdAt).toLocaleString('uz-UZ') : ''}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-300">
+                        {log.actorEmail} {log.details ? `· ${log.details}` : ''}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION: KITEST LITE ROOMS MODERATION                                 */}
+      {/* ===================================================================== */}
+      {activeSection === 'kitest_lite_admin' && (
+        <div className="p-5 rounded-2xl bg-slate-900 border border-violet-500/30 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                <Gamepad2 className="w-5 h-5 text-violet-400" />
+                <span>KITEST LITE Jonli Xonalar ({adminLiteRooms.length})</span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                O&apos;qituvchilar ochgan barcha Kahoot-uslubidagi xonalarni kuzatish va yopish.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fetchLiteRoomsAdmin}
+              className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+            >
+              Yangilash
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {adminLiteRooms.length === 0 ? (
+              <p className="text-xs text-slate-400">Faol yoki saqlangan KITEST LITE xonalari topilmadi.</p>
+            ) : (
+              adminLiteRooms.map((r) => (
+                <div
+                  key={r.pin}
+                  className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-violet-500/20 text-violet-300 font-mono text-xs font-black">
+                        PIN: {r.pin}
+                      </span>
+                      <span className="text-xs font-bold text-emerald-400 uppercase">{r.status}</span>
+                    </div>
+                    <h4 className="text-sm font-bold text-white truncate mt-1">{r.title}</h4>
+                    <p className="text-xs text-slate-400">
+                      Ustoz: {r.teacherName} · {r.participantCount} o&apos;quvchi · {r.subject}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteLiteRoomAdmin(r.pin)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-200 border border-rose-500/30 text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    Yopish
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION: PUBLISHED AI STUDIO APPS MODERATION                          */}
+      {/* ===================================================================== */}
+      {activeSection === 'ai_apps_admin' && (
+        <div className="p-5 rounded-2xl bg-slate-900 border border-indigo-500/30 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                <Bot className="w-5 h-5 text-indigo-400" />
+                <span>AI Studio Publish Qilingan Ilovalar ({adminAiApps.length})</span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                KITEST AI orqali yaratilgan va ommaga chop etilgan ilovalar, videolar va o&apos;yinlar.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fetchAiAppsAdmin}
+              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+            >
+              Yangilash
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {adminAiApps.length === 0 ? (
+              <p className="text-xs text-slate-400">Hali publish qilingan AI ilovalar yo&apos;q.</p>
+            ) : (
+              adminAiApps.map((app) => (
+                <div
+                  key={app.slug}
+                  className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-[11px] font-mono text-indigo-300">
+                      <span>{app.mode || app.appType || 'app'}</span>
+                      <span>·</span>
+                      <span>{app.viewsCount || 0} ko&apos;rish</span>
+                    </div>
+                    <h4 className="text-sm font-bold text-white truncate mt-0.5">{app.title}</h4>
+                    <p className="text-xs text-slate-400 truncate">
+                      Muallif: {app.authorName} · /?app={app.slug}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteAiAppAdmin(app.slug)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-200 border border-rose-500/30 text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    O&apos;chirish
+                  </button>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

@@ -9,6 +9,7 @@ import {
   Code2,
   Compass,
   FileText,
+  Gamepad2,
   GraduationCap,
   Loader2,
   ScanFace,
@@ -228,17 +229,17 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
           <nav className="hidden md:flex items-center gap-7 text-sm font-semibold text-slate-600 dark:text-slate-300">
             <button
               type="button"
+              onClick={() => onNavigateTab('kitest_lite')}
+              className="text-violet-600 dark:text-violet-400 font-bold hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              KITEST LITE
+            </button>
+            <button
+              type="button"
               onClick={() => scrollToSection('tracks-section')}
               className="hover:text-blue-600 dark:hover:text-sky-400 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Kurslar
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('roadmap')}
-              className="hover:text-blue-600 dark:hover:text-sky-400 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Yo&apos;nalishlar
             </button>
             <button
               type="button"
@@ -308,8 +309,20 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="button"
+                  onClick={() => onNavigateTab('kitest_lite')}
+                  className="px-5 py-3.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-sm flex items-center gap-2 transition-all hover:scale-[1.02] active:scale-95 whitespace-nowrap shrink-0 cursor-pointer shadow-md"
+                >
+                  <Gamepad2 className="w-4 h-4 shrink-0" />
+                  <span>KITEST LITE</span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-300 text-slate-950 text-[10px] font-black tracking-wide leading-none">
+                    NEW
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => onOpenAuth('register')}
-                  className="px-6 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+                  className="px-5 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
                 >
                   <span>Bepul boshlash</span>
                   <ArrowRight className="w-4 h-4" />
@@ -318,7 +331,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenAuth('login')}
-                  className="px-6 py-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-semibold text-sm border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-5 py-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-semibold text-sm border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Hisobga kirish
                 </button>

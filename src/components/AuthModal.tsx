@@ -3,7 +3,15 @@ import { motion, AnimatePresence } from 'motion/react';
 import { User } from '../types';
 import { UZBEKISTAN_LOCATIONS, REGIONS_LIST } from '../constants/uzbekistanLocations';
 import { KitestKiteLogo } from './KitestKiteLogo';
-import { ADMIN_PASSCODE_VALUE } from './AdminAuthModal';
+import {
+  EmailOtpVerificationBlock,
+  TwoFactorChallengeData,
+  TwoFactorChallengeModal,
+} from './SecurityVerificationWidgets';
+import {
+  setInMemoryAdminSessionToken,
+  setInMemoryUserSessionToken,
+} from '../utils/authHeaders';
 import {
   X,
   LogIn,
@@ -18,7 +26,6 @@ import {
   Building2,
   ScanFace,
   Check,
-  Zap,
   Sparkles,
 } from 'lucide-react';
 import { signInWithRealGooglePopup, getGoogleAuthErrorMessage } from '../firebase';
@@ -29,9 +36,9 @@ interface AuthModalProps {
   isOpen: boolean;
   initialMode: 'login' | 'register';
   onClose: () => void;
-  onSuccess: (user: User, allUsers?: User[], sessionToken?: string) => void;
+  onSuccess: (user: User, allUsers?: User[], sessionToken?: string, adminSessionToken?: string) => void;
   onOpenAdminModal: () => void;
-  onDirectAdminUnlock?: (passcode: string) => void;
+  onDirectAdminUnlock?: (adminSessionToken: string, adminUser?: User, allUsers?: User[]) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -65,12 +72,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [faceScannerMode, setFaceScannerMode] = useState<'login' | 'enroll' | 'forgot' | null>(null);
   const [enrolledFaceDataUrl, setEnrolledFaceDataUrl] = useState('');
   const [enrolledFaceDescriptor, setEnrolledFaceDescriptor] = useState<number[]>([]);
+  const [emailVerificationProof, setEmailVerificationProof] = useState('');
+  const [resetVerificationProof, setResetVerificationProof] = useState('');
+  const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
 
   useEffect(() => {
     setMode(initialMode);
     setError('');
     setPassword('');
     setConfirmPassword('');
+    setEmailVerificationProof('');
+    setResetVerificationProof('');
+    setTwoFaChallenge(null);
   }, [initialMode, isOpen]);
 
   const handleRegionChange = (newRegion: string) => {
@@ -84,10 +97,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handlePasswordInput = (val: string) => {
     setPassword(val);
     if (error) setError('');
-    if (mode === 'login' && val.trim() === ADMIN_PASSCODE_VALUE && onDirectAdminUnlock) {
-      onDirectAdminUnlock(ADMIN_PASSCODE_VALUE);
-      onClose();
-    }
   };
 
   const handleRealGoogleModalSignIn = async () => {
@@ -112,11 +121,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         }),
       });
       const data = await res.json();
+      if (res.ok && data.requires2FA && data.challengeToken) {
+        setTwoFaChallenge({
+          challengeToken: data.challengeToken,
+          methods: data.methods || ['email'],
+          maskedEmail: data.maskedEmail,
+          maskedPhone: data.maskedPhone,
+          email: data.email,
+        });
+        return;
+      }
       if ((res.ok || data.ok || data.success) && data.user) {
         if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
           try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
         }
-        onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
+        if (data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+        }
+        onSuccess(
+          data.user,
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken,
+          data.adminSessionToken
+        );
         onClose();
       } else {
         setError(data.error || 'Google orqali kirishda xatolik yuz berdi');
@@ -130,33 +158,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   const handleAppleMockSignIn = () => {
-    setError("Apple ID orqali kirish xizmati tez kunda ishga tushiriladi. Hozircha Google, Face ID yoki Login orqali kiring!");
-  };
-
-  const handleQuickGuestRegister = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/auth/quick-guest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim() || undefined,
-          region,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.user) {
-        onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined);
-        onClose();
-      } else {
-        setError(data.error || 'Tezkor kirishda xatolik yuz berdi');
-      }
-    } catch {
-      setError("Server bilan bog'lanishda xatolik");
-    } finally {
-      setLoading(false);
-    }
+    setError("Apple ID orqali kirish xizmati tez kunda ishga tushiriladi. Hozircha Google, Face ID yoki Email tasdig'i orqali kiring!");
   };
 
   const handleFaceModalVerified = async (
@@ -189,9 +191,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const data = await res.json();
       if (res.ok && data.user) {
         if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
           try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
         }
-        onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
+        if (data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+        }
+        onSuccess(
+          data.user,
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken,
+          data.adminSessionToken
+        );
         onClose();
       } else {
         setError(data.error || 'Face ID orqali kirishda xatolik');
@@ -209,7 +220,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (mode === 'forgot') {
       if (!loginInput.trim() || password.trim().length < 4) {
-        setError('Username/Email va kamida 4 belgidan iborat yangi parolni kiriting!');
+        setError('Email/Username va kamida 4 belgidan iborat yangi parolni kiriting!');
+        return;
+      }
+      if (!resetVerificationProof) {
+        setError('Parolni tiklash uchun avval Email kodingizni tasdiqlang yoki Face ID orqali tiklang!');
         return;
       }
       if (confirmPassword && password !== confirmPassword) {
@@ -225,11 +240,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             login: loginInput.trim(),
             newPassword: password.trim(),
             confirmPassword: confirmPassword.trim() || undefined,
+            proofToken: resetVerificationProof,
           }),
         });
         const data = await res.json();
         if (res.ok && data.user) {
-          onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined);
+          if (data.sessionToken) {
+            setInMemoryUserSessionToken(data.sessionToken);
+            try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
+          }
+          onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
           onClose();
         } else {
           setError(data.error || 'Parolni yangilashda xatolik yuz berdi');
@@ -260,11 +280,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         });
 
         const data = await res.json();
+        if (res.ok && data.requires2FA && data.challengeToken) {
+          setTwoFaChallenge({
+            challengeToken: data.challengeToken,
+            methods: data.methods || ['email'],
+            maskedEmail: data.maskedEmail,
+            maskedPhone: data.maskedPhone,
+            email: data.email,
+          });
+          return;
+        }
         if (res.ok && data.user) {
           if (data.sessionToken) {
+            setInMemoryUserSessionToken(data.sessionToken);
             try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
           }
-          onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
+          if (data.adminSessionToken) {
+            setInMemoryAdminSessionToken(data.adminSessionToken);
+          }
+          onSuccess(
+            data.user,
+            Array.isArray(data.users) ? data.users : undefined,
+            data.sessionToken,
+            data.adminSessionToken
+          );
           onClose();
         } else {
           setError(data.error || 'Login yoki parol noto‘g‘ri');
@@ -278,6 +317,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       // Register Mode
       if (!username.trim() || !name.trim() || !email.trim() || !password) {
         setError('Barcha majburiy maydonlarni to‘ldiring');
+        return;
+      }
+
+      if (!emailVerificationProof) {
+        setError("Hisob ochishdan oldin emailingizga yuborilgan 6 xonali tasdiqlash kodini kiriting!");
         return;
       }
 
@@ -305,6 +349,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             name: name.trim(),
             username: username.trim().replace(/^@+/, ''),
             email: email.trim().toLowerCase(),
+            emailVerificationProof,
             password,
             region,
             district,
@@ -323,6 +368,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const data = await res.json();
         if (res.ok && data.user) {
           if (data.sessionToken) {
+            setInMemoryUserSessionToken(data.sessionToken);
             try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
           }
           onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
@@ -400,25 +446,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </motion.div>
           )}
 
-          {/* 1-Click Fast Access Button ("ro'yxatdan o'tish yengillansin") */}
-          <button
-            type="button"
-            onClick={handleQuickGuestRegister}
-            disabled={loading}
-            className="w-full py-3 px-4 mb-4 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-sky-500 hover:from-emerald-600 hover:to-sky-600 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition-all cursor-pointer disabled:opacity-50"
-          >
-            <Zap className="w-4 h-4 text-amber-300 fill-amber-300" />
-            <span>⚡ 1-Bosqichli Tezkor Kirish (Parolsiz / 1-soniyada)</span>
-          </button>
-
-          <div className="flex items-center gap-3 mb-4">
-            <div className="flex-1 h-px bg-slate-200"></div>
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-              Yoki odatiy kirish
-            </span>
-            <div className="flex-1 h-px bg-slate-200"></div>
-          </div>
-
           {/* Form matching oK2Zj.jpg */}
           <form onSubmit={handleSubmit} className="space-y-3.5">
             {mode === 'register' ? (
@@ -459,10 +486,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 </div>
 
-                {/* 3. Email manzilingiz */}
-                <div>
+                {/* 3. Email manzilingiz + Google-style OTP */}
+                <div className="space-y-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Email manzilingiz
+                    Email manzilingiz (tasdiqlash shart)
                   </label>
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -470,11 +497,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="email"
                       required
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="ism.familiya@example.com"
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        setEmailVerificationProof('');
+                      }}
+                      placeholder="ism.familiya@gmail.com"
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 text-sm text-slate-900 placeholder-slate-400 outline-none transition-all"
                     />
                   </div>
+                  <EmailOtpVerificationBlock
+                    email={email}
+                    purpose="register"
+                    variant="light"
+                    verifiedProof={emailVerificationProof}
+                    onVerified={(proof) => {
+                      setEmailVerificationProof(proof);
+                      setError('');
+                    }}
+                    onResetVerification={() => setEmailVerificationProof('')}
+                  />
                 </div>
 
                 {/* 4. Parol */}
@@ -621,9 +662,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </>
             ) : mode === 'forgot' ? (
               <>
-                <div>
+                <div className="space-y-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Username yoki Email manzili
+                    Email manzili (tasdiqlash kodi yuboriladi)
                   </label>
                   <div className="relative">
                     <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -631,11 +672,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="text"
                       required
                       value={loginInput}
-                      onChange={(e) => setLoginInput(e.target.value)}
-                      placeholder="Username yoki Email kiriting"
+                      onChange={(e) => {
+                        setLoginInput(e.target.value);
+                        setResetVerificationProof('');
+                      }}
+                      placeholder="Email manzilingizni kiriting"
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 text-sm text-slate-900 placeholder-slate-400 outline-none transition-all"
                     />
                   </div>
+                  <EmailOtpVerificationBlock
+                    email={loginInput}
+                    purpose="reset"
+                    variant="light"
+                    verifiedProof={resetVerificationProof}
+                    onVerified={(proof) => {
+                      setResetVerificationProof(proof);
+                      setError('');
+                    }}
+                    onResetVerification={() => setResetVerificationProof('')}
+                  />
                 </div>
 
                 <div>
@@ -894,18 +949,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             }
             setFaceScannerMode(null);
           }}
-          onLoginSuccess={(u, all) => {
-            onSuccess(u, all);
+          onLoginSuccess={(u, all, st, ast) => {
+            if (st) setInMemoryUserSessionToken(st);
+            if (ast) setInMemoryAdminSessionToken(ast);
+            onSuccess(u, all, st, ast);
             setFaceScannerMode(null);
             onClose();
           }}
-          onAdminUnlocked={(code) => {
-            onDirectAdminUnlock?.(code);
+          onAdminUnlocked={(adminToken, adminUser, allUsers) => {
+            if (adminToken) setInMemoryAdminSessionToken(adminToken);
+            onDirectAdminUnlock?.(adminToken, adminUser, allUsers);
             setFaceScannerMode(null);
             onClose();
           }}
         />
       )}
+
+      <TwoFactorChallengeModal
+        challenge={twoFaChallenge}
+        onCancel={() => setTwoFaChallenge(null)}
+        onVerified={({ user: verifiedUser, users: allUsers, sessionToken: st, adminSessionToken: ast }) => {
+          setTwoFaChallenge(null);
+          if (st) setInMemoryUserSessionToken(st);
+          if (ast) setInMemoryAdminSessionToken(ast);
+          onSuccess(verifiedUser, allUsers, st, ast);
+          onClose();
+        }}
+      />
 
       {/* Rotating Action Loader during Login & Account Creation */}
       <KitestRotatingActionLoader

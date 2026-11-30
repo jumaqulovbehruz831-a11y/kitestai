@@ -16,7 +16,7 @@ import {
   KIDTEST_LOGO_DATA_URL,
   playKitestSound,
 } from './KitestEmblem';
-import { ADMIN_PASSCODE_VALUE } from './AdminAuthModal';
+import { getInMemoryAdminSessionToken } from '../utils/authHeaders';
 import {
   X,
   Award,
@@ -272,7 +272,9 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-admin-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || ADMIN_PASSCODE_VALUE,
+          ...(adminPasscode || getInMemoryAdminSessionToken()
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
         body: JSON.stringify({
           title: itemTitle.trim(),
@@ -312,7 +314,9 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-admin-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || ADMIN_PASSCODE_VALUE,
+          ...(adminPasscode || getInMemoryAdminSessionToken()
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
       });
       if (res.ok) {
@@ -378,7 +382,9 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-admin-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || ADMIN_PASSCODE_VALUE,
+          ...(adminPasscode || getInMemoryAdminSessionToken()
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
         body: JSON.stringify({
           title: newTitle.trim(),
@@ -420,7 +426,9 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-admin-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || ADMIN_PASSCODE_VALUE,
+          ...(adminPasscode || getInMemoryAdminSessionToken()
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
       });
       if (res.ok) {

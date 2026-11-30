@@ -35,7 +35,8 @@ export interface KitestAiRouterDeps {
   getGeminiClient: () => GoogleGenAI | null;
   getAppUsers: () => any[];
   getActiveSessions: () => Map<string, { sessionToken: string; loggedInAt: string }>;
-  adminSecretPasscode: string;
+  verifyAdminSession?: (req: express.Request) => boolean;
+  adminSecretPasscode?: string;
   adminEmail: string;
 }
 
@@ -51,9 +52,8 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
   async function resolveVerifiedCaller(
     req: express.Request
   ): Promise<VerifiedCaller | null> {
-    const passcodeHeader = String(req.headers['x-admin-passcode'] || '').trim();
-    const hasAdminPasscode =
-      Boolean(deps.adminSecretPasscode) && passcodeHeader === deps.adminSecretPasscode;
+    const hasAdminSession = Boolean(deps.verifyAdminSession?.(req));
+    const hasAdminPasscode = hasAdminSession;
 
     // 1. Verify Firebase ID Token if provided
     const authHeader = req.headers.authorization;

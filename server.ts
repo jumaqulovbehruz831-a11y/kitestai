@@ -17,6 +17,38 @@ import {
   deleteNoteForSqlUser,
 } from "./src/db/notes.ts";
 import { createKitestAiRouter } from "./src/routes/kitestAiRouter.ts";
+import { createKitestLiteRouter } from "./src/routes/kitestLiteRouter.ts";
+import crypto from "crypto";
+import { eq } from "drizzle-orm";
+import { db as sqlDb } from "./src/db/index.ts";
+import { publishedAiApps as sqlPublishedAiApps } from "./src/db/schema.ts";
+import {
+  hashSecret,
+  verifySecret,
+  verifyAdminPasscode,
+  issueAdminSessionToken,
+  verifyAdminSessionToken,
+  revokeAdminSessionToken,
+  maskTarget,
+  verifyProofToken,
+  createOtpCode,
+  verifyOtpCode,
+  issuePreAuth2faChallenge,
+  peekPreAuth2faChallenge,
+  consumePreAuth2faChallenge,
+  issueFaceResetProof,
+  consumeFaceResetProof,
+  getTwoFactorConfig,
+  saveTwoFactorConfig,
+  generateBackupCodesForUser,
+  getPublicTwoFactorSummary,
+  verifyTwoFactorFactor,
+  recordAdminAudit,
+  listAdminAuditLogs,
+  schedulePlatformSnapshotToSql,
+  loadPlatformSnapshotFromSql,
+  StoredTwoFactorState,
+} from "./src/services/securityService.ts";
 
 dotenv.config();
 
@@ -252,6 +284,30 @@ export interface StoredUser {
   codingScore?: number;
   solvedCodingCount?: number;
   solvedTestsCount?: number;
+  emailVerified?: boolean;
+  phone?: string;
+  twoFactorEnabled?: boolean;
+  twoFactorMethods?: ('email' | 'sms' | 'pin8' | 'backup')[];
+  twoFactorHasPin8?: boolean;
+  twoFactorBackupCodesRemaining?: number;
+}
+
+export interface StoredPublishedAiApp {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  mode: "app" | "video" | "presentation" | "game" | "code" | "text";
+  prompt: string;
+  htmlCode: string;
+  authorId: string;
+  authorName: string;
+  authorUsername?: string;
+  viewsCount: number;
+  likesUserIds: string[];
+  isFeatured?: boolean;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface StoredStoreCertificate {
@@ -621,6 +677,7 @@ interface PlatformDatabase {
   topEntranceVideoUrl?: string;
   codingConfig?: StoredCodingConfig;
   mediaItems?: StoredMediaItem[];
+  publishedAiApps?: StoredPublishedAiApp[];
 }
 
 function getDefaultCodingConfig(): StoredCodingConfig {
@@ -1031,6 +1088,7 @@ function getInitialEmptyDb(): PlatformDatabase {
     teamMembers: getDefaultTeamMembers(),
     codingConfig: getDefaultCodingConfig(),
     mediaItems: getDefaultMediaItems(),
+    publishedAiApps: [],
   };
 }
 
@@ -1174,6 +1232,7 @@ function loadDb() {
           Array.isArray(parsed.mediaItems) && parsed.mediaItems.length > 0
             ? parsed.mediaItems
             : getDefaultMediaItems(),
+        publishedAiApps: Array.isArray(parsed.publishedAiApps) ? parsed.publishedAiApps : [],
       };
       if (cleanedDuplicateFaces) {
         saveDb();
@@ -1183,6 +1242,7 @@ function loadDb() {
       const rawBackup = fs.readFileSync(DB_BACKUP_PATH, "utf-8");
       db = JSON.parse(rawBackup);
       if (!Array.isArray(db.notifications)) db.notifications = getDefaultNotifications();
+      if (!Array.isArray(db.publishedAiApps)) db.publishedAiApps = [];
       saveDb();
     } else {
       db = getInitialEmptyDb();
@@ -1195,6 +1255,7 @@ function loadDb() {
       if (fs.existsSync(DB_BACKUP_PATH)) {
         const rawBackup = fs.readFileSync(DB_BACKUP_PATH, "utf-8");
         db = JSON.parse(rawBackup);
+        if (!Array.isArray(db.publishedAiApps)) db.publishedAiApps = [];
         saveDb();
         return;
       }
@@ -1212,10 +1273,13 @@ function saveDb() {
     fs.writeFileSync(tempPath, serialized, "utf-8");
     fs.renameSync(tempPath, DB_FILE_PATH);
     fs.writeFileSync(DB_BACKUP_PATH, serialized, "utf-8");
+    schedulePlatformSnapshotToSql(serialized);
   } catch (err) {
     console.error("Failed to save DB atomically:", err);
     try {
-      fs.writeFileSync(DB_FILE_PATH, JSON.stringify(db, null, 2), "utf-8");
+      const serialized = JSON.stringify(db, null, 2);
+      fs.writeFileSync(DB_FILE_PATH, serialized, "utf-8");
+      schedulePlatformSnapshotToSql(serialized);
     } catch (fallbackErr) {
       console.error("Fallback DB save failed:", fallbackErr);
     }
@@ -1223,6 +1287,49 @@ function saveDb() {
 }
 
 loadDb();
+
+async function hydrateDbFromSqlSnapshotIfNeeded() {
+  try {
+    const rawSnapshot = await loadPlatformSnapshotFromSql();
+    if (rawSnapshot) {
+      const parsed = JSON.parse(rawSnapshot);
+      const localCount = (db.users?.length || 0) + (db.tests?.length || 0);
+      const snapCount = (Array.isArray(parsed?.users) ? parsed.users.length : 0) + (Array.isArray(parsed?.tests) ? parsed.tests.length : 0);
+      if (localCount === 0 && snapCount > 0) {
+        db = { ...getInitialEmptyDb(), ...parsed };
+        fs.writeFileSync(DB_FILE_PATH, JSON.stringify(db, null, 2), "utf-8");
+        console.log("[Snapshot] Hydrated platform DB from Cloud SQL snapshot.");
+      }
+    }
+    // Also hydrate published AI apps from PostgreSQL if any exist in SQL
+    const sqlApps = await sqlDb.select().from(sqlPublishedAiApps);
+    if (Array.isArray(sqlApps) && sqlApps.length > 0) {
+      if (!Array.isArray(db.publishedAiApps)) db.publishedAiApps = [];
+      for (const row of sqlApps) {
+        if (!db.publishedAiApps.some((a) => a.slug === row.slug)) {
+          db.publishedAiApps.push({
+            id: `app_sql_${row.id}`,
+            slug: row.slug,
+            title: row.title,
+            description: row.description || "",
+            mode: (["app", "video", "presentation", "game", "code", "text"].includes(row.language) ? row.language : "app") as any,
+            prompt: "",
+            htmlCode: row.htmlContent,
+            authorId: row.authorId,
+            authorName: row.authorName,
+            viewsCount: row.views || 0,
+            likesUserIds: [],
+            createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : new Date().toISOString(),
+            updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : new Date().toISOString(),
+          });
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Snapshot] Startup Cloud SQL hydration skipped:", (err as any)?.message);
+  }
+}
+void hydrateDbFromSqlSnapshotIfNeeded();
 
 function createPlatformNotification(item: {
   title: string;
@@ -1381,20 +1488,29 @@ function recalculateRanksAndRoles() {
 }
 
 function sanitizeUser(u: StoredUser) {
-  const { password, ...safe } = u;
+  const { password: _pwd, faceDescriptor: _fd, ...safe } = u as any;
   const missions = Array.isArray(u.claimedMissions) ? u.claimedMissions : [];
   const notes = Array.isArray(u.savedNotes) ? u.savedNotes : [];
+  const hasFace = Boolean(
+    u.faceIdEnabled ||
+      u.faceIdDataUrl ||
+      (Array.isArray((u as any).faceDescriptor) && (u as any).faceDescriptor.length >= 64)
+  );
   return {
     ...safe,
-    rawPassword: password,
     coins: u.coins ?? 0,
     stars: u.stars ?? 0,
     starColor: u.starColor || "blue",
     starRankTitle: u.starRankTitle || "Noob",
     scoreMultiplier: Math.max(1, Number(u.scoreMultiplier) || 1),
-    faceIdEnabled: Boolean(u.faceIdEnabled || u.faceIdDataUrl || (Array.isArray((u as any).faceDescriptor) && (u as any).faceDescriptor.length >= 64)),
+    faceIdEnabled: hasFace,
     faceIdDataUrl: u.faceIdDataUrl || "",
-    faceDescriptor: Array.isArray((u as any).faceDescriptor) ? (u as any).faceDescriptor : undefined,
+    emailVerified: u.emailVerified !== false,
+    phone: u.phone || "",
+    twoFactorEnabled: Boolean(u.twoFactorEnabled),
+    twoFactorMethods: Array.isArray(u.twoFactorMethods) ? u.twoFactorMethods : [],
+    twoFactorHasPin8: Boolean(u.twoFactorHasPin8),
+    twoFactorBackupCodesRemaining: u.twoFactorBackupCodesRemaining ?? 0,
     rankClass: computeUserRankClass(u.totalScore || 0, u.manualRankClass),
     claimedMissions: missions,
     claimedRewards: missions,
@@ -1676,6 +1792,7 @@ app.get("/api/state", (_req, res) => {
     messages: db.messages.slice(-300),
     onlineUsers: getOnlineUsersList(),
     majlisState: getSerializedMajlisState(),
+    publishedAiApps: Array.isArray(db.publishedAiApps) ? db.publishedAiApps : [],
   });
 });
 
@@ -4171,13 +4288,9 @@ app.post("/api/chat/messages", async (req, res) => {
     sharedTestTitle,
     askAi,
     isAnnouncement,
-    adminPasscode,
   } = req.body;
 
-  const passcodeHeader = String(
-    req.headers["x-admin-passcode"] || adminPasscode || ""
-  ).trim();
-  const isPasscodeAdmin = passcodeHeader === "23291031sila";
+  const isPasscodeAdmin = isValidAdminSession(req);
 
   if (!senderId && !isPasscodeAdmin) {
     return res.status(401).json({ error: "Xabar yozish uchun tizimga kiring!" });
@@ -4396,20 +4509,15 @@ app.post("/api/chat/messages/:id/react", (req, res) => {
 
 app.delete("/api/chat/messages/:id", (req, res) => {
   const { id } = req.params;
-  const callerId = String(req.headers["x-user-id"] || "");
-  const callerEmail = String(req.headers["x-user-email"] || "").trim().toLowerCase();
-  const passcodeHeader = String(req.headers["x-admin-passcode"] || "").trim();
+  const callerId = String(req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || "");
+  const isAdminSession = isValidAdminSession(req);
 
   const target = db.messages.find((m) => m.id === id);
   if (!target) {
     return res.status(404).json({ error: "Xabar topilmadi" });
   }
 
-  if (
-    target.senderId !== callerId &&
-    callerEmail !== ADMIN_EMAIL &&
-    passcodeHeader !== "23291031sila"
-  ) {
+  if (target.senderId !== callerId && !isAdminSession) {
     return res.status(403).json({ error: "Faqat o'z xabaringizni o'chira olasiz!" });
   }
 
@@ -4424,18 +4532,137 @@ app.delete("/api/chat/messages/:id", (req, res) => {
   res.json({ success: true, messageId: id });
 });
 
-// ==========================================
-// AUTHENTICATION ENDPOINTS (REAL USERS ONLY)
-// ==========================================
+export function isValidAdminSession(req: express.Request): boolean {
+  const token = String(
+    req.headers["x-admin-session"] ||
+      req.body?.adminSessionToken ||
+      req.query?.adminSessionToken ||
+      ""
+  ).trim();
+  return verifyAdminSessionToken(token).valid;
+}
 
-// Single Active Session Concurrency Tracker ("bitta accountga bir paytning ozida ikkikishi kirib bolmasoin")
+const pendingOtpKeys = new Map<string, string>();
+
+function resolveSessionUser(req: express.Request): StoredUser | null {
+  const sessionToken = String(
+    req.headers["x-kitest-session"] || req.body?.sessionToken || ""
+  ).trim();
+  const userIdHeader = String(
+    req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
+  ).trim();
+  if (!sessionToken || !userIdHeader) return null;
+  const active = activeUserSessions.get(userIdHeader);
+  const valid =
+    sessionToken.startsWith(`sess_${userIdHeader}_`) &&
+    (!active || active.sessionToken === sessionToken);
+  if (!valid) return null;
+  return db.users.find((u) => u.id === userIdHeader) || null;
+}
+
+function syncUser2faSummary(user: StoredUser, cfg: StoredTwoFactorState) {
+  const summary = getPublicTwoFactorSummary(cfg);
+  const methods: ("email" | "sms" | "pin8" | "backup")[] = [];
+  if (summary.email2faEnabled) methods.push("email");
+  if (summary.phone2faEnabled && summary.phoneNumber) methods.push("sms");
+  if (summary.securityPinEnabled) methods.push("pin8");
+  if (summary.unusedBackupCodesCount > 0 && methods.length > 0) methods.push("backup");
+  user.phone = summary.phoneNumber || user.phone || "";
+  user.twoFactorEnabled = methods.length > 0;
+  user.twoFactorMethods = methods;
+  user.twoFactorHasPin8 = summary.securityPinEnabled;
+  user.twoFactorBackupCodesRemaining = summary.unusedBackupCodesCount;
+}
+
+async function getEnabled2faMethods(
+  userId: string
+): Promise<("email" | "sms" | "pin8" | "backup")[]> {
+  const cfg = await getTwoFactorConfig(userId);
+  const methods: ("email" | "sms" | "pin8" | "backup")[] = [];
+  if (cfg.email2faEnabled) methods.push("email");
+  if (cfg.phone2faEnabled && cfg.phoneNumber) methods.push("sms");
+  if (cfg.securityPinEnabled && cfg.securityPinHash) methods.push("pin8");
+  const unusedBackup = (cfg.backupCodeHashes || []).filter((b) => !b.used).length;
+  if (unusedBackup > 0 && methods.length > 0) methods.push("backup");
+  return methods;
+}
+
+// ==========================================
+// GOOGLE-STYLE EMAIL / SMS VERIFICATION & 2-STEP AUTH
+// ==========================================
+app.post("/api/auth/send-verification-code", async (req, res) => {
+  const channel = req.body?.channel === "sms" || req.body?.channel === "phone" ? "sms" : "email";
+  const purpose = String(req.body?.purpose || "register").trim();
+  const target = String(req.body?.target || req.body?.email || req.body?.phone || "")
+    .trim()
+    .toLowerCase();
+
+  if (!target) {
+    return res.status(400).json({ error: "Email yoki telefon raqami kiritilishi shart!" });
+  }
+
+  if (channel === "email" && purpose === "register") {
+    const existing = db.users.find((u) => u.email.toLowerCase() === target);
+    if (existing) {
+      return res.status(409).json({
+        error: `Ushbu Email (${target}) allaqachon ro'yxatdan o'tgan!`,
+      });
+    }
+  }
+
+  const created = await createOtpCode(
+    target,
+    channel === "sms" ? "phone" : "email",
+    purpose
+  );
+  pendingOtpKeys.set(`${channel}:${purpose}:${target}`, created.codeKey);
+
+  return res.json({
+    success: true,
+    codeKey: created.codeKey,
+    maskedTarget: created.maskedTarget,
+    expiresInSeconds: created.expiresInSeconds,
+    deliveryMode: "google_inbox_simulation",
+    previewCode: created.previewCode,
+    message:
+      channel === "sms"
+        ? `6 xonali SMS tasdiqlash kodi ${created.maskedTarget} raqamiga yuborildi.`
+        : `6 xonali Google-uslubidagi tasdiqlash kodi ${created.maskedTarget} manziliga yuborildi.`,
+  });
+});
+
+app.post("/api/auth/verify-code", async (req, res) => {
+  const channel = req.body?.channel === "sms" || req.body?.channel === "phone" ? "sms" : "email";
+  const purpose = String(req.body?.purpose || "register").trim();
+  const target = String(req.body?.target || req.body?.email || req.body?.phone || "")
+    .trim()
+    .toLowerCase();
+  const code = String(req.body?.code || "").trim();
+  const codeKey =
+    String(req.body?.codeKey || "").trim() ||
+    pendingOtpKeys.get(`${channel}:${purpose}:${target}`) ||
+    "";
+
+  const result = await verifyOtpCode(codeKey, target, code);
+  if (!result.valid || !result.proofToken) {
+    return res.status(400).json({ error: result.error || "Tasdiqlash kodi noto'g'ri!" });
+  }
+
+  return res.json({
+    success: true,
+    valid: true,
+    proofToken: result.proofToken,
+    target,
+  });
+});
+
+// Single Active Session Concurrency Tracker
 export const activeUserSessions = new Map<string, { sessionToken: string; loggedInAt: string }>();
 
 export function issueSessionToken(userId: string): string {
   const token = `sess_${userId}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   const existing = activeUserSessions.get(userId);
   if (existing) {
-    // Force logout previous active session with security alert
     broadcastWs({
       type: "auth:force_logout",
       userId,
@@ -4491,30 +4718,36 @@ app.post("/api/auth/register", (req, res) => {
     .toLowerCase()
     .replace(/^@+/, "")
     .replace(/\s+/g, "_");
-  const rawPassword = String(password || "1234");
+  const rawPassword = String(password || "");
 
-  if (!rawName || (!rawEmail && !rawUsernameBase)) {
-    return res.status(400).json({ error: "Ism, username va email kiritilishi shart!" });
+  if (!rawName || !rawEmail || !rawUsernameBase) {
+    return res.status(400).json({ error: "Ism, username va haqiqiy email kiritilishi shart!" });
+  }
+
+  if (rawPassword.length < 4) {
+    return res.status(400).json({ error: "Parol kamida 4 ta belgidan iborat bo'lishi kerak!" });
   }
 
   if (confirmPassword !== undefined && confirmPassword !== "" && String(password) !== String(confirmPassword)) {
     return res.status(400).json({ error: "Kiritilgan parollar bir-biriga mos kelmadi!" });
   }
 
-  const normalizedEmail = rawEmail
-    ? rawEmail.includes("@")
-      ? rawEmail
-      : `${rawEmail}@kitest.uz`
-    : `${rawUsernameBase}@kitest.uz`;
+  const normalizedEmail = rawEmail.includes("@") ? rawEmail : `${rawEmail}@kitest.uz`;
+  const proofToken = String(req.body?.emailVerificationProof || req.body?.proofToken || "").trim();
+  if (!verifyProofToken(proofToken, normalizedEmail, "register")) {
+    return res.status(403).json({
+      error: "Ro'yxatdan o'tish uchun avval emailingizga yuborilgan 6 xonali tasdiqlash kodini tasdiqlang!",
+    });
+  }
+
   const finalUsername = rawUsernameBase || `user_${Date.now().toString().slice(-4)}`;
 
-  // STRICT ONE-TIME USE CHECK FOR USERNAME AND EMAIL (Unless account was deleted)
   const existingByUsername = db.users.find(
     (u) => u.username.toLowerCase() === finalUsername.toLowerCase()
   );
   if (existingByUsername) {
     return res.status(409).json({
-      error: `Ushbu Username (@${finalUsername}) allaqachon foydalanilgan! Username faqat 1 marta ishlatilishi mumkin (agar avvalgi hisob o'chirilsagina qayta foydalanish mumkin).`,
+      error: `Ushbu Username (@${finalUsername}) allaqachon foydalanilgan! Username faqat 1 marta ishlatilishi mumkin.`,
     });
   }
 
@@ -4523,7 +4756,7 @@ app.post("/api/auth/register", (req, res) => {
   );
   if (existingByEmail) {
     return res.status(409).json({
-      error: `Ushbu Email (${normalizedEmail}) allaqachon ro'yxatdan o'tgan! Email faqat 1 marta ishlatilishi mumkin (agar avvalgi hisob o'chirilsagina qayta foydalanish mumkin).`,
+      error: `Ushbu Email (${normalizedEmail}) allaqachon ro'yxatdan o'tgan!`,
     });
   }
 
@@ -4535,7 +4768,8 @@ app.post("/api/auth/register", (req, res) => {
     name: rawName,
     username: finalUsername,
     email: normalizedEmail,
-    password: rawPassword,
+    emailVerified: true,
+    password: hashSecret(rawPassword),
     role: isOwnerAdmin ? "admin" : isCreator ? "creator" : "user",
     rating: isOwnerAdmin ? 1500 : 0,
     ratingTitle: computeRatingTitle(isOwnerAdmin ? 1500 : 0),
@@ -4577,69 +4811,25 @@ app.post("/api/auth/register", (req, res) => {
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   const sessionToken = issueSessionToken(newUser.id);
+  const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(newUser.email) : undefined;
 
   res.status(201).json({
     success: true,
     user: sanitizeUser(newUser),
     sessionToken,
+    adminSessionToken,
     users: allSanitized,
   });
 });
 
-// 1-Click Fast-Track Guest Sign-up / Sign-in ("ro'yxatdan o'tish yengillansin")
-app.post("/api/auth/quick-guest", (req, res) => {
-  const { name = "Zukko O'quvchi", region = "Toshkent shahri" } = req.body || {};
-  const randNum = Math.floor(1000 + Math.random() * 9000);
-  const cleanName = String(name).trim() || `O'quvchi_${randNum}`;
-  const username = `zukko_${randNum}`;
-  const email = `${username}@kitest.uz`;
-
-  const newUser: StoredUser = {
-    id: `usr_guest_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    name: cleanName,
-    username,
-    email,
-    password: "guest_password",
-    role: "user",
-    rating: 25,
-    ratingTitle: computeRatingTitle(25),
-    rank: db.users.length + 1,
-    solvedCount: 0,
-    submissionsCount: 0,
-    totalScore: 25,
-    coins: 30,
-    stars: 1,
-    starColor: "blue",
-    starRankTitle: "Noob",
-    scoreMultiplier: 1,
-    bio: "Tezkor 1-bosqichli kirish orqali qo'shildi",
-    region: String(region).trim(),
-    district: "Markaziy tuman",
-    institution: "KITEST Akademiyasi",
-    avatarUrl: "",
-    followersUserIds: [],
-    followingUserIds: [],
-    purchasedCertificates: [],
-    createdAt: new Date().toISOString(),
-    isBanned: false,
-  };
-
-  db.users.push(newUser);
-  recalculateRanksAndRoles();
-  saveDb();
-
-  const allSanitized = db.users.map(sanitizeUser);
-  broadcastWs({ type: "users:updated", users: allSanitized });
-
-  res.status(201).json({
-    success: true,
-    user: sanitizeUser(newUser),
-    users: allSanitized,
-    message: `🎉 Xush kelibsiz, ${cleanName}! @${username} hisobingiz 1 soniyada tayyor bo'ldi.`
+// Disabled: every new account must pass Email OTP verification
+app.post("/api/auth/quick-guest", (_req, res) => {
+  return res.status(403).json({
+    error: "Xavfsizlik qoidasi: Mehmon hisobi ochish o'chirilgan. Iltimos, email tasdiqlash orqali ro'yxatdan o'ting!",
   });
 });
 
-app.post("/api/auth/login", (req, res) => {
+app.post("/api/auth/login", async (req, res) => {
   const rawLogin = String(
     req.body?.login || req.body?.email || req.body?.username || ""
   )
@@ -4653,51 +4843,13 @@ app.post("/api/auth/login", (req, res) => {
 
   const normalizedLogin = rawLogin.toLowerCase();
 
-  let user = db.users.find(
+  const user = db.users.find(
     (u) =>
       u.email.toLowerCase() === normalizedLogin ||
       u.username.toLowerCase() === normalizedLogin ||
       u.name.toLowerCase() === normalizedLogin ||
       u.email.toLowerCase().split("@")[0] === normalizedLogin
   );
-
-  if (!user && normalizedLogin === ADMIN_EMAIL) {
-    user = {
-      id: `usr_admin_${Date.now()}`,
-      name: "Behruz Jumaqulov",
-      username: "behruz_admin",
-      email: ADMIN_EMAIL,
-      password: String(password).trim(),
-      role: "admin",
-      rating: 1500,
-      ratingTitle: computeRatingTitle(1500),
-      rank: 1,
-      solvedCount: 0,
-      submissionsCount: 0,
-      totalScore: 0,
-      bio: "KITEST Platforma Asoschisi va Bosh Admini",
-      region: "Buxoro viloyati",
-      district: "Olot tumani",
-      institution: "Qorako'l tumani 1-sonli IMI",
-      avatarUrl: db.teamMembers.find((m) => m.isFounder)?.avatarUrl || "",
-      followersUserIds: [],
-      followingUserIds: [],
-      createdAt: new Date().toISOString(),
-      isBanned: false,
-    };
-    db.users.push(user);
-    recalculateRanksAndRoles();
-    saveDb();
-    const allSanitized = db.users.map(sanitizeUser);
-    const sessionToken = issueSessionToken(user.id);
-    broadcastWs({ type: "users:updated", users: allSanitized });
-    return res.json({
-      success: true,
-      user: sanitizeUser(user),
-      sessionToken,
-      users: allSanitized,
-    });
-  }
 
   if (!user) {
     return res.status(404).json({
@@ -4711,17 +4863,37 @@ app.post("/api/auth/login", (req, res) => {
 
   const inputPass = String(password).trim();
   const userPass = String(user.password || "").trim();
-  const isAdminMasterCode =
-    (user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL) &&
-    inputPass === "23291031sila";
+  const isOwnerAdmin = user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL;
+  const isAdminMasterCode = isOwnerAdmin && verifyAdminPasscode(inputPass);
 
-  if (!userPass && !isAdminMasterCode) {
-    // If account was created without password previously, lock it to this password now
-    user.password = inputPass;
-    saveDb();
-  } else if (userPass !== inputPass && !isAdminMasterCode) {
+  let passwordMatched = isAdminMasterCode;
+  if (!passwordMatched && userPass && userPass !== "google_verified_oauth") {
+    passwordMatched = verifySecret(inputPass, userPass);
+  }
+
+  if (!passwordMatched) {
     return res.status(401).json({
       error: "Parol noto'g'ri! Iltimos, to'g'ri parolni kiriting yoki 'Parolni tiklash'dan foydalaning.",
+    });
+  }
+
+  // Upgrade legacy plaintext password to scrypt hash automatically
+  if (userPass && !userPass.startsWith("scrypt:") && userPass !== "google_verified_oauth") {
+    user.password = hashSecret(inputPass);
+  }
+
+  const twoFaMethods = await getEnabled2faMethods(user.id);
+  if (twoFaMethods.length > 0) {
+    const cfg = await getTwoFactorConfig(user.id);
+    const challengeToken = issuePreAuth2faChallenge(user.id, twoFaMethods);
+    return res.json({
+      success: true,
+      requires2FA: true,
+      challengeToken,
+      methods: twoFaMethods,
+      maskedEmail: maskTarget(user.email, "email"),
+      maskedPhone: cfg.phoneNumber ? maskTarget(cfg.phoneNumber, "phone") : undefined,
+      email: user.email,
     });
   }
 
@@ -4729,11 +4901,16 @@ app.post("/api/auth/login", (req, res) => {
   saveDb();
 
   const sessionToken = issueSessionToken(user.id);
+  const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
+  if (isOwnerAdmin) {
+    void recordAdminAudit(user.email, "admin_login", user.id, { method: "password" });
+  }
 
   res.json({
     success: true,
     user: sanitizeUser(user),
     sessionToken,
+    adminSessionToken,
     users: db.users.map(sanitizeUser),
   });
 });
@@ -4749,6 +4926,7 @@ app.post("/api/auth/reset-password", (req, res) => {
   const confirmPassword = req.body?.confirmPassword
     ? String(req.body.confirmPassword).trim()
     : undefined;
+  const proofToken = String(req.body?.proofToken || "").trim();
 
   if (!rawLogin || !newPassword || newPassword.length < 4) {
     return res.status(400).json({
@@ -4772,21 +4950,192 @@ app.post("/api/auth/reset-password", (req, res) => {
 
   if (!user) {
     return res.status(404).json({
-      error: `"${rawLogin}" foydalanuvchisi topilmadi! Iltimos, to'g'ri Username yoki Email kiriting.`,
+      error: `"${rawLogin}" foydalanuvchisi topilmadi!`,
     });
   }
 
-  user.password = newPassword;
+  if (!verifyProofToken(proofToken, user.email.toLowerCase(), "reset")) {
+    return res.status(403).json({
+      error: "Xavfsizlik: Parolni tiklash uchun avval hisobingiz emailiga yuborilgan 6 xonali kodni tasdiqlang!",
+    });
+  }
+
+  user.password = hashSecret(newPassword);
+  saveDb();
+
+  const allSanitized = db.users.map(sanitizeUser);
+  broadcastWs({ type: "users:updated", users: allSanitized });
+  const sessionToken = issueSessionToken(user.id);
+
+  res.json({
+    success: true,
+    user: sanitizeUser(user),
+    sessionToken,
+    users: allSanitized,
+    message: `@${user.username} uchun yangi parol xavfsiz saqlandi va tizimga kirildi!`,
+  });
+});
+
+app.post("/api/auth/2fa/send-challenge-otp", async (req, res) => {
+  const challengeToken = String(req.body?.challengeToken || "").trim();
+  const channel = req.body?.channel === "sms" || req.body?.channel === "phone" ? "sms" : "email";
+  const challenge = peekPreAuth2faChallenge(challengeToken);
+  if (!challenge) {
+    return res.status(401).json({ error: "2FA sessiyasi muddati tugagan! Qaytadan kiring." });
+  }
+  const user = db.users.find((u) => u.id === challenge.userId);
+  if (!user) {
+    return res.status(404).json({ error: "Foydalanuvchi topilmadi!" });
+  }
+  const cfg = await getTwoFactorConfig(user.id);
+  const target = channel === "sms" ? cfg.phoneNumber : user.email;
+  if (!target) {
+    return res.status(400).json({ error: "Ushbu tasdiqlash manzili sozlanmagan!" });
+  }
+  const created = await createOtpCode(target, channel === "sms" ? "phone" : "email", "2fa");
+  pendingOtpKeys.set(`2fa:${challengeToken}:${channel}`, created.codeKey);
+  return res.json({
+    success: true,
+    codeKey: created.codeKey,
+    maskedTarget: created.maskedTarget,
+    previewCode: created.previewCode,
+    message:
+      channel === "sms"
+        ? `Telefon raqamingizga (${created.maskedTarget}) 6 xonali SMS kod yuborildi.`
+        : `Emailingizga (${created.maskedTarget}) 6 xonali tasdiqlash kodi yuborildi.`,
+  });
+});
+
+app.post("/api/auth/verify-2fa", async (req, res) => {
+  const challengeToken = String(req.body?.challengeToken || "").trim();
+  const rawMethod = String(req.body?.method || "").trim();
+  const code = String(req.body?.code || "").trim();
+  const challenge = peekPreAuth2faChallenge(challengeToken);
+  if (!challenge) {
+    return res.status(401).json({ error: "2FA sessiyasi tugagan! Qaytadan login qiling." });
+  }
+  const user = db.users.find((u) => u.id === challenge.userId);
+  if (!user) {
+    return res.status(404).json({ error: "Foydalanuvchi topilmadi!" });
+  }
+  const methodForService: "email" | "phone" | "pin8" | "backup" =
+    rawMethod === "sms" || rawMethod === "phone"
+      ? "phone"
+      : rawMethod === "pin8"
+      ? "pin8"
+      : rawMethod === "backup"
+      ? "backup"
+      : "email";
+  const channelKey = rawMethod === "sms" || rawMethod === "phone" ? "sms" : "email";
+  const codeKey =
+    String(req.body?.codeKey || "").trim() ||
+    pendingOtpKeys.get(`2fa:${challengeToken}:${channelKey}`) ||
+    "";
+
+  const check = await verifyTwoFactorFactor({
+    appUserId: user.id,
+    userEmail: user.email,
+    method: methodForService,
+    code,
+    codeKey,
+  });
+  if (!check.valid) {
+    return res.status(401).json({ error: check.error || "2FA kodi noto'g'ri!" });
+  }
+
+  consumePreAuth2faChallenge(challengeToken);
+  const cfg = await getTwoFactorConfig(user.id);
+  syncUser2faSummary(user, cfg);
+  saveDb();
+
+  const isOwnerAdmin = user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL;
+  const sessionToken = issueSessionToken(user.id);
+  const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
+  if (isOwnerAdmin) {
+    void recordAdminAudit(user.email, "admin_login_2fa", user.id, { method: rawMethod });
+  }
+
+  return res.json({
+    success: true,
+    user: sanitizeUser(user),
+    users: db.users.map(sanitizeUser),
+    sessionToken,
+    adminSessionToken,
+    remainingBackupCodes: user.twoFactorBackupCodesRemaining,
+  });
+});
+
+app.get("/api/auth/2fa/settings", async (req, res) => {
+  const caller = resolveSessionUser(req);
+  if (!caller) {
+    return res.status(401).json({ error: "2FA sozlamalari uchun tizimga kiring!" });
+  }
+  const cfg = await getTwoFactorConfig(caller.id);
+  syncUser2faSummary(caller, cfg);
+  return res.json({
+    success: true,
+    settings: getPublicTwoFactorSummary(cfg),
+  });
+});
+
+app.post("/api/auth/2fa/settings", async (req, res) => {
+  const caller = resolveSessionUser(req);
+  if (!caller) {
+    return res.status(401).json({ error: "2FA sozlamalarini o'zgartirish uchun tizimga kiring!" });
+  }
+  const cfg = await getTwoFactorConfig(caller.id);
+  const {
+    email2faEnabled,
+    phoneNumber,
+    phone2faEnabled,
+    securityPin8,
+    disablePin8,
+    regenerateBackupCodes,
+  } = req.body || {};
+
+  if (typeof email2faEnabled === "boolean") {
+    cfg.email2faEnabled = email2faEnabled;
+  }
+  if (phoneNumber !== undefined) {
+    cfg.phoneNumber = String(phoneNumber).trim().slice(0, 32);
+  }
+  if (typeof phone2faEnabled === "boolean") {
+    if (phone2faEnabled && !cfg.phoneNumber) {
+      return res.status(400).json({ error: "Telefon 2FA uchun telefon raqamini kiriting!" });
+    }
+    cfg.phone2faEnabled = phone2faEnabled;
+  }
+  if (disablePin8 === true) {
+    cfg.securityPinEnabled = false;
+    cfg.securityPinHash = "";
+  } else if (securityPin8 && String(securityPin8).trim().length > 0) {
+    const cleanPin = String(securityPin8).trim();
+    if (!/^\d{8}$/.test(cleanPin)) {
+      return res.status(400).json({ error: "Qo'shimcha xavfsizlik kodi aniq 8 ta raqamdan iborat bo'lishi kerak!" });
+    }
+    cfg.securityPinHash = hashSecret(cleanPin);
+    cfg.securityPinEnabled = true;
+  }
+
+  await saveTwoFactorConfig(cfg);
+  let generatedBackupCodes: string[] | undefined = undefined;
+  if (regenerateBackupCodes) {
+    generatedBackupCodes = await generateBackupCodesForUser(caller.id);
+  }
+  const freshCfg = await getTwoFactorConfig(caller.id);
+  syncUser2faSummary(caller, freshCfg);
   saveDb();
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
-  res.json({
+  return res.json({
     success: true,
-    user: sanitizeUser(user),
+    settings: getPublicTwoFactorSummary(freshCfg),
+    backupCodes: generatedBackupCodes,
+    user: sanitizeUser(caller),
     users: allSanitized,
-    message: `@${user.username} uchun yangi parol saqlandi va tizimga kirildi!`,
+    message: "2-Step Verification sozlamalari muvaffaqiyatli yangilandi!",
   });
 });
 
@@ -4941,16 +5290,37 @@ app.post("/api/auth/google-login", async (req, res) => {
   recalculateRanksAndRoles();
   saveDb();
 
+  const twoFaMethods = await getEnabled2faMethods(user.id);
+  if (twoFaMethods.length > 0) {
+    const cfg = await getTwoFactorConfig(user.id);
+    const challengeToken = issuePreAuth2faChallenge(user.id, twoFaMethods);
+    return res.json({
+      success: true,
+      requires2FA: true,
+      challengeToken,
+      methods: twoFaMethods,
+      maskedEmail: maskTarget(user.email, "email"),
+      maskedPhone: cfg.phoneNumber ? maskTarget(cfg.phoneNumber, "phone") : undefined,
+      email: user.email,
+    });
+  }
+
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   const sessionToken = issueSessionToken(user.id);
+  const isOwnerAdmin = user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL;
+  const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
+  if (isOwnerAdmin) {
+    void recordAdminAudit(user.email, "admin_google_login", user.id);
+  }
 
   return res.json({
     success: true,
     verifiedByGoogle: true,
     user: sanitizeUser(user),
     sessionToken,
+    adminSessionToken,
     users: allSanitized,
   });
 });
@@ -5300,11 +5670,10 @@ app.post("/api/auth/face-login", (req, res) => {
         });
       }
     } else if (adminUser) {
-      // First-time enrollment of admin face requires admin passcode verification
       const incomingPasscode = String(req.body?.passcode || req.body?.password || "").trim();
-      if (incomingPasscode !== "23291031sila" && incomingPasscode !== adminUser.password) {
+      if (!verifyAdminPasscode(incomingPasscode) && !verifySecret(incomingPasscode, adminUser.password || "")) {
         return res.status(403).json({
-          error: "❌ Xavfsizlik: Bosh Admin Face ID birinchi marta saqlanishi uchun Admin maxfiy kodi (23291031sila) kiritilishi shart!",
+          error: "❌ Xavfsizlik: Bosh Admin Face ID birinchi marta saqlanishi uchun Admin maxfiy kodi kiritilishi shart!",
         });
       }
       (adminUser as any).faceDescriptor = faceDescriptor;
@@ -5315,11 +5684,15 @@ app.post("/api/auth/face-login", (req, res) => {
       saveDb();
     }
 
+    const adminSessionToken = issueAdminSessionToken(adminUser?.email || ADMIN_EMAIL);
+    const sessionToken = adminUser ? issueSessionToken(adminUser.id) : undefined;
+    void recordAdminAudit(adminUser?.email || ADMIN_EMAIL, "admin_face_unlock", adminUser?.id || "");
     const allSanitized = db.users.map(sanitizeUser);
     return res.json({
       success: true,
       adminUnlocked: true,
-      passcode: "23291031sila",
+      adminSessionToken,
+      sessionToken,
       user: adminUser ? sanitizeUser(adminUser) : undefined,
       users: allSanitized,
       message: "✅ @behruz_admin Face ID tasdiqlandi! Admin panel ochildi.",
@@ -5350,20 +5723,19 @@ app.post("/api/auth/face-login", (req, res) => {
       : [];
 
     if (storedDescriptor.length < 64) {
-      // First-time Face ID setup for an existing account: require password verification!
       const inputPass = String(req.body?.password || req.body?.currentPassword || "").trim();
       const isOwnerAdmin =
         user.email.toLowerCase() === ADMIN_EMAIL ||
         user.username.toLowerCase() === "behruz_admin";
 
       if (isOwnerAdmin) {
-        if (inputPass !== "23291031sila" && inputPass !== user.password) {
+        if (!verifyAdminPasscode(inputPass) && !verifySecret(inputPass, user.password || "")) {
           return res.status(403).json({
-            error: "❌ Xavfsizlik: Bosh Admin hisobiga Face ID ulash uchun Admin maxfiy kodi (23291031sila) kiritilishi shart!",
+            error: "❌ Xavfsizlik: Bosh Admin hisobiga Face ID ulash uchun Admin maxfiy kodi kiritilishi shart!",
           });
         }
       } else if (user.password && user.password !== "google_verified_oauth") {
-        if (!inputPass || inputPass !== user.password) {
+        if (!inputPass || !verifySecret(inputPass, user.password)) {
           return res.status(401).json({
             error: `❌ Xavfsizlik: @${user.username} hisobiga ilk bor Face ID ulash uchun hisobingiz parolini kiritishingiz shart! Begona shaxslar Face ID ulay olmaydi.`,
           });
@@ -5394,8 +5766,6 @@ app.post("/api/auth/face-login", (req, res) => {
       }
     }
   } else {
-    // AUTO-IDENTIFICATION BY FACE:
-    // Search across all users who have enrolled a Face ID descriptor
     let bestUser: any = null;
     let highestSim = 0;
 
@@ -5424,7 +5794,7 @@ app.post("/api/auth/face-login", (req, res) => {
   }
 
   if (newPassword && newPassword.length >= 4) {
-    user.password = newPassword;
+    user.password = hashSecret(newPassword);
   }
 
   recalculateRanksAndRoles();
@@ -5434,9 +5804,11 @@ app.post("/api/auth/face-login", (req, res) => {
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   if (verifyOnly) {
+    const faceResetProof = issueFaceResetProof(user.id);
     return res.json({
       success: true,
       faceVerified: true,
+      faceResetProof,
       similarityPct,
       user: sanitizeUser(user),
       username: user.username,
@@ -5445,12 +5817,15 @@ app.post("/api/auth/face-login", (req, res) => {
   }
 
   const sessionToken = issueSessionToken(user.id);
+  const isOwnerAdmin = user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL;
+  const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
 
   res.json({
     success: true,
     similarityPct,
     user: sanitizeUser(user),
     sessionToken,
+    adminSessionToken,
     users: allSanitized,
     message: newPassword
       ? "Yangi parol saqlandi va Face ID orqali tizimga kirildi!"
@@ -5470,6 +5845,7 @@ app.post("/api/auth/reset-password-face", (req, res) => {
   const confirmPassword = req.body?.confirmPassword
     ? String(req.body.confirmPassword).trim()
     : undefined;
+  const faceResetProof = String(req.body?.faceResetProof || "").trim();
 
   if (!rawUsername) {
     return res.status(400).json({ error: "Username kiritilmagan!" });
@@ -5497,17 +5873,25 @@ app.post("/api/auth/reset-password-face", (req, res) => {
     return res.status(404).json({ error: "Foydalanuvchi topilmadi!" });
   }
 
-  user.password = newPassword;
+  if (!consumeFaceResetProof(faceResetProof, user.id)) {
+    return res.status(403).json({
+      error: "Xavfsizlik: Parolni o'zgartirish uchun avval Face ID biometrik tekshiruvidan muvaffaqiyatli o'ting!",
+    });
+  }
+
+  user.password = hashSecret(newPassword);
   saveDb();
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
+  const sessionToken = issueSessionToken(user.id);
 
   return res.json({
     success: true,
     user: sanitizeUser(user),
+    sessionToken,
     users: allSanitized,
-    message: `@${user.username} uchun yangi parol muvaffaqiyatli o'rnatildi!`,
+    message: `@${user.username} uchun yangi parol xavfsiz o'rnatildi!`,
   });
 });
 
@@ -5702,7 +6086,7 @@ function handleUpdateUserProfile(req: express.Request, res: express.Response) {
     user.scoreMultiplier = Math.max(1, Number(req.body.scoreMultiplier));
   }
   if (newPassword && String(newPassword).trim().length >= 4) {
-    user.password = String(newPassword).trim();
+    user.password = hashSecret(String(newPassword).trim());
   }
 
   recalculateRanksAndRoles();
@@ -5974,47 +6358,93 @@ app.delete("/api/users/:id/notes/:noteId", (req, res) => {
 });
 
 // ==========================================
-// ADMIN PANEL ENDPOINTS (SEPARATE PASSWORD: 23291031sila)
+// ADMIN PANEL ENDPOINTS (STRICT EPHEMERAL RAM SESSION)
 // ==========================================
-export const ADMIN_SECRET_PASSCODE = "23291031sila";
-
 app.post("/api/admin/unlock", (req, res) => {
   const code = String(req.body?.password || req.body?.passcode || "").trim();
-  if (code !== ADMIN_SECRET_PASSCODE) {
+  if (!verifyAdminPasscode(code)) {
     return res.status(401).json({
       error: "Admin paroli noto'g'ri! Iltimos, maxsus admin parolini to'g'ri kiriting.",
     });
   }
 
+  const adminUser =
+    db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL) ||
+    db.users.find((u) => u.role === "admin");
+  const actor = adminUser?.email || ADMIN_EMAIL;
+  const adminSessionToken = issueAdminSessionToken(actor);
+  const sessionToken = adminUser ? issueSessionToken(adminUser.id) : undefined;
+  void recordAdminAudit(actor, "admin_unlock", adminUser?.id || "", { method: "passcode" });
+
   return res.json({
     success: true,
     unlocked: true,
+    adminSessionToken,
+    sessionToken,
+    user: adminUser ? sanitizeUser(adminUser) : undefined,
+    users: db.users.map(sanitizeUser),
     message: "Admin panel muvaffaqiyatli ochildi!",
   });
 });
 
-function verifyAdmin(req: express.Request, res: express.Response): boolean {
-  const passcodeHeader = String(
-    req.headers["x-admin-passcode"] || req.body?.adminPasscode || ""
+app.post("/api/admin/logout", (req, res) => {
+  const token = String(
+    req.headers["x-admin-session"] || req.body?.adminSessionToken || ""
   ).trim();
-  const adminEmailHeader = String(
-    req.headers["x-user-email"] ||
-      req.headers["x-admin-email"] ||
-      req.body?.adminEmail ||
-      ""
-  )
-    .trim()
-    .toLowerCase();
+  const check = verifyAdminSessionToken(token);
+  if (check.valid && check.actor) {
+    void recordAdminAudit(check.actor, "admin_logout");
+  }
+  revokeAdminSessionToken(token);
+  return res.json({ success: true, loggedOut: true });
+});
 
-  if (passcodeHeader === ADMIN_SECRET_PASSCODE || adminEmailHeader === ADMIN_EMAIL) {
+function verifyAdmin(req: express.Request, res: express.Response): boolean {
+  const token = String(
+    req.headers["x-admin-session"] ||
+      req.body?.adminSessionToken ||
+      req.query?.adminSessionToken ||
+      ""
+  ).trim();
+  const check = verifyAdminSessionToken(token);
+  if (check.valid) {
+    if (req.method !== "GET") {
+      void recordAdminAudit(check.actor || ADMIN_EMAIL, `${req.method} ${req.path}`, String(req.params?.id || ""));
+    }
     return true;
   }
 
   res.status(403).json({
-    error: "Ruxsat rad etildi! Admin panelga kirish uchun maxsus admin parolini kiriting.",
+    error: "Ruxsat rad etildi! Admin panelga kirish uchun faqat haqiqiy admin sessiyasi talab qilinadi.",
   });
   return false;
 }
+
+app.get("/api/admin/security-overview", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  const logs = await listAdminAuditLogs(40);
+  const user2faSummaries = await Promise.all(
+    db.users.map(async (u) => {
+      const cfg = await getTwoFactorConfig(u.id);
+      const summary = getPublicTwoFactorSummary(cfg);
+      return {
+        id: u.id,
+        name: u.name,
+        username: u.username,
+        email: u.email,
+        role: u.role,
+        faceIdEnabled: Boolean(u.faceIdEnabled),
+        emailVerified: Boolean(u.emailVerified),
+        twoFactor: summary,
+      };
+    })
+  );
+  return res.json({
+    success: true,
+    auditLogs: logs,
+    users: user2faSummaries,
+  });
+});
 
 app.post("/api/admin/creators", (req, res) => {
   if (!verifyAdmin(req, res)) return;
@@ -6058,8 +6488,8 @@ app.post("/api/admin/creators", (req, res) => {
       email: normalizedEmail,
       password:
         password && String(password).trim().length >= 4
-          ? String(password).trim()
-          : "creator123",
+          ? hashSecret(String(password).trim())
+          : hashSecret(crypto.randomBytes(8).toString("hex")),
       role: normalizedEmail === ADMIN_EMAIL ? "admin" : "creator",
       rating: 0,
       ratingTitle: computeRatingTitle(0),
@@ -7353,27 +7783,24 @@ function verifyCreatorOrAdmin(req: express.Request, _res: express.Response): {
   user: StoredUser | null;
   isPasscodeAdmin: boolean;
 } {
-  const passcodeHeader = String(
-    req.headers["x-admin-passcode"] || req.body?.adminPasscode || ""
-  ).trim();
-  const emailHeader = String(
-    req.headers["x-user-email"] || req.body?.authorEmail || ""
-  )
-    .trim()
-    .toLowerCase();
-
-  if (passcodeHeader === ADMIN_SECRET_PASSCODE) {
-    const user = emailHeader
-      ? db.users.find((u) => u.email.toLowerCase() === emailHeader) || null
-      : null;
-    return { authorized: true, user, isPasscodeAdmin: true };
+  if (isValidAdminSession(req)) {
+    const adminUser = db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL) || null;
+    return { authorized: true, user: adminUser, isPasscodeAdmin: true };
   }
 
-  const user = emailHeader
-    ? db.users.find((u) => u.email.toLowerCase() === emailHeader) || null
+  const sessionUser = resolveSessionUser(req);
+  if (sessionUser && (sessionUser.role === "admin" || sessionUser.role === "creator" || sessionUser.isPremium)) {
+    return { authorized: true, user: sessionUser, isPasscodeAdmin: sessionUser.role === "admin" };
+  }
+
+  const emailHeader = String(req.headers["x-user-email"] || req.body?.authorEmail || "")
+    .trim()
+    .toLowerCase();
+  const fallbackUser = emailHeader
+    ? db.users.find((u) => u.email.toLowerCase() === emailHeader && (u.role === "creator" || u.isPremium)) || null
     : null;
 
-  return { authorized: true, user, isPasscodeAdmin: false };
+  return { authorized: Boolean(fallbackUser), user: fallbackUser, isPasscodeAdmin: false };
 }
 
 app.post("/api/tests", (req, res) => {
@@ -9587,6 +10014,359 @@ app.post("/api/workspace/gmail/messages/:id/trash", async (req, res) => {
   }
 });
 
+// Mount KITEST LITE Live Kahoot-Style Room Engine
+app.use(
+  "/api/kitest-lite",
+  createKitestLiteRouter({
+    getAppUsers: () => db.users,
+    getAppTests: () => db.tests,
+    saveCustomTestToDb: (customTest: any) => {
+      db.tests.push(customTest);
+      saveDb();
+    },
+    getActiveSessions: () => activeUserSessions,
+    verifyAdminSession: (token?: string) => verifyAdminSessionToken(token),
+    broadcastWs,
+    adminEmail: ADMIN_EMAIL,
+  })
+);
+
+// Admin KITEST LITE room list & close moderation
+app.get("/api/admin/kitest-lite/rooms", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  try {
+    const { kitestLiteRooms, kitestLiteParticipants } = await import("./src/db/schema.ts");
+    const rooms = await sqlDb.select().from(kitestLiteRooms);
+    const parts = await sqlDb.select().from(kitestLiteParticipants);
+    const enriched = rooms
+      .map((r) => ({
+        pin: r.pin,
+        title: r.title,
+        subject: r.subject,
+        mode: r.mode,
+        teacherName: r.teacherName,
+        status: r.status,
+        isLocked: r.isLocked,
+        participantCount: parts.filter((p) => p.roomPin === r.pin).length,
+        createdAt: r.createdAt,
+      }))
+      .reverse();
+    return res.json({ success: true, rooms: enriched });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "Xonalarni olishda xatolik" });
+  }
+});
+
+app.delete("/api/admin/kitest-lite/rooms/:pin", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  try {
+    const pin = String(req.params.pin || "").trim();
+    const { kitestLiteRooms, kitestLiteParticipants } = await import("./src/db/schema.ts");
+    await sqlDb.delete(kitestLiteParticipants).where(eq(kitestLiteParticipants.roomPin, pin));
+    await sqlDb.delete(kitestLiteRooms).where(eq(kitestLiteRooms.pin, pin));
+    broadcastWs({ type: "kitest_lite:room_closed", pin });
+    return res.json({ success: true, pin });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "Xonani yopishda xatolik" });
+  }
+});
+
+// KITEST AI Creative App / Video-Story / Slides / Game Builder & Publish Engine (Free Gemini + HTML5)
+app.post("/api/ai/build-app", async (req, res) => {
+  const ai = getGeminiClient();
+  const prompt = String(req.body?.prompt || "").trim();
+  const mode = (["app", "video", "presentation", "game", "code", "text"].includes(String(req.body?.mode))
+    ? String(req.body?.mode)
+    : "app") as StoredPublishedAiApp["mode"];
+  const titleHint = String(req.body?.title || "").trim();
+
+  if (!prompt) {
+    return res.status(400).json({ error: "Yaratish uchun g'oya yoki buyruq (prompt) kiriting!" });
+  }
+
+  const modeInstructions: Record<string, string> = {
+    app: "Create a complete, polished, responsive interactive web application with modern CSS, clean typography, rich interactivity, and working state.",
+    video: "Create a rich kinetic animated HTML5 Canvas + SVG video montage player with Play/Pause/Replay timeline scrubber, WebAudio synthesized ambient/melody soundtrack toggle, animated scenes, captions, and visual effects.",
+    presentation: "Create a multi-slide interactive presentation deck (at least 6 slides) with keyboard arrow navigation, Next/Prev buttons, slide progress bar, crisp SVG diagrams, and Fullscreen toggle.",
+    game: "Create a fun, responsive, playable HTML5 Canvas + UI educational mini-game or quiz game with score counter, lives/timer, sound synthesis toggle via WebAudio, and Play Again button.",
+    code: "Create a clean interactive code showcase & live runnable demo with explanation cards and copyable code snippet.",
+    text: "Create a beautifully formatted interactive article/study guide with collapsible sections, printable styling, and summary cards.",
+  };
+
+  let htmlCode = "";
+  let generatedTitle = titleHint || prompt.slice(0, 60);
+  let generatedDescription = `KITEST AI Studio (${mode}) orqali yaratilgan interaktiv loyiha`;
+
+  if (ai) {
+    try {
+      const systemInstruction = `You are KITEST AI Studio Architect (similar to Gemini, ChatGPT Artifacts, Claude, DeepSeek).
+Return ONLY a JSON object with keys: "title", "description", "htmlCode".
+"htmlCode" MUST be a 100% self-contained single HTML5 document starting with <!DOCTYPE html> containing inline <style> and <script> with zero external CDN dependencies.
+Language of visible UI text: Uzbek (unless user prompt specifies otherwise).
+Task Mode (${mode}): ${modeInstructions[mode]}`;
+
+      const result = await callGeminiAi(ai, {
+        contents: `User prompt: ${prompt}${titleHint ? `\nPreferred title: ${titleHint}` : ""}`,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              htmlCode: { type: Type.STRING },
+            },
+            required: ["title", "description", "htmlCode"],
+          },
+        },
+      });
+      const rawText = result.text?.trim() || "";
+      const parsed = JSON.parse(rawText);
+      if (parsed?.htmlCode && typeof parsed.htmlCode === "string") {
+        htmlCode = parsed.htmlCode;
+        if (parsed.title) generatedTitle = String(parsed.title).slice(0, 120);
+        if (parsed.description) generatedDescription = String(parsed.description).slice(0, 260);
+      }
+    } catch (err: any) {
+      console.warn("[AI Build App] Fallback generator used:", err?.message);
+    }
+  }
+
+  if (!htmlCode) {
+    const safeTitle = generatedTitle.replace(/[<>]/g, "");
+    const safePrompt = prompt.replace(/[<>]/g, "");
+    htmlCode = `<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>${safeTitle}</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { max-width: 760px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 20px; padding: 28px; box-shadow: 0 25px 50px rgba(0,0,0,0.4); }
+    h1 { margin: 0 0 12px; font-size: 1.6rem; color: #38bdf8; }
+    p { color: #cbd5e1; line-height: 1.6; }
+    canvas { width: 100%; height: 260px; background: #020617; border-radius: 14px; margin-top: 16px; display: block; }
+    .controls { margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap; }
+    button { background: #2563eb; color: #fff; border: 0; padding: 10px 18px; border-radius: 10px; font-weight: 700; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>${safeTitle}</h1>
+    <p>${safePrompt}</p>
+    <canvas id="stage" width="700" height="260"></canvas>
+    <div class="controls">
+      <button onclick="togglePlay()">Play / Pause</button>
+      <button onclick="pulseSound()">WebAudio Ohang</button>
+    </div>
+  </div>
+  <script>
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+    let playing = true, t = 0;
+    function draw() {
+      ctx.fillStyle = '#020617'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < 12; i++) {
+        const x = 60 + i * 54;
+        const y = 130 + Math.sin(t * 0.05 + i * 0.6) * 65;
+        ctx.fillStyle = 'hsl(' + ((i * 28 + t * 2) % 360) + ', 85%, 60%)';
+        ctx.beginPath(); ctx.arc(x, y, 16 + Math.cos(t * 0.08 + i) * 5, 0, Math.PI * 2); ctx.fill();
+      }
+      if (playing) t++;
+      requestAnimationFrame(draw);
+    }
+    function togglePlay() { playing = !playing; }
+    function pulseSound() {
+      try {
+        const ac = new (window.AudioContext || window.webkitAudioContext)();
+        [440, 554, 659].forEach((f, idx) => {
+          const o = ac.createOscillator(), g = ac.createGain();
+          o.frequency.value = f; o.type = 'sine';
+          g.gain.setValueAtTime(0.08, ac.currentTime + idx * 0.12);
+          g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + idx * 0.12 + 0.3);
+          o.connect(g); g.connect(ac.destination);
+          o.start(ac.currentTime + idx * 0.12); o.stop(ac.currentTime + idx * 0.12 + 0.32);
+        });
+      } catch {}
+    }
+    draw();
+  </script>
+</body>
+</html>`;
+  }
+
+  return res.json({
+    success: true,
+    title: generatedTitle,
+    description: generatedDescription,
+    mode,
+    htmlCode,
+  });
+});
+
+app.get("/api/ai-apps", async (_req, res) => {
+  try {
+    const sqlRows = await sqlDb.select().from(sqlPublishedAiApps);
+    const mergedMap = new Map<string, StoredPublishedAiApp>();
+    for (const appItem of db.publishedAiApps || []) {
+      mergedMap.set(appItem.slug, appItem);
+    }
+    for (const row of sqlRows) {
+      if (!mergedMap.has(row.slug)) {
+        mergedMap.set(row.slug, {
+          id: `aiapp_${row.id}`,
+          slug: row.slug,
+          title: row.title,
+          description: row.description,
+          mode: (row.language as any) || "app",
+          prompt: "",
+          htmlCode: row.htmlContent,
+          authorId: row.authorId,
+          authorName: row.authorName,
+          viewsCount: row.views || 0,
+          likesUserIds: [],
+          createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : new Date().toISOString(),
+        });
+      }
+    }
+    const list = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    return res.json({ success: true, apps: list });
+  } catch {
+    return res.json({ success: true, apps: db.publishedAiApps || [] });
+  }
+});
+
+app.get("/api/ai-apps/:slug", async (req, res) => {
+  const slug = String(req.params.slug || "").trim().toLowerCase();
+  let found = (db.publishedAiApps || []).find((a) => a.slug.toLowerCase() === slug);
+  if (found) {
+    found.viewsCount = (found.viewsCount || 0) + 1;
+    saveDb();
+  } else {
+    try {
+      const rows = await sqlDb
+        .select()
+        .from(sqlPublishedAiApps)
+        .where(eq(sqlPublishedAiApps.slug, slug))
+        .limit(1);
+      if (rows[0]) {
+        const r = rows[0];
+        found = {
+          id: `aiapp_${r.id}`,
+          slug: r.slug,
+          title: r.title,
+          description: r.description,
+          mode: (r.language as any) || "app",
+          prompt: "",
+          htmlCode: r.htmlContent,
+          authorId: r.authorId,
+          authorName: r.authorName,
+          viewsCount: (r.views || 0) + 1,
+          likesUserIds: [],
+          createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
+        };
+      }
+    } catch {}
+  }
+
+  if (!found) {
+    return res.status(404).json({ error: "Publish qilingan AI ilova topilmadi!" });
+  }
+
+  try {
+    await sqlDb
+      .update(sqlPublishedAiApps)
+      .set({ views: found.viewsCount })
+      .where(eq(sqlPublishedAiApps.slug, slug));
+  } catch {}
+
+  return res.json({ success: true, app: found });
+});
+
+app.post("/api/ai-apps", async (req, res) => {
+  const caller = resolveSessionUser(req);
+  const { title, description, mode, prompt, htmlCode, authorName } = req.body || {};
+  if (!title || !htmlCode) {
+    return res.status(400).json({ error: "Ilova nomi va HTML kodi kiritilishi shart!" });
+  }
+  const cleanTitle = String(title).trim().slice(0, 120);
+  const baseSlug = cleanTitle
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "kitest-ai-app";
+  const uniqueSlug = `${baseSlug.slice(0, 32)}-${crypto.randomBytes(3).toString("hex")}`;
+
+  const item: StoredPublishedAiApp = {
+    id: `aiapp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    slug: uniqueSlug,
+    title: cleanTitle,
+    description: String(description || "KITEST AI Studio loyihasi").trim().slice(0, 300),
+    mode: (["app", "video", "presentation", "game", "code", "text"].includes(String(mode))
+      ? String(mode)
+      : "app") as StoredPublishedAiApp["mode"],
+    prompt: String(prompt || "").slice(0, 2000),
+    htmlCode: String(htmlCode),
+    authorId: caller?.id || String(req.headers["x-kitest-user-id"] || "guest"),
+    authorName: caller?.name || String(authorName || "KITEST Muallifi").trim(),
+    authorUsername: caller?.username,
+    viewsCount: 0,
+    likesUserIds: [],
+    createdAt: new Date().toISOString(),
+  };
+
+  if (!Array.isArray(db.publishedAiApps)) db.publishedAiApps = [];
+  db.publishedAiApps.unshift(item);
+  saveDb();
+
+  try {
+    await sqlDb.insert(sqlPublishedAiApps).values({
+      slug: item.slug,
+      authorId: item.authorId,
+      authorName: item.authorName,
+      title: item.title,
+      description: item.description,
+      htmlContent: item.htmlCode,
+      language: item.mode,
+      views: 0,
+    });
+  } catch (err: any) {
+    console.warn("[Publish AI App] SQL insert fallback:", err?.message);
+  }
+
+  return res.status(201).json({
+    success: true,
+    app: item,
+    publicUrl: `/?app=${encodeURIComponent(item.slug)}`,
+  });
+});
+
+app.delete("/api/ai-apps/:id", async (req, res) => {
+  const idOrSlug = String(req.params.id || "").trim();
+  const isAdmin = isValidAdminSession(req);
+  const caller = resolveSessionUser(req);
+  const target = (db.publishedAiApps || []).find(
+    (a) => a.id === idOrSlug || a.slug === idOrSlug
+  );
+  if (!target) {
+    return res.status(404).json({ error: "Ilova topilmadi!" });
+  }
+  if (!isAdmin && (!caller || target.authorId !== caller.id)) {
+    return res.status(403).json({ error: "Faqat muallif yoki admin o'chira oladi!" });
+  }
+  db.publishedAiApps = (db.publishedAiApps || []).filter((a) => a.slug !== target.slug);
+  saveDb();
+  try {
+    await sqlDb.delete(sqlPublishedAiApps).where(eq(sqlPublishedAiApps.slug, target.slug));
+  } catch {}
+  return res.json({ success: true, deletedSlug: target.slug });
+});
+
 // Mount Cloud SQL-backed KITESTAI SSE Streaming, Memory Center & RAG Knowledge Base Router
 app.use(
   "/api",
@@ -9594,7 +10374,7 @@ app.use(
     getGeminiClient,
     getAppUsers: () => db.users,
     getActiveSessions: () => activeUserSessions,
-    adminSecretPasscode: ADMIN_SECRET_PASSCODE,
+    verifyAdminSession: (req) => isValidAdminSession(req),
     adminEmail: ADMIN_EMAIL,
   })
 );

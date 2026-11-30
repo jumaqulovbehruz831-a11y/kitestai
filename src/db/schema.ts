@@ -193,3 +193,96 @@ export const learningProgressRelations = relations(learningProgress, ({ one }) =
     references: [users.id],
   }),
 }));
+
+export const verificationCodes = pgTable('verification_codes', {
+  id: serial('id').primaryKey(),
+  codeKey: text('code_key').notNull().unique(),
+  target: text('target').notNull(),
+  channel: text('channel').notNull(),
+  purpose: text('purpose').notNull(),
+  codeHash: text('code_hash').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  maxAttempts: integer('max_attempts').notNull().default(5),
+  used: boolean('used').notNull().default(false),
+  expiresAt: timestamp('expires_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const twoFactorConfigs = pgTable('two_factor_configs', {
+  id: serial('id').primaryKey(),
+  appUserId: text('app_user_id').notNull().unique(),
+  email2faEnabled: boolean('email_2fa_enabled').notNull().default(false),
+  phoneNumber: text('phone_number').notNull().default(''),
+  phone2faEnabled: boolean('phone_2fa_enabled').notNull().default(false),
+  securityPinEnabled: boolean('security_pin_enabled').notNull().default(false),
+  securityPinHash: text('security_pin_hash').notNull().default(''),
+  backupCodesJson: text('backup_codes_json').notNull().default('[]'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const adminAuditLogs = pgTable('admin_audit_logs', {
+  id: serial('id').primaryKey(),
+  adminActor: text('admin_actor').notNull(),
+  actionType: text('action_type').notNull(),
+  targetId: text('target_id').notNull().default(''),
+  detailsJson: text('details_json').notNull().default('{}'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const platformStateSnapshots = pgTable('platform_state_snapshots', {
+  id: serial('id').primaryKey(),
+  snapshotKey: text('snapshot_key').notNull().unique(),
+  payloadJson: text('payload_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const kitestLiteRooms = pgTable('kitest_lite_rooms', {
+  id: serial('id').primaryKey(),
+  pin: text('pin').notNull().unique(),
+  title: text('title').notNull(),
+  subject: text('subject').notNull().default('Umumiy'),
+  mode: text('mode').notNull().default('live'),
+  teacherUserId: text('teacher_user_id').notNull(),
+  teacherName: text('teacher_name').notNull(),
+  status: text('status').notNull().default('lobby'),
+  currentQuestionIndex: integer('current_question_index').notNull().default(-1),
+  questionStartedAt: text('question_started_at').notNull().default(''),
+  questionsJson: text('questions_json').notNull().default('[]'),
+  settingsJson: text('settings_json').notNull().default('{}'),
+  isLocked: boolean('is_locked').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const kitestLiteParticipants = pgTable('kitest_lite_participants', {
+  id: serial('id').primaryKey(),
+  roomPin: text('room_pin').notNull(),
+  participantKey: text('participant_key').notNull(),
+  name: text('name').notNull(),
+  avatarJson: text('avatar_json').notNull().default('{}'),
+  score: integer('score').notNull().default(0),
+  streak: integer('streak').notNull().default(0),
+  correctCount: integer('correct_count').notNull().default(0),
+  lastAnswerIndex: integer('last_answer_index').notNull().default(-1),
+  lastAnswerCorrect: boolean('last_answer_correct').notNull().default(false),
+  lastPointsEarned: integer('last_points_earned').notNull().default(0),
+  answeredJson: text('answered_json').notNull().default('{}'),
+  joinedAt: timestamp('joined_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const publishedAiApps = pgTable('published_ai_apps', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  authorId: text('author_id').notNull(),
+  authorName: text('author_name').notNull(),
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  htmlContent: text('html_content').notNull(),
+  language: text('language').notNull().default('html'),
+  views: integer('views').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+

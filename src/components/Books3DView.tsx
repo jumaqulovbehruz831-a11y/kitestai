@@ -145,7 +145,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
         method: 'DELETE',
         headers: {
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || '',
+          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
       });
       if (res.ok) {
@@ -168,7 +168,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || '',
+          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
         body: JSON.stringify({
           title: title.trim(),

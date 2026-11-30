@@ -4,6 +4,10 @@ import confetti from 'canvas-confetti';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
 import {
+  setInMemoryAdminSessionToken,
+  setInMemoryUserSessionToken,
+} from '../utils/authHeaders';
+import {
   ScanFace,
   X,
   CheckCircle2,
@@ -32,8 +36,8 @@ interface FaceIdScannerModalProps {
   soundEnabled?: boolean;
   onClose: () => void;
   onEnrolled?: (faceDataUrl: string, descriptor?: number[]) => void;
-  onLoginSuccess?: (user: User, allUsers?: User[]) => void;
-  onAdminUnlocked?: (passcode: string) => void;
+  onLoginSuccess?: (user: User, allUsers?: User[], sessionToken?: string, adminSessionToken?: string) => void;
+  onAdminUnlocked?: (adminSessionToken: string, adminUser?: User, allUsers?: User[]) => void;
   onVerified?: (
     faceDataUrl?: string,
     login?: string,
@@ -263,6 +267,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
   const [accountCheckError, setAccountCheckError] = useState<string | null>(null);
 
   const [newPassword, setNewPassword] = useState('');
+  const [faceResetProof, setFaceResetProof] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [verificationFailed, setVerificationFailed] = useState(false);
   const [failureReason, setFailureReason] = useState<string | null>(null);
@@ -463,7 +468,14 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
         });
         const data = await res.json();
 
-        if (res.ok && data.adminUnlocked) {
+        if (res.ok && data.adminUnlocked && data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+          if (data.sessionToken) {
+            setInMemoryUserSessionToken(data.sessionToken);
+            try {
+              sessionStorage.setItem('kitest_session_token', data.sessionToken);
+            } catch {}
+          }
           playKitestSound('victory', soundEnabled);
           try {
             confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
@@ -475,9 +487,9 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
           });
           setTimeout(() => {
             if (data.user && onLoginSuccess) {
-              onLoginSuccess(data.user, data.users);
+              onLoginSuccess(data.user, data.users, data.sessionToken);
             }
-            onAdminUnlocked?.(data.passcode || '23291031sila');
+            onAdminUnlocked?.(data.adminSessionToken, data.user, data.users);
             onVerified?.(dataUrl, 'behruz_admin', undefined, descriptor);
             onClose();
           }, 900);
@@ -514,6 +526,9 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
 
         if (res.ok && data.faceVerified) {
           playKitestSound('success', soundEnabled);
+          if (data.faceResetProof) {
+            setFaceResetProof(data.faceResetProof);
+          }
           if (data.user) {
             setVerifiedAccount({
               id: data.user.id,
@@ -567,6 +582,15 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
 
       // IF MATCHED: 200 OK & data.user -> OPEN!
       if (res.ok && data.user) {
+        if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
+          try {
+            sessionStorage.setItem('kitest_session_token', data.sessionToken);
+          } catch {}
+        }
+        if (data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+        }
         playKitestSound('victory', soundEnabled);
         try {
           confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
@@ -577,7 +601,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
           name: `${data.user.name} (@${data.user.username})`,
         });
         setTimeout(() => {
-          onLoginSuccess?.(data.user, data.users);
+          onLoginSuccess?.(data.user, data.users, data.sessionToken, data.adminSessionToken);
           onVerified?.(dataUrl, data.user.username, undefined, descriptor);
           onClose();
         }, 900);
@@ -688,6 +712,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
       setVerificationFailed(false);
       setFailureReason(null);
       setSuccessInfo(null);
+      setFaceResetProof('');
       setLoginInput(initialLogin || targetUser?.username || targetUser?.email || '');
 
       if (initialLogin || targetUser?.username || targetUser?.email) {
@@ -728,12 +753,20 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          username: cleanLogin,
           login: cleanLogin,
           newPassword: newPassword.trim(),
+          faceResetProof,
         }),
       });
       const data = await res.json();
       if (res.ok) {
+        if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
+          try {
+            sessionStorage.setItem('kitest_session_token', data.sessionToken);
+          } catch {}
+        }
         playKitestSound('victory', soundEnabled);
         try {
           confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
@@ -741,6 +774,9 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
         setScanStep('success');
         setSuccessInfo({ similarityPct: 100, name: cleanLogin });
         setTimeout(() => {
+          if (data.user && onLoginSuccess) {
+            onLoginSuccess(data.user, data.users, data.sessionToken);
+          }
           onVerified?.(undefined, cleanLogin, newPassword.trim(), undefined);
           onClose();
         }, 900);

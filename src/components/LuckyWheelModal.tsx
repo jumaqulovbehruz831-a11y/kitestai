@@ -11,7 +11,7 @@ import {
   ADMIN_EMAIL,
 } from '../types';
 import { KIDTEST_LOGO_DATA_URL, playKitestSound } from './KitestEmblem';
-import { ADMIN_PASSCODE_VALUE } from './AdminAuthModal';
+import { getInMemoryAdminSessionToken } from '../utils/authHeaders';
 import { triggerScoreReward } from './FloatingScoreRewardOverlay';
 import {
   X,
@@ -274,10 +274,11 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
     }
   };
 
-  const adminHeaders = {
+  const activeAdminToken = adminPasscode || getInMemoryAdminSessionToken();
+  const adminHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-admin-email': currentUser?.email || ADMIN_EMAIL,
-    'x-admin-passcode': adminPasscode || ADMIN_PASSCODE_VALUE,
+    ...(activeAdminToken ? { 'x-admin-session': activeAdminToken } : {}),
   };
 
   const handleAdminToggleGlobal = async () => {

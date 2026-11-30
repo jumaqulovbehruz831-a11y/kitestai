@@ -2,6 +2,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { KitestEmblem, playKitestSound } from './KitestEmblem';
 import { FaceIdScannerModal } from './FaceIdScannerModal';
+import { User } from '../types';
+import {
+  setInMemoryAdminSessionToken,
+  setInMemoryUserSessionToken,
+} from '../utils/authHeaders';
 import {
   X,
   ShieldCheck,
@@ -15,13 +20,11 @@ import {
   ScanFace,
 } from 'lucide-react';
 
-export const ADMIN_PASSCODE_VALUE = '23291031sila';
-
 interface AdminAuthModalProps {
   isOpen: boolean;
   soundEnabled?: boolean;
   onClose: () => void;
-  onUnlocked: (passcode: string) => void;
+  onUnlocked: (adminSessionToken: string, adminUser?: User, allUsers?: User[]) => void;
 }
 
 export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
@@ -34,7 +37,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [autoUnlocked, setAutoUnlocked] = useState(false);
+  const [unlockedState, setUnlockedState] = useState(false);
   const [isFaceScannerOpen, setIsFaceScannerOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -42,7 +45,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     if (isOpen) {
       setAdminPassword('');
       setError('');
-      setAutoUnlocked(false);
+      setUnlockedState(false);
       setIsFaceScannerOpen(false);
       setTimeout(() => {
         inputRef.current?.focus();
@@ -62,26 +65,31 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         body: JSON.stringify({ password: passcodeToVerify.trim() }),
       });
       const data = await res.json();
-      if (!res.ok) {
+      if (!res.ok || !data.adminSessionToken) {
         playKitestSound('warning', soundEnabled);
         setError(data.error || "Admin paroli noto'g'ri!");
         setLoading(false);
         return;
       }
 
-      setAutoUnlocked(true);
+      setInMemoryAdminSessionToken(data.adminSessionToken);
+      if (data.sessionToken) {
+        setInMemoryUserSessionToken(data.sessionToken);
+        try {
+          sessionStorage.setItem('kitest_session_token', data.sessionToken);
+        } catch {}
+      }
+
+      setUnlockedState(true);
       playKitestSound('victory', soundEnabled);
-      onUnlocked(passcodeToVerify.trim());
+      onUnlocked(
+        data.adminSessionToken,
+        data.user,
+        Array.isArray(data.users) ? data.users : undefined
+      );
       onClose();
     } catch {
-      if (passcodeToVerify.trim() === ADMIN_PASSCODE_VALUE) {
-        setAutoUnlocked(true);
-        playKitestSound('victory', soundEnabled);
-        onUnlocked(ADMIN_PASSCODE_VALUE);
-        onClose();
-      } else {
-        setError('Server bilan bog‘lanishda xatolik');
-      }
+      setError('Server bilan bog‘lanishda xatolik');
     } finally {
       setLoading(false);
     }
@@ -90,11 +98,6 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   const handlePasswordChange = (val: string) => {
     setAdminPassword(val);
     if (error) setError('');
-
-    // Auto-unlock as soon as password is correct ("parol to'g'ri bo'lsa avtomatik ochsin")
-    if (val.trim() === ADMIN_PASSCODE_VALUE && !loading && !autoUnlocked) {
-      verifyAndOpenAdmin(val.trim());
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -116,7 +119,6 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
           transition={{ type: 'spring', stiffness: 280, damping: 22 }}
           className="max-w-md w-full rounded-3xl bg-slate-900 border-2 border-amber-500/50 shadow-2xl shadow-amber-500/15 overflow-hidden"
         >
-          {/* Top Multi-Color Header */}
           <div className="p-5 bg-gradient-to-r from-slate-950 via-indigo-950/80 to-amber-950/40 border-b border-slate-800 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <KitestEmblem size="sm" showVerifiedSeal={false} />
@@ -126,7 +128,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                   <span>Maxsus Admin Panelga Kirish</span>
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Parol yoki Yuz (Face ID) orqali avto-kirish
+                  Server-tasdiqlangan vaqtinchalik xavfsiz sessiya
                 </div>
               </div>
             </div>
@@ -134,7 +136,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -144,9 +146,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             <div className="p-3.5 rounded-xl bg-gradient-to-r from-amber-500/10 via-violet-500/10 to-sky-500/10 border border-amber-500/30 text-xs text-slate-200 leading-relaxed flex items-start gap-2.5">
               <Sparkles className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <span>
-                Admin paroli to'g'ri yozilishi bilan{' '}
-                <strong className="text-amber-300">Admin Panel avtomatik ochiladi</strong>{' '}
-                yoki pastdagi <strong className="text-sky-300">Face ID Skaner</strong> orqali yuzingizni tasdiqlab kiring!
+                Xavfsizlik qoidasi: Admin sessiyasi hech qachon brauzerda saqlanmaydi. Sayt yopilishi bilan admin avtomatik chiqib ketadi, barcha buyruqlar esa bulutli xotirada saqlanadi.
               </span>
             </div>
 
@@ -161,14 +161,13 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               </motion.div>
             )}
 
-            {/* Face ID Admin Login Button ("admin panelga kirish ham behruz_admin face id orqali bolsin") */}
             <button
               type="button"
               onClick={() => setIsFaceScannerOpen(true)}
               className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-sky-600/30 via-indigo-600/30 to-amber-500/30 hover:from-sky-600/45 hover:to-amber-500/45 border border-sky-400/60 text-xs sm:text-sm font-black text-sky-200 flex items-center justify-center gap-2.5 transition-all shadow-lg cursor-pointer"
             >
               <ScanFace className="w-5 h-5 text-sky-400" />
-              <span>👁️ @behruz_admin Face ID Orqali Admin Panelni Ochish</span>
+              <span>@behruz_admin Face ID Orqali Admin Panelni Ochish</span>
             </button>
 
             <div>
@@ -176,9 +175,6 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 <span className="flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-amber-400" />
                   <span>Maxsus Admin Paroli *</span>
-                </span>
-                <span className="text-[11px] font-normal text-emerald-400">
-                  ⚡ Parol to'g'ri bo'lsa avto-ochiladi
                 </span>
               </label>
 
@@ -196,14 +192,14 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
-            {autoUnlocked && (
+            {unlockedState && (
               <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-600/60 text-xs text-emerald-300 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>Admin tasdiqlandi! Admin panel ochilmoqda...</span>
@@ -215,7 +211,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               whileTap={{ scale: 0.99 }}
               type="submit"
               disabled={loading}
-              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-fuchsia-600 to-indigo-600 hover:from-amber-400 hover:via-fuchsia-500 hover:to-indigo-500 disabled:opacity-50 text-xs sm:text-sm font-extrabold text-white transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20"
+              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-fuchsia-600 to-indigo-600 hover:from-amber-400 hover:via-fuchsia-500 hover:to-indigo-500 disabled:opacity-50 text-xs sm:text-sm font-extrabold text-white transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
             >
               <Unlock className="w-4 h-4" />
               <span>{loading ? 'Tekshirilmoqda...' : 'Admin Panelni Ochish'}</span>
@@ -230,16 +226,12 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
           subtitle="Bosh Admin (@behruz_admin) yuz biometrik tasdig'i orqali Admin Panelga kirish"
           soundEnabled={soundEnabled}
           onClose={() => setIsFaceScannerOpen(false)}
-          onAdminUnlocked={(code) => {
+          onAdminUnlocked={(adminToken, adminUser, allUsers) => {
             setIsFaceScannerOpen(false);
-            setAutoUnlocked(true);
+            setUnlockedState(true);
             playKitestSound('victory', soundEnabled);
-            onUnlocked(code || ADMIN_PASSCODE_VALUE);
+            onUnlocked(adminToken, adminUser, allUsers);
             onClose();
-          }}
-          onVerified={() => {
-            setIsFaceScannerOpen(false);
-            verifyAndOpenAdmin(ADMIN_PASSCODE_VALUE);
           }}
         />
       </div>

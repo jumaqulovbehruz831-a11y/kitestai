@@ -1,6 +1,4 @@
 import seedData from '../data/seedData.json';
-import { db } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
 
 const STORAGE_KEY = 'kitest_db_state_v2';
 const QUIZ_ROOMS_STORAGE_KEY = 'kitest_quiz_rooms_v2';
@@ -92,23 +90,6 @@ export function saveClientState(updates: Partial<Record<string, any>>): Record<s
   } catch (e) {
     console.warn('LocalStorage save error:', e);
   }
-
-  // Asynchronously mirror key updates to Firestore if available
-  try {
-    if (db) {
-      const stateDocRef = doc(db, 'platform_state', 'active_state');
-      setDoc(
-        stateDocRef,
-        {
-          announcements: merged.announcements || [],
-          topEntranceVideoUrl: merged.topEntranceVideoUrl || '',
-          mediaConfig: merged.mediaConfig || {},
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      ).catch(() => {});
-    }
-  } catch {}
 
   return merged;
 }
@@ -338,34 +319,14 @@ export async function handleClientApiRequest(
     });
   }
 
-  // 3. Quick Guest Sign-In
+  // 3. Disabled Guest Bypass
   if (path === '/api/auth/quick-guest') {
-    const guestNumber = Math.floor(Math.random() * 90000) + 10000;
-    const guestName = body.name || body.guestName || `Mehmon_${guestNumber}`;
-    const guestUser = {
-      id: `guest_${Date.now()}`,
-      username: guestName,
-      name: guestName,
-      email: `mehmon_${guestNumber}@kitest.uz`,
-      role: 'user',
-      avatar: `https://api.dicebear.com/7.x/bottts/svg?seed=${guestName}`,
-      coins: 50,
-      balls: 100,
-      stars: 1,
-      rankClass: 'D',
-      solvedCount: 0,
-      createdAt: new Date().toISOString(),
-      isGuest: true,
-    };
-
-    const users = Array.isArray(state.users) ? [...state.users] : [];
-    users.unshift(guestUser);
-    saveClientState({ users });
-
-    return new Response(JSON.stringify({ ok: true, user: guestUser, users }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({
+        error: "Xavfsizlik qoidasi: Mehmon hisobi o'chirilgan. Iltimos, email tasdiqlash orqali ro'yxatdan o'ting!",
+      }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 
   // 4. Regular Login with strict password validation
@@ -395,21 +356,12 @@ export async function handleClientApiRequest(
       );
     }
 
-    const userPass = String(found.password || found.rawPassword || '').trim();
-    const isAdminPasscode =
-      (found.role === 'admin' || found.email === 'jumaqulovbehruz831@gmail.com') &&
-      cleanPass === '23291031sila';
-
-    if (userPass && userPass !== cleanPass && !isAdminPasscode) {
+    const userPass = String(found.password || '').trim();
+    if (!userPass || userPass !== cleanPass) {
       return new Response(
         JSON.stringify({ error: "Parol noto'g'ri! Iltimos, to'g'ri parolni kiriting." }),
         { status: 401, headers: { 'Content-Type': 'application/json' } }
       );
-    }
-
-    if (!userPass && !isAdminPasscode) {
-      found.password = cleanPass;
-      saveClientState({ users });
     }
 
     return new Response(JSON.stringify({ ok: true, user: found, users }), {
@@ -669,82 +621,15 @@ export async function handleClientApiRequest(
 
     const users: any[] = state.users || [];
 
-    // Admin Mode: Verify against @behruz_admin Face ID
     if (isAdminFace) {
-      let adminUser = users.find(
-        (u) =>
-          u.username === 'behruz_admin' ||
-          (u.email && u.email.toLowerCase() === 'jumaqulovbehruz831@gmail.com')
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          adminUnlocked: false,
+          error: 'Admin Panelga kirish uchun faqat asosiy server sessiyasi talab qilinadi.',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
       );
-
-      if (!adminUser) {
-        adminUser = {
-          id: 'admin_behruz_1',
-          username: 'behruz_admin',
-          name: 'Behruz Jumaqulov (Bosh Admin)',
-          email: 'jumaqulovbehruz831@gmail.com',
-          role: 'admin',
-          faceDescriptor: incomingDescriptor,
-          faceIdEnabled: true,
-          rankClass: 'SSS',
-          coins: 9999,
-          balls: 9999,
-          stars: 50,
-        };
-        users.unshift(adminUser);
-        saveClientState({ users });
-      }
-
-      const storedDesc = Array.isArray(adminUser.faceDescriptor)
-        ? adminUser.faceDescriptor
-        : [];
-
-      if (storedDesc.length >= 64) {
-        const cmp = compareFaceBiometricVectors(storedDesc, incomingDescriptor);
-        if (!cmp.matched) {
-          return new Response(
-            JSON.stringify({
-              ok: false,
-              adminUnlocked: false,
-              error: `❌ Admin Panel faqat @behruz_admin yuzi orqali ochiladi! Yuz mos kelmadi (O'xshashlik: ${cmp.similarityPct}% — kamida 75% kerak).`,
-              similarityPct: cmp.similarityPct,
-              faceMismatch: true,
-            }),
-            { status: 403, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            success: true,
-            adminUnlocked: true,
-            passcode: '23291031sila',
-            user: adminUser,
-            users,
-            similarityPct: cmp.similarityPct,
-            message: '✅ @behruz_admin Face ID tasdiqlandi! Admin panel ochildi.',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      } else {
-        // Save Face ID on first scan
-        adminUser.faceDescriptor = incomingDescriptor;
-        adminUser.faceIdEnabled = true;
-        saveClientState({ users });
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            success: true,
-            adminUnlocked: true,
-            passcode: '23291031sila',
-            user: adminUser,
-            users,
-            similarityPct: 98,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
     }
 
     // Normal User Face ID Login / Verification
@@ -1288,13 +1173,16 @@ export async function handleClientApiRequest(
     return new Response(JSON.stringify({ success: true }), { status: 200 });
   }
 
-  // 14. Admin Unlock & Media Config
+  // 14. Admin Unlock (Server-only)
   if (path === '/api/admin/unlock') {
-    const isUnlocked = body.passcode === '23291031sila';
-    return new Response(JSON.stringify({ ok: isUnlocked, unlocked: isUnlocked }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        unlocked: false,
+        error: 'Admin panelga faqat xavfsiz server sessiyasi orqali kirish mumkin!',
+      }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } }
+    );
   }
 
   if (path === '/api/admin/media-config') {

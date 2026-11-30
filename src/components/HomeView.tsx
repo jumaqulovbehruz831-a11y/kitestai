@@ -7,6 +7,7 @@ import {
   ADMIN_EMAIL,
 } from '../types';
 import { NavTab } from './Navbar';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
   ArrowRight,
   Clock,
@@ -267,9 +268,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )
       );
       try {
+        const authHeaders = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch(`/api/admin/announcements/${editingAnnId}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify(payload),
         });
       } catch {}
@@ -282,9 +284,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
       };
       setAnnouncements((prev) => [newAnn, ...prev]);
       try {
+        const authHeaders = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch('/api/admin/announcements', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify(payload),
         });
       } catch {}
@@ -295,7 +298,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const handleDeleteAnnouncement = async (id: string) => {
     setAnnouncements((prev) => prev.filter((a) => a.id !== id));
     try {
-      await fetch(`/api/admin/announcements/${id}`, { method: 'DELETE' });
+      const authHeaders = await getKitestAuthHeaders();
+      await fetch(`/api/admin/announcements/${id}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
     } catch {}
   };
 

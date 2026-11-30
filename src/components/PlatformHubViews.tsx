@@ -20,7 +20,7 @@ import {
   AnimatedWords,
   playKitestSound,
 } from './KitestEmblem';
-import { ADMIN_PASSCODE_VALUE } from './AdminAuthModal';
+import { getInMemoryAdminSessionToken } from '../utils/authHeaders';
 import {
   BookOpen,
   Cpu,
@@ -159,9 +159,9 @@ export const StudyPlansView: React.FC<StudyPlansViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': isAdminUnlocked
-            ? adminPasscode || ADMIN_PASSCODE_VALUE
-            : '',
+          ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
         body: JSON.stringify({
           title: title.trim(),
@@ -223,9 +223,9 @@ export const StudyPlansView: React.FC<StudyPlansViewProps> = ({
       method: 'DELETE',
       headers: {
         'x-user-email': currentUser?.email || ADMIN_EMAIL,
-        'x-admin-passcode': isAdminUnlocked
-          ? adminPasscode || ADMIN_PASSCODE_VALUE
-          : '',
+        ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+          ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+          : {}),
       },
     });
     await onRefreshState();
@@ -707,9 +707,9 @@ export const AlgorithmsView: React.FC<AlgorithmsViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': isAdminUnlocked
-            ? adminPasscode || ADMIN_PASSCODE_VALUE
-            : '',
+          ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
         body: JSON.stringify({
           title: title.trim(),
@@ -759,9 +759,9 @@ export const AlgorithmsView: React.FC<AlgorithmsViewProps> = ({
       method: 'DELETE',
       headers: {
         'x-user-email': currentUser?.email || ADMIN_EMAIL,
-        'x-admin-passcode': isAdminUnlocked
-          ? adminPasscode || ADMIN_PASSCODE_VALUE
-          : '',
+        ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+          ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+          : {}),
       },
     });
     await onRefreshState();
@@ -1331,9 +1331,9 @@ export const MyClassesView: React.FC<MyClassesViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': isAdminUnlocked
-            ? adminPasscode || ADMIN_PASSCODE_VALUE
-            : '',
+          ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
         body: JSON.stringify({
           name: className.trim(),
@@ -1399,9 +1399,9 @@ export const MyClassesView: React.FC<MyClassesViewProps> = ({
       headers: {
         'Content-Type': 'application/json',
         'x-user-email': currentUser?.email || ADMIN_EMAIL,
-        'x-admin-passcode': isAdminUnlocked
-          ? adminPasscode || ADMIN_PASSCODE_VALUE
-          : '',
+        ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+          ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+          : {}),
       },
       body: JSON.stringify({
         text: announcementText.trim(),
@@ -2294,9 +2294,9 @@ export const OurTeamView: React.FC<OurTeamViewProps> = ({
             headers: {
               'Content-Type': 'application/json',
               'x-user-email': currentUser?.email || ADMIN_EMAIL,
-              'x-admin-passcode': isAdminUnlocked
-                ? adminPasscode || ADMIN_PASSCODE_VALUE
-                : ADMIN_PASSCODE_VALUE,
+              ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+                ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+                : {}),
             },
             body: JSON.stringify({
               id: founderMember.id,
@@ -2371,9 +2371,9 @@ export const OurTeamView: React.FC<OurTeamViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': isAdminUnlocked
-            ? adminPasscode || ADMIN_PASSCODE_VALUE
-            : '',
+          ...(isAdminUnlocked && (adminPasscode || getInMemoryAdminSessionToken())
+            ? { 'x-admin-session': adminPasscode || getInMemoryAdminSessionToken() }
+            : {}),
         },
         body: JSON.stringify({
           id: editingMember?.id,

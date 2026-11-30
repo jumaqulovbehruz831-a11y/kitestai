@@ -111,12 +111,11 @@ export const ContestView: React.FC<ContestViewProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(adminPasscode ? { 'x-admin-passcode': adminPasscode } : {}),
+          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
         body: JSON.stringify({
           authorEmail: currentUser?.email || ADMIN_EMAIL,
           authorName: currentUser?.name || 'Bosh Admin',
-          adminPasscode,
           title: title.trim(),
           description: description.trim(),
           subject,

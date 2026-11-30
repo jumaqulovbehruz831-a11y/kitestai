@@ -6,6 +6,15 @@ import { KitestKiteLogo } from './KitestKiteLogo';
 import { signInWithRealGooglePopup, getGoogleAuthErrorMessage } from '../firebase';
 import { REGIONS_LIST, UZBEKISTAN_LOCATIONS } from '../constants/uzbekistanLocations';
 import {
+  EmailOtpVerificationBlock,
+  TwoFactorChallengeData,
+  TwoFactorChallengeModal,
+} from './SecurityVerificationWidgets';
+import {
+  setInMemoryAdminSessionToken,
+  setInMemoryUserSessionToken,
+} from '../utils/authHeaders';
+import {
   ArrowLeft,
   Eye,
   EyeOff,
@@ -29,7 +38,7 @@ interface DedicatedAuthPageProps {
   soundEnabled?: boolean;
   onSwitchMode: (mode: 'login' | 'register') => void;
   onBackHome: () => void;
-  onAuthSuccess: (user: User, allUsers?: User[], sessionToken?: string) => void;
+  onAuthSuccess: (user: User, allUsers?: User[], sessionToken?: string, adminSessionToken?: string) => void;
   onOpenFaceId: () => void;
 }
 
@@ -70,11 +79,17 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [emailVerificationProof, setEmailVerificationProof] = useState('');
+  const [resetVerificationProof, setResetVerificationProof] = useState('');
+  const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
 
   useEffect(() => {
     setErrorMsg('');
     setSuccessMsg('');
     setShowForgot(false);
+    setEmailVerificationProof('');
+    setResetVerificationProof('');
+    setTwoFaChallenge(null);
   }, [mode]);
 
   const cleanUsername = username.trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '_');
@@ -126,19 +141,38 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
         }),
       });
       const data = await res.json();
+      if (res.ok && data.requires2FA && data.challengeToken) {
+        setTwoFaChallenge({
+          challengeToken: data.challengeToken,
+          methods: data.methods || ['email'],
+          maskedEmail: data.maskedEmail,
+          maskedPhone: data.maskedPhone,
+          email: data.email,
+        });
+        return;
+      }
       if (!res.ok) {
         setErrorMsg(data.error || 'Login yoki parol noto‘g‘ri.');
         playKitestSound('warning', soundEnabled);
       } else if (data.user) {
         if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
           try {
             sessionStorage.setItem('kitest_session_token', data.sessionToken);
           } catch {}
         }
+        if (data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+        }
         playKitestSound('victory', soundEnabled);
         setSuccessMsg('Muvaffaqiyatli kirdingiz! Bosh sahifaga yo‘naltirilmoqda...');
         setTimeout(() => {
-          onAuthSuccess(data.user, Array.isArray(data.users) ? data.users : undefined);
+          onAuthSuccess(
+            data.user,
+            Array.isArray(data.users) ? data.users : undefined,
+            data.sessionToken,
+            data.adminSessionToken
+          );
         }, 350);
       }
     } catch {
@@ -169,6 +203,10 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
       setErrorMsg('To‘g‘ri Email manzilini kiriting (masalan: ism@gmail.com).');
       return;
     }
+    if (!emailVerificationProof) {
+      setErrorMsg('Ro‘yxatdan o‘tishdan oldin Email manzilingizni tasdiqlash kodini kiriting.');
+      return;
+    }
     if (password.length < 4) {
       setErrorMsg('Parol kamida 4 ta belgidan iborat bo‘lishi kerak.');
       return;
@@ -187,6 +225,7 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
           name: name.trim(),
           username: cleanUsername,
           email: email.trim().toLowerCase(),
+          emailVerificationProof,
           password,
           confirmPassword,
           region,
@@ -200,6 +239,7 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
         playKitestSound('warning', soundEnabled);
       } else if (data.user) {
         if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
           try {
             sessionStorage.setItem('kitest_session_token', data.sessionToken);
           } catch {}
@@ -207,7 +247,11 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
         playKitestSound('victory', soundEnabled);
         setSuccessMsg(`Tabriklaymiz! @${data.user.username} hisobi yaratildi.`);
         setTimeout(() => {
-          onAuthSuccess(data.user, Array.isArray(data.users) ? data.users : undefined);
+          onAuthSuccess(
+            data.user,
+            Array.isArray(data.users) ? data.users : undefined,
+            data.sessionToken
+          );
         }, 400);
       }
     } catch {
@@ -222,7 +266,11 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
     if (!resetLogin.trim() || resetNewPass.trim().length < 4) {
-      setErrorMsg('Username/Email va kamida 4 belgili yangi parolni kiriting.');
+      setErrorMsg('Email/Username va kamida 4 belgili yangi parolni kiriting.');
+      return;
+    }
+    if (!resetVerificationProof) {
+      setErrorMsg('Parolni yangilash uchun avval Email kodingizni tasdiqlang.');
       return;
     }
     setLoading(true);
@@ -233,16 +281,27 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
         body: JSON.stringify({
           login: resetLogin.trim(),
           newPassword: resetNewPass.trim(),
+          proofToken: resetVerificationProof,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || 'Parolni tiklashda xatolik.');
       } else if (data.user) {
+        if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
+          try {
+            sessionStorage.setItem('kitest_session_token', data.sessionToken);
+          } catch {}
+        }
         playKitestSound('success', soundEnabled);
         setSuccessMsg('Parol muvaffaqiyatli yangilandi! Kirilmoqda...');
         setTimeout(() => {
-          onAuthSuccess(data.user, Array.isArray(data.users) ? data.users : undefined);
+          onAuthSuccess(
+            data.user,
+            Array.isArray(data.users) ? data.users : undefined,
+            data.sessionToken
+          );
         }, 400);
       }
     } catch {
@@ -274,17 +333,32 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
         }),
       });
       const data = await res.json();
+      if (res.ok && data.requires2FA && data.challengeToken) {
+        setTwoFaChallenge({
+          challengeToken: data.challengeToken,
+          methods: data.methods || ['email'],
+          maskedEmail: data.maskedEmail,
+          maskedPhone: data.maskedPhone,
+          email: data.email,
+        });
+        return;
+      }
       if (res.ok && data.user) {
         if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
           try {
             sessionStorage.setItem('kitest_session_token', data.sessionToken);
           } catch {}
+        }
+        if (data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
         }
         playKitestSound('victory', soundEnabled);
         onAuthSuccess(
           data.user,
           Array.isArray(data.users) ? data.users : undefined,
-          data.sessionToken
+          data.sessionToken,
+          data.adminSessionToken
         );
       } else {
         setErrorMsg(data.error || 'Google orqali kirishda xatolik.');
@@ -404,19 +478,33 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
           {/* FORGOT PASSWORD FORM */}
           {showForgot ? (
             <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-300">Username yoki Email</label>
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300">Email manzili</label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={resetLogin}
-                    onChange={(e) => setResetLogin(e.target.value)}
-                    placeholder="@username yoki email"
+                    onChange={(e) => {
+                      setResetLogin(e.target.value);
+                      setResetVerificationProof('');
+                    }}
+                    placeholder="email@gmail.com"
                     className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
                     required
                   />
                 </div>
+                <EmailOtpVerificationBlock
+                  email={resetLogin}
+                  purpose="reset"
+                  variant="dark"
+                  verifiedProof={resetVerificationProof}
+                  onVerified={(proof) => {
+                    setResetVerificationProof(proof);
+                    setErrorMsg('');
+                  }}
+                  onResetVerification={() => setResetVerificationProof('')}
+                />
               </div>
 
               <div className="space-y-1">
@@ -563,19 +651,33 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-300">Email</label>
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300">Email (tasdiqlash kodi yuboriladi)</label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setEmailVerificationProof('');
+                    }}
                     placeholder="email@gmail.com"
                     className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
                     required
                   />
                 </div>
+                <EmailOtpVerificationBlock
+                  email={email}
+                  purpose="register"
+                  variant="dark"
+                  verifiedProof={emailVerificationProof}
+                  onVerified={(proof) => {
+                    setEmailVerificationProof(proof);
+                    setErrorMsg('');
+                  }}
+                  onResetVerification={() => setEmailVerificationProof('')}
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -712,6 +814,18 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
           </div>
         </motion.div>
       </main>
+
+      <TwoFactorChallengeModal
+        challenge={twoFaChallenge}
+        onCancel={() => setTwoFaChallenge(null)}
+        onVerified={({ user, users, sessionToken, adminSessionToken }) => {
+          setTwoFaChallenge(null);
+          if (sessionToken) setInMemoryUserSessionToken(sessionToken);
+          if (adminSessionToken) setInMemoryAdminSessionToken(adminSessionToken);
+          playKitestSound('victory', soundEnabled);
+          onAuthSuccess(user, users, sessionToken, adminSessionToken);
+        }}
+      />
     </div>
   );
 };

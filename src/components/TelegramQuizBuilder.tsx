@@ -524,7 +524,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': isAdminUnlocked ? adminPasscode || '23291031sila' : '',
+          ...(isAdminUnlocked && adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
         body: JSON.stringify({
           title: effectiveTitle,

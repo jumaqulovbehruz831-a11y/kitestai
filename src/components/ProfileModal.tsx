@@ -12,6 +12,7 @@ import {
 import { playKitestSound } from './KitestEmblem';
 import { FaceIdScannerModal } from './FaceIdScannerModal';
 import { UZBEKISTAN_LOCATIONS, REGIONS_LIST } from '../constants/uzbekistanLocations';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
   X,
   Save,
@@ -181,6 +182,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
 
+  // 2-Step Verification Settings
+  const [twoFaEmailEnabled, setTwoFaEmailEnabled] = useState(false);
+  const [twoFaSmsEnabled, setTwoFaSmsEnabled] = useState(false);
+  const [twoFaPhone, setTwoFaPhone] = useState('');
+  const [twoFaHasPin8, setTwoFaHasPin8] = useState(false);
+  const [twoFaPin8Input, setTwoFaPin8Input] = useState('');
+  const [twoFaClearPin8, setTwoFaClearPin8] = useState(false);
+  const [twoFaBackupRemaining, setTwoFaBackupRemaining] = useState(0);
+  const [generatedBackupCodes, setGeneratedBackupCodes] = useState<string[]>([]);
+  const [twoFaBusy, setTwoFaBusy] = useState(false);
+  const [twoFaStatus, setTwoFaStatus] = useState('');
+
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
   const stopCamera = () => {
@@ -239,6 +252,23 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setConfirmNewPassword('');
       setMessage('');
       setError('');
+      setTwoFaStatus('');
+      setGeneratedBackupCodes([]);
+      if (isOpen) {
+        getKitestAuthHeaders()
+          .then((hdrs) => fetch('/api/auth/2fa/settings', { headers: hdrs }))
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.settings) {
+              setTwoFaEmailEnabled(Boolean(d.settings.emailEnabled));
+              setTwoFaSmsEnabled(Boolean(d.settings.smsEnabled));
+              setTwoFaPhone(String(d.settings.phone || ''));
+              setTwoFaHasPin8(Boolean(d.settings.hasPin8));
+              setTwoFaBackupRemaining(Number(d.settings.backupCodesRemaining) || 0);
+            }
+          })
+          .catch(() => {});
+      }
     }
   }, [user, isOpen]);
 
@@ -327,9 +357,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         payload.newPassword = newPassword.trim();
       }
 
+      const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(`/api/users/${user.id}/profile`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: hdrs,
         body: JSON.stringify(payload),
       });
 
@@ -400,7 +431,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           {/* Top Bar with Logo & Close */}
           <div className="px-5 py-3.5 bg-[#0e1628]/95 border-b border-indigo-500/20 flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
+              <ShieldCheck className="w-4 h-4 text-cyan-400" />
               <span className="text-xs font-mono font-black text-cyan-300 uppercase tracking-wider">
                 KITEST Profil · kitest.uz
               </span>
@@ -1003,6 +1034,232 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white"
                       >
                         {showConfirmPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2-Step Verification Settings Panel */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/90 border border-indigo-500/30 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                    <div>
+                      <h4 className="text-sm font-extrabold text-white flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                        <span>2-Step Verification (2-Bosqichli Himoya)</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Email kodi, Telefon SMS kodi, 8-xonali maxfiy kod va Backup Codes orqali hisobingizni himoyalang.
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                        twoFaEmailEnabled || twoFaSmsEnabled || twoFaHasPin8 || twoFaBackupRemaining > 0
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {twoFaEmailEnabled || twoFaSmsEnabled || twoFaHasPin8 || twoFaBackupRemaining > 0
+                        ? 'Faol'
+                        : "O'chirilgan"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <label className="flex items-center justify-between p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+                      <div>
+                        <div className="font-bold text-white">Email Tasdiqlash Kodi</div>
+                        <div className="text-[11px] text-slate-400">Kirishda 6 xonali kod yuborish</div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={twoFaEmailEnabled}
+                        onChange={(e) => setTwoFaEmailEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-cyan-500"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+                      <div>
+                        <div className="font-bold text-white">Telefon Raqamga SMS Kod</div>
+                        <div className="text-[11px] text-slate-400">SMS orqali tezkor 6 xonali OTP</div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={twoFaSmsEnabled}
+                        onChange={(e) => setTwoFaSmsEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-cyan-500"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Telefon raqami (SMS 2FA uchun)
+                      </label>
+                      <input
+                        type="tel"
+                        value={twoFaPhone}
+                        onChange={(e) => setTwoFaPhone(e.target.value)}
+                        placeholder="+998 90 123 45 67"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        8-xonali Qo&apos;shimcha Xavfsizlik Kodi {twoFaHasPin8 ? '(O‘rnatilgan)' : ''}
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={8}
+                          value={twoFaPin8Input}
+                          onChange={(e) => {
+                            setTwoFaPin8Input(e.target.value.replace(/\D/g, '').slice(0, 8));
+                            setTwoFaClearPin8(false);
+                          }}
+                          placeholder="8 ta raqam (masalan: 12345678)"
+                          className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                        />
+                        {twoFaHasPin8 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTwoFaClearPin8(!twoFaClearPin8);
+                              setTwoFaPin8Input('');
+                            }}
+                            className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border cursor-pointer ${
+                              twoFaClearPin8
+                                ? 'bg-rose-600 text-white border-rose-500'
+                                : 'bg-slate-800 text-slate-300 border-slate-700'
+                            }`}
+                          >
+                            {twoFaClearPin8 ? "O'chiriladi" : "O'chirish"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {twoFaStatus && (
+                    <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-200 font-semibold">
+                      {twoFaStatus}
+                    </div>
+                  )}
+
+                  {generatedBackupCodes.length > 0 && (
+                    <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-amber-300">
+                          🔑 10 ta Bir Martalik Backup Codes (Xavfsiz joyda saqlang!):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(generatedBackupCodes.join('\n'));
+                            setTwoFaStatus('Backup kodlar nusxalandi!');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-black cursor-pointer"
+                        >
+                          Nusxalash
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono text-xs text-amber-100">
+                        {generatedBackupCodes.map((c) => (
+                          <div key={c} className="px-2 py-1 rounded bg-slate-950/90 border border-amber-500/20 text-center">
+                            {c}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] text-slate-400">
+                      Qolgan Backup Codes: <strong className="text-white font-mono">{twoFaBackupRemaining}</strong>
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={twoFaBusy}
+                        onClick={async () => {
+                          setTwoFaBusy(true);
+                          setTwoFaStatus('');
+                          try {
+                            const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                            const res = await fetch('/api/auth/2fa/settings', {
+                              method: 'POST',
+                              headers: hdrs,
+                              body: JSON.stringify({
+                                emailEnabled: twoFaEmailEnabled,
+                                smsEnabled: twoFaSmsEnabled,
+                                phone: twoFaPhone.trim(),
+                                regenerateBackupCodes: true,
+                              }),
+                            });
+                            const data = await res.json();
+                            if (res.ok) {
+                              if (Array.isArray(data.generatedBackupCodes)) {
+                                setGeneratedBackupCodes(data.generatedBackupCodes);
+                              }
+                              if (data.settings) {
+                                setTwoFaBackupRemaining(data.settings.backupCodesRemaining || 0);
+                              }
+                              setTwoFaStatus('✅ 10 ta yangi Backup Code yaratildi!');
+                            } else {
+                              setTwoFaStatus(data.error || 'Xatolik yuz berdi');
+                            }
+                          } catch {
+                            setTwoFaStatus('Server xatosi');
+                          } finally {
+                            setTwoFaBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        10 ta Backup Code yaratish
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={twoFaBusy}
+                        onClick={async () => {
+                          setTwoFaBusy(true);
+                          setTwoFaStatus('');
+                          try {
+                            const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                            const res = await fetch('/api/auth/2fa/settings', {
+                              method: 'POST',
+                              headers: hdrs,
+                              body: JSON.stringify({
+                                emailEnabled: twoFaEmailEnabled,
+                                smsEnabled: twoFaSmsEnabled,
+                                phone: twoFaPhone.trim(),
+                                pin8: twoFaPin8Input.length === 8 ? twoFaPin8Input : undefined,
+                                clearPin8: twoFaClearPin8,
+                              }),
+                            });
+                            const data = await res.json();
+                            if (res.ok && data.settings) {
+                              setTwoFaHasPin8(Boolean(data.settings.hasPin8));
+                              setTwoFaBackupRemaining(Number(data.settings.backupCodesRemaining) || 0);
+                              setTwoFaPin8Input('');
+                              setTwoFaClearPin8(false);
+                              setTwoFaStatus('✅ 2-Step Verification sozlamalari saqlandi!');
+                              playKitestSound('success', soundEnabled);
+                            } else {
+                              setTwoFaStatus(data.error || 'Saqlashda xatolik');
+                            }
+                          } catch {
+                            setTwoFaStatus("Server bilan bog'lanishda xatolik");
+                          } finally {
+                            setTwoFaBusy(false);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {twoFaBusy ? 'Saqlanmoqda...' : '2FA Saqlash'}
                       </button>
                     </div>
                   </div>

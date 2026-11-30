@@ -371,7 +371,6 @@ export interface User {
   name: string;
   username: string;
   email: string;
-  rawPassword?: string;
   role: UserRole;
   rating: number;
   ratingTitle: string;
@@ -428,6 +427,12 @@ export interface User {
   codingScore?: number;
   solvedCodingCount?: number;
   solvedTestsCount?: number;
+  emailVerified?: boolean;
+  phone?: string;
+  twoFactorEnabled?: boolean;
+  twoFactorMethods?: ('email' | 'sms' | 'pin8' | 'backup')[];
+  twoFactorHasPin8?: boolean;
+  twoFactorBackupCodesRemaining?: number;
 }
 
 export interface MediaItem {
@@ -866,5 +871,74 @@ export interface GameballMatchState {
   players: GameballPlayer[];
   winnerPlayerId?: string;
 }
+
+// ==========================================
+// KITEST LITE (KAHOOT-STYLE LIVE QUIZ)
+// ==========================================
+export interface KitestLiteQuestion {
+  id: string;
+  text: string;
+  options: string[];
+  correctIndex: number;
+  timeLimitSec: number;
+  points: number;
+}
+
+export interface KitestLiteParticipant {
+  id: string;
+  nickname: string;
+  avatarEmoji: string;
+  avatarColor: string;
+  score: number;
+  streak: number;
+  correctCount: number;
+  lastAnsweredQuestionIndex?: number;
+  lastAnsweredIndex?: number;
+  lastWasCorrect?: boolean;
+  lastPointsEarned?: number;
+  joinedAt: string;
+}
+
+export interface KitestLiteRoom {
+  id: string;
+  pin: string;
+  title: string;
+  subject: string;
+  hostUserId: string;
+  hostName: string;
+  status: 'lobby' | 'countdown' | 'question' | 'reveal' | 'finished';
+  currentQuestionIndex: number;
+  questionStartedAt?: string;
+  countdownSeconds?: number;
+  questions: KitestLiteQuestion[];
+  participants: KitestLiteParticipant[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ==========================================
+// KITEST AI APP BUILDER & SHOWCASE
+// ==========================================
+export type AiBuildMode = 'app' | 'video' | 'video_story' | 'presentation' | 'game' | 'code' | 'text';
+
+export interface PublishedAiApp {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  prompt: string;
+  appType?: AiBuildMode;
+  mode?: AiBuildMode;
+  htmlCode: string;
+  authorId: string;
+  authorName: string;
+  authorUsername?: string;
+  viewsCount: number;
+  likesUserIds: string[];
+  isFeatured?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 
 

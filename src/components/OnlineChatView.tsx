@@ -586,7 +586,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
         'Content-Type': 'application/json',
       };
       if (isAdminUnlocked && adminPasscode) {
-        headers['x-admin-passcode'] = adminPasscode;
+        headers['x-admin-session'] = adminPasscode;
       }
 
       const res = await fetch('/api/chat/messages', {
@@ -595,7 +595,6 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
         body: JSON.stringify({
           roomId: activeRoomId,
           senderId: currentUser?.id,
-          adminPasscode: isAdminUnlocked ? adminPasscode : undefined,
           recipientId: selectedDmUser?.id,
           text: cleanText,
           imageUrl: attachedImageUrl || undefined,
@@ -646,7 +645,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || '',
-          'x-admin-passcode': adminPasscode || '',
+          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
         body: JSON.stringify({ userId: currentUser?.id }),
       });
@@ -691,7 +690,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
         headers['x-user-email'] = currentUser.email;
       }
       if (isAdminUnlocked && adminPasscode) {
-        headers['x-admin-passcode'] = adminPasscode;
+        headers['x-admin-session'] = adminPasscode;
       }
       const res = await fetch(`/api/chat/messages/${messageId}`, {
         method: 'DELETE',

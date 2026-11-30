@@ -54,6 +54,8 @@ export type NavTab =
   | 'shop'
   | 'raqamli_ustoz'
   | 'workspace'
+  | 'kitest_lite'
+  | 'ai_apps'
   | 'admin';
 
 interface NavbarProps {
@@ -101,6 +103,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   sidebarOpen = true,
   onToggleSidebar,
   onOpenLogin,
+  onOpenAdminModal,
   onOpenProfile,
   onOpenLuckyWheel,
   globalSearchQuery = '',
@@ -114,12 +117,13 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [readNotifs, setReadNotifs] = useState<string[]>([]);
   const [searchFocused, setSearchFocused] = useState(false);
 
-  const isMainAdmin =
-    Boolean(isAdminUnlocked) ||
-    (Boolean(currentUser) &&
-      (currentUser!.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
-        currentUser!.role === 'admin' ||
-        currentUser!.username?.toLowerCase() === 'behruz_admin'));
+  const isMainAdmin = Boolean(isAdminUnlocked);
+  const canPromptAdminUnlock =
+    !isMainAdmin &&
+    Boolean(currentUser) &&
+    (currentUser!.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+      currentUser!.role === 'admin' ||
+      currentUser!.username?.toLowerCase() === 'behruz_admin');
 
   const [realNotifications, setRealNotifications] = useState<any[]>([]);
 
@@ -318,7 +322,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         )}
 
         {/* Admin Panel Link */}
-        {isMainAdmin && (
+        {isMainAdmin ? (
           <button
             type="button"
             onClick={() => setCurrentTab('admin')}
@@ -331,7 +335,17 @@ export const Navbar: React.FC<NavbarProps> = ({
             <ShieldCheck className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Admin</span>
           </button>
-        )}
+        ) : canPromptAdminUnlock ? (
+          <button
+            type="button"
+            onClick={onOpenAdminModal}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer bg-slate-100 dark:bg-slate-800 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60"
+            title="Admin sessiyasini ochish"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Admin Kirish</span>
+          </button>
+        ) : null}
 
         {/* Theme Toggle */}
         <button

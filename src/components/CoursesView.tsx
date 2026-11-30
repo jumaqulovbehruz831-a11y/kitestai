@@ -315,7 +315,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || '',
+          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
         body: JSON.stringify({
           title: courseTitle.trim(),
@@ -358,7 +358,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
         method: 'DELETE',
         headers: {
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || '',
+          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
       });
       if (res.ok) {
@@ -460,7 +460,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
         headers: {
           'Content-Type': 'application/json',
           'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || '',
+          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
         },
         body: JSON.stringify({ userId, approve }),
       });

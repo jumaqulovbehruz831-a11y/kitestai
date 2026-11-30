@@ -14,7 +14,18 @@ import { LeaderboardView } from './components/LeaderboardView';
 import { OnlineChatView } from './components/OnlineChatView';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthModal } from './components/AuthModal';
-import { AdminAuthModal, ADMIN_PASSCODE_VALUE } from './components/AdminAuthModal';
+import { AdminAuthModal } from './components/AdminAuthModal';
+import { KitestLiteView } from './components/KitestLiteView';
+import { PublishedAiAppView } from './components/PublishedAiAppView';
+import {
+  TwoFactorChallengeData,
+  TwoFactorChallengeModal,
+} from './components/SecurityVerificationWidgets';
+import {
+  getKitestAuthHeaders,
+  setInMemoryAdminSessionToken,
+  setInMemoryUserSessionToken,
+} from './utils/authHeaders';
 import {
   ProfileModal,
   readAndOptimizeAvatarFile,
@@ -92,6 +103,7 @@ import {
   UserPurchasedCertificate,
   PlatformWheelConfig,
   Book3DItem,
+  PublishedAiApp,
   STAR_COLOR_META,
   StarColor,
   computeRankClass,
@@ -145,7 +157,6 @@ import {
 } from 'lucide-react';
 
 const AUTH_STORAGE_KEY = 'kitest_clean_user_v3';
-const ADMIN_PASSCODE_STORAGE_KEY = 'kitest_admin_passcode_v1';
 const THEME_STORAGE_KEY = 'kitest_theme_mode';
 const SOUND_STORAGE_KEY = 'kitest_sound_enabled';
 const BG_CONFIG_STORAGE_KEY = 'kitest_custom_bg_v1';
@@ -184,6 +195,8 @@ export const TAB_TO_HASH: Record<NavTab, string> = {
   raqamli_ustoz: '#/mentor',
   workspace: '#/workspace',
   auth_portal: '#/portal',
+  kitest_lite: '#/kitest-lite',
+  ai_apps: '#/ai-apps',
 };
 
 export const HASH_TO_TAB: Record<string, NavTab> = {
@@ -224,6 +237,8 @@ export const HASH_TO_TAB: Record<string, NavTab> = {
   '#/mentor': 'raqamli_ustoz',
   '#/workspace': 'workspace',
   '#/portal': 'auth_portal',
+  '#/kitest-lite': 'kitest_lite',
+  '#/ai-apps': 'ai_apps',
 };
 
 let ringtoneAudioCtx: AudioContext | null = null;
@@ -309,6 +324,41 @@ export default function App() {
   >('login');
   const [isFaceScannerOpen, setIsFaceScannerOpen] = useState(false);
   const quickPhotoInputRef = useRef<HTMLInputElement>(null);
+
+  // URL Deep-Links for Published AI Apps (?app=slug) and KITEST LITE (?pin=XXXXXX)
+  const [publishedAppSlug, setPublishedAppSlug] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('app')?.trim() || '';
+    } catch {
+      return '';
+    }
+  });
+  const [liteJoinPin, setLiteJoinPin] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('pin')?.trim() || '';
+    } catch {
+      return '';
+    }
+  });
+  const [isKitestLiteOpen, setIsKitestLiteOpen] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return Boolean(params.get('pin')?.trim() || params.get('tab') === 'kitest_lite');
+    } catch {
+      return false;
+    }
+  });
+  const [liteInitialRole, setLiteInitialRole] = useState<'portal' | 'teacher' | 'student'>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('pin')?.trim() ? 'student' : 'portal';
+    } catch {
+      return 'portal';
+    }
+  });
+  const pendingKitestLiteTeacherRef = useRef<boolean>(false);
+  const [remixAiApp, setRemixAiApp] = useState<PublishedAiApp | null>(null);
+  const [landingTwoFaChallenge, setLandingTwoFaChallenge] =
+    useState<TwoFactorChallengeData | null>(null);
 
   // Single active session concurrency security alert ("bitta accountga bir paytning ozida ikkikishi kirib bolmasoin")
   const [isSecurityAlertOpen, setIsSecurityAlertOpen] = useState(false);
@@ -551,35 +601,33 @@ export default function App() {
   }, []);
 
   // Authenticated regular user (Participant / Creator)
+  // SECURITY RULE: Admin accounts NEVER persist across browser reload or close!
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
       localStorage.removeItem('kitest_user');
+      sessionStorage.removeItem('kitest_admin_passcode_v1');
       const saved = localStorage.getItem(AUTH_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed && parsed.id) return parsed;
+        if (parsed && parsed.id) {
+          const isSavedAdmin =
+            parsed.role === 'admin' ||
+            String(parsed.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+            String(parsed.username || '').trim().toLowerCase() === 'behruz_admin';
+          if (isSavedAdmin) {
+            localStorage.removeItem(AUTH_STORAGE_KEY);
+            return null;
+          }
+          return parsed;
+        }
       }
     } catch {}
     return null;
   });
 
-  // Separate Admin Panel Passcode State (23291031sila)
-  const [adminPasscode, setAdminPasscode] = useState<string>(() => {
-    try {
-      const savedCode = sessionStorage.getItem(ADMIN_PASSCODE_STORAGE_KEY);
-      if (savedCode === ADMIN_PASSCODE_VALUE) return savedCode;
-    } catch {}
-    return '';
-  });
-
-  const isBehruzAdmin = Boolean(
-    currentUser &&
-      (currentUser.username?.toLowerCase() === 'behruz_admin' ||
-        currentUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
-        currentUser.role === 'admin')
-  );
-
-  const isAdminUnlocked = adminPasscode === ADMIN_PASSCODE_VALUE || isBehruzAdmin;
+  // Strict RAM-only Admin Session Token (clears automatically when tab/browser closes)
+  const [adminSessionToken, setAdminSessionToken] = useState<string>('');
+  const isAdminUnlocked = Boolean(adminSessionToken);
 
   // Separate Modals
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -774,7 +822,14 @@ export default function App() {
               u.username.toLowerCase() === prev.username.toLowerCase())
         );
         if (found) {
-          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(found));
+          const isFoundAdmin =
+            found.role === 'admin' ||
+            found.email?.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+          if (isFoundAdmin) {
+            localStorage.removeItem(AUTH_STORAGE_KEY);
+          } else if (!prev.isIncognito) {
+            localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(found));
+          }
           return found;
         } else {
           // Automatically sync existing client session into server db.users so they are added to Foydalanuvchilar
@@ -807,22 +862,47 @@ export default function App() {
     fetchPlatformState();
   }, [fetchPlatformState]);
 
-  const handleAuthSuccess = (user: User, allUsers?: User[], sessionToken?: string) => {
+  const handleAuthSuccess = (
+    user: User,
+    allUsers?: User[],
+    sessionToken?: string,
+    adminTokenFromServer?: string
+  ) => {
     playKitestSound('success', soundEnabled);
     setCurrentUser(user);
     setHasEnteredPortal(true);
+    const isAdminAccount =
+      user.role === 'admin' ||
+      user.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+      Boolean(adminTokenFromServer);
+
+    if (sessionToken) {
+      setInMemoryUserSessionToken(sessionToken);
+    }
+
     try {
-      if (user.isIncognito) {
-        // Incognito mode does not persist credentials to localStorage
+      if (user.isIncognito || isAdminAccount) {
+        // Incognito and Admin sessions NEVER persist in localStorage
         localStorage.removeItem(AUTH_STORAGE_KEY);
       } else {
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
       }
-      if (sessionToken) {
+      if (sessionToken && !isAdminAccount) {
         sessionStorage.setItem('kitest_session_token', sessionToken);
+      } else if (isAdminAccount) {
+        sessionStorage.removeItem('kitest_session_token');
       }
       sessionStorage.setItem('kitest_entered_session_v1', 'true');
     } catch {}
+
+    if (adminTokenFromServer) {
+      setAdminSessionToken(adminTokenFromServer);
+      setInMemoryAdminSessionToken(adminTokenFromServer);
+    } else if (!isAdminAccount) {
+      setAdminSessionToken('');
+      setInMemoryAdminSessionToken('');
+    }
+
     if (!user.isIncognito) {
       setUsers((prev) => {
         if (Array.isArray(allUsers) && allUsers.length > 0) {
@@ -843,16 +923,13 @@ export default function App() {
         return [...prev, user];
       });
     }
-    if (
-      user.role === 'user' &&
-      user.email.trim().toLowerCase() !== ADMIN_EMAIL.toLowerCase()
-    ) {
-      setAdminPasscode('');
-      try {
-        sessionStorage.removeItem(ADMIN_PASSCODE_STORAGE_KEY);
-      } catch {}
+
+    if (pendingKitestLiteTeacherRef.current) {
+      pendingKitestLiteTeacherRef.current = false;
+      setLiteInitialRole('teacher');
+      setIsKitestLiteOpen(true);
     }
-    setCurrentTab('home');
+    setCurrentTab(adminTokenFromServer ? 'admin' : 'home');
     fetchPlatformState();
     try {
       const seenTour = localStorage.getItem('kitest_onboarding_seen_v2');
@@ -864,27 +941,47 @@ export default function App() {
     } catch {}
   };
 
-  const handleUnlockAdmin = (passcode: string) => {
+  const handleUnlockAdmin = (
+    token: string,
+    adminUser?: User,
+    allUsers?: User[]
+  ) => {
     playKitestSound('victory', soundEnabled);
-    setAdminPasscode(passcode);
+    setAdminSessionToken(token);
+    setInMemoryAdminSessionToken(token);
     setHasEnteredPortal(true);
+    if (adminUser) {
+      setCurrentUser(adminUser);
+    }
+    if (Array.isArray(allUsers) && allUsers.length > 0) {
+      setUsers(dedupeList<User>(allUsers, (u) => u?.id));
+    }
     try {
-      sessionStorage.setItem(ADMIN_PASSCODE_STORAGE_KEY, passcode);
+      localStorage.removeItem(AUTH_STORAGE_KEY);
       sessionStorage.setItem('kitest_entered_session_v1', 'true');
     } catch {}
     setSelectedTest(null);
     setIsAdminModalOpen(false);
     setIsAuthOpen(false);
+    if (pendingKitestLiteTeacherRef.current) {
+      pendingKitestLiteTeacherRef.current = false;
+      setLiteInitialRole('teacher');
+      setIsKitestLiteOpen(true);
+    }
     setCurrentTab('admin');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleLockAdmin = () => {
     playKitestSound('click', soundEnabled);
-    setAdminPasscode('');
-    try {
-      sessionStorage.removeItem(ADMIN_PASSCODE_STORAGE_KEY);
-    } catch {}
+    if (adminSessionToken) {
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { 'x-admin-session': adminSessionToken },
+      }).catch(() => {});
+    }
+    setAdminSessionToken('');
+    setInMemoryAdminSessionToken('');
     if (currentTab === 'admin') {
       setCurrentTab('home');
     }
@@ -892,14 +989,21 @@ export default function App() {
 
   const handleLogout = () => {
     playKitestSound('click', soundEnabled);
+    if (adminSessionToken) {
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { 'x-admin-session': adminSessionToken },
+      }).catch(() => {});
+    }
     setCurrentUser(null);
-    setAdminPasscode('');
+    setAdminSessionToken('');
+    setInMemoryAdminSessionToken('');
+    setInMemoryUserSessionToken('');
     setHasEnteredPortal(false);
     void signOutGoogleAccount();
     try {
       localStorage.removeItem(AUTH_STORAGE_KEY);
       sessionStorage.removeItem('kitest_session_token');
-      sessionStorage.removeItem(ADMIN_PASSCODE_STORAGE_KEY);
       sessionStorage.removeItem('kitest_entered_session_v1');
     } catch {}
     setSelectedTest(null);
@@ -927,11 +1031,20 @@ export default function App() {
         }),
       });
       const data = await res.json();
-      if (res.ok && data.user) {
+      if ((data.requires2FA || data.requiresTwoFactor) && data.challengeToken) {
+        setLandingTwoFaChallenge({
+          challengeToken: data.challengeToken,
+          methods: data.methods || data.availableMethods || ['email'],
+          maskedEmail: data.maskedEmail || verifiedGoogle.email,
+          maskedPhone: data.maskedPhone,
+          email: data.email || verifiedGoogle.email,
+        });
+      } else if (res.ok && data.user) {
         handleAuthSuccess(
           data.user,
           Array.isArray(data.users) ? data.users : undefined,
-          data.sessionToken
+          data.sessionToken,
+          data.adminSessionToken
         );
       } else {
         setLandingGoogleError(data.error || 'Google orqali kirishda xatolik yuz berdi.');
@@ -952,7 +1065,12 @@ export default function App() {
 
   const saveUserToLocalStorage = (userObj: User | null) => {
     try {
-      if (!userObj) {
+      if (
+        !userObj ||
+        userObj.isIncognito ||
+        userObj.role === 'admin' ||
+        userObj.email?.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()
+      ) {
         localStorage.removeItem(AUTH_STORAGE_KEY);
       } else {
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(userObj));
@@ -991,14 +1109,7 @@ export default function App() {
     e.target.value = '';
   };
 
-  const isMainAdmin =
-    Boolean(isAdminUnlocked) ||
-    Boolean(
-      currentUser &&
-        (currentUser.email.trim().toLowerCase() === ADMIN_EMAIL ||
-          currentUser.role === 'admin' ||
-          currentUser.username?.toLowerCase() === 'behruz_admin')
-    );
+  const isMainAdmin = Boolean(isAdminUnlocked);
 
   // Global Screenshot Protection Enforcement ("saytdagi ma'lumotlarni skrinshot qilib bo'lmasin faqat admin ruxsat bergan odamgina qila olsin")
   const canTakeScreenshot =
@@ -1053,13 +1164,13 @@ export default function App() {
 
   const handleToggleGlobalScreenshotProtection = async (enabled: boolean) => {
     try {
+      const hdrs = await getKitestAuthHeaders({
+        'Content-Type': 'application/json',
+        'x-user-email': currentUser?.email || ADMIN_EMAIL,
+      });
       const res = await fetch('/api/admin/security/toggle-screenshot', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          'x-admin-passcode': adminPasscode || '',
-        },
+        headers: hdrs,
         body: JSON.stringify({ enabled }),
       });
       if (res.ok) {
@@ -1159,6 +1270,14 @@ export default function App() {
 
   const navigateTab = (tab: NavTab) => {
     playKitestSound('click', soundEnabled);
+    if (tab === 'kitest_lite') {
+      setLiteInitialRole('portal');
+      setIsKitestLiteOpen(true);
+      if (window.innerWidth < 640) {
+        setSidebarOpen(false);
+      }
+      return;
+    }
     setSelectedTest(null);
     setCurrentTab(tab);
     if (TAB_TO_HASH[tab]) {
@@ -1415,7 +1534,21 @@ export default function App() {
         />
       )}
 
-      {(!currentUser && !isAdminUnlocked) || currentTab === 'auth_portal' ? (
+      {publishedAppSlug ? (
+        <PublishedAiAppView
+          slug={publishedAppSlug}
+          onBackToPlatform={() => {
+            setPublishedAppSlug('');
+            window.history.replaceState({}, '', '/');
+          }}
+          onRemixInStudio={(app) => {
+            setPublishedAppSlug('');
+            setRemixAiApp(app);
+            window.history.replaceState({}, '', '/');
+            setCurrentTab('gemini_ai');
+          }}
+        />
+      ) : (!currentUser && !isAdminUnlocked) || currentTab === 'auth_portal' ? (
         <div className="relative z-10 min-h-screen flex flex-col">
           <KitestSkyLandingView
             currentUser={currentUser}
@@ -1574,6 +1707,21 @@ export default function App() {
                 >
                   <ScanFace className="w-4 h-4" />
                   <span>Face ID bilan kirish</span>
+                </button>
+
+                {/* #0 TOP FEATURE: KITEST LITE (KAHOOT-STYLE) */}
+                <button
+                  type="button"
+                  onClick={() => navigateTab('kitest_lite')}
+                  className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-extrabold flex items-center justify-between gap-2 shadow-md shadow-violet-600/20 cursor-pointer transition-all"
+                >
+                  <span className="flex items-center gap-2">
+                    <Gamepad2 className="w-4 h-4 shrink-0" />
+                    <span>KITEST LITE</span>
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-white text-violet-700 text-[10px] font-black tracking-wider">
+                    NEW
+                  </span>
                 </button>
 
                 {/* ASOSIY */}
@@ -2113,17 +2261,14 @@ export default function App() {
                         tests={tests}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onRefreshState={fetchPlatformState}
                         onSelectTest={handleSelectTest}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                         onUpdateUser={(updated) => {
                           setCurrentUser(updated);
-                          localStorage.setItem(
-                            AUTH_STORAGE_KEY,
-                            JSON.stringify(updated)
-                          );
+                          saveUserToLocalStorage(updated);
                         }}
                       />
                     ) : currentTab === 'books_3d' ? (
@@ -2131,7 +2276,7 @@ export default function App() {
                         books={books}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         screenshotProtectionEnabled={screenshotProtectionEnabled}
                         onRefreshState={fetchPlatformState}
@@ -2144,7 +2289,7 @@ export default function App() {
                         courses={courses}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onRefreshState={fetchPlatformState}
                         onSelectTest={handleSelectTest}
@@ -2153,10 +2298,7 @@ export default function App() {
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                         onUpdateUser={(updated) => {
                           setCurrentUser(updated);
-                          localStorage.setItem(
-                            AUTH_STORAGE_KEY,
-                            JSON.stringify(updated)
-                          );
+                          saveUserToLocalStorage(updated);
                         }}
                       />
                     ) : currentTab === 'algorithms' ? (
@@ -2165,7 +2307,7 @@ export default function App() {
                         tests={tests}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onRefreshState={fetchPlatformState}
                         onSelectTest={handleSelectTest}
@@ -2189,7 +2331,7 @@ export default function App() {
                         courses={courses}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onRefreshState={fetchPlatformState}
                         onSelectTest={handleSelectTest}
@@ -2202,7 +2344,7 @@ export default function App() {
                         blogs={blogs}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onRefreshState={fetchPlatformState}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
@@ -2220,23 +2362,20 @@ export default function App() {
                         users={users}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onRefreshState={fetchPlatformState}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                         onUpdateUser={(updated) => {
                           setCurrentUser(updated);
-                          localStorage.setItem(
-                            AUTH_STORAGE_KEY,
-                            JSON.stringify(updated)
-                          );
+                          saveUserToLocalStorage(updated);
                         }}
                       />
                     ) : currentTab === 'create_test' ? (
                       <TelegramQuizBuilder
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onTestCreated={(newTest) => {
                           fetchPlatformState();
@@ -2252,7 +2391,7 @@ export default function App() {
                         submissions={submissions}
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         onSelectTest={handleSelectTest}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                         onRefreshState={fetchPlatformState}
@@ -2300,12 +2439,18 @@ export default function App() {
                         }}
                         onRefreshState={fetchPlatformState}
                       />
-                    ) : currentTab === 'gemini_ai' ? (
+                    ) : currentTab === 'gemini_ai' || currentTab === 'ai_apps' ? (
                       <KitestAIGeminiAssistant
                         currentUser={currentUser}
                         soundEnabled={soundEnabled}
+                        initialStudioMode={currentTab === 'ai_apps' ? 'showcase' : 'chat'}
+                        initialArtifact={remixAiApp}
                         onNavigateToTestMaker={() => navigateTab('create_test')}
                         onNavigateToGram={() => navigateTab('kitestgram')}
+                        onOpenPublishedApp={(slug) => {
+                          setPublishedAppSlug(slug);
+                          window.history.replaceState({}, '', `/?app=${encodeURIComponent(slug)}`);
+                        }}
                       />
                     ) : currentTab === 'kitestgram' || currentTab === 'chat' ? (
                       <KitestGramView
@@ -2369,7 +2514,7 @@ export default function App() {
                       <AdminPanel
                         currentUser={currentUser}
                         isAdminUnlocked={isAdminUnlocked}
-                        adminPasscode={adminPasscode}
+                        adminPasscode={adminSessionToken}
                         users={users}
                         tests={tests}
                         contests={contests}
@@ -2542,7 +2687,10 @@ export default function App() {
       <AuthModal
         isOpen={isAuthOpen}
         initialMode={authMode}
-        onClose={() => setIsAuthOpen(false)}
+        onClose={() => {
+          pendingKitestLiteTeacherRef.current = false;
+          setIsAuthOpen(false);
+        }}
         onSuccess={handleAuthSuccess}
         onOpenAdminModal={() => {
           setIsAuthOpen(false);
@@ -2563,13 +2711,13 @@ export default function App() {
         mode="login"
         soundEnabled={soundEnabled}
         onClose={() => setIsFaceScannerOpen(false)}
-        onLoginSuccess={(user, allUsers) => {
+        onLoginSuccess={(user, allUsers, sessTok) => {
           setIsFaceScannerOpen(false);
-          handleAuthSuccess(user, allUsers);
+          handleAuthSuccess(user, allUsers, sessTok);
         }}
-        onAdminUnlocked={(code) => {
+        onAdminUnlocked={(adminToken, adminUser, allUsers) => {
           setIsFaceScannerOpen(false);
-          handleUnlockAdmin(code || ADMIN_PASSCODE_VALUE);
+          handleUnlockAdmin(adminToken, adminUser, allUsers);
         }}
       />
 
@@ -2623,11 +2771,11 @@ export default function App() {
         onDeleteAccount={(remainingUsers) => {
           setIsProfileOpen(false);
           setCurrentUser(null);
-          setAdminPasscode('');
+          setAdminSessionToken('');
+          setInMemoryAdminSessionToken('');
           setHasEnteredPortal(false);
           saveUserToLocalStorage(null);
           try {
-            sessionStorage.removeItem(ADMIN_PASSCODE_STORAGE_KEY);
             sessionStorage.removeItem('kitest_entered_session_v1');
           } catch {}
           if (Array.isArray(remainingUsers)) {
@@ -2644,7 +2792,7 @@ export default function App() {
         isOpen={isCertificatesStoreOpen}
         currentUser={currentUser}
         isAdminUnlocked={isAdminUnlocked}
-        adminPasscode={adminPasscode}
+        adminPasscode={adminSessionToken}
         storeCertificates={storeCertificates}
         submissions={submissions}
         soundEnabled={soundEnabled}
@@ -2652,7 +2800,7 @@ export default function App() {
         onRefreshState={fetchPlatformState}
         onUpdateUser={(updated) => {
           setCurrentUser(updated);
-          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated));
+          saveUserToLocalStorage(updated);
         }}
         onOpenCertificateModal={(cert) => setActiveCertificate(cert)}
         onRequireLogin={() => {
@@ -2665,7 +2813,7 @@ export default function App() {
         isOpen={isLuckyWheelOpen}
         currentUser={currentUser}
         isAdminUnlocked={isAdminUnlocked}
-        adminPasscode={adminPasscode}
+        adminPasscode={adminSessionToken}
         users={users}
         wheelConfig={wheelConfig}
         soundEnabled={soundEnabled}
@@ -2673,7 +2821,7 @@ export default function App() {
         onRefreshState={fetchPlatformState}
         onUpdateUser={(updated) => {
           setCurrentUser(updated);
-          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated));
+          saveUserToLocalStorage(updated);
         }}
         onRequireLogin={() => {
           setIsLuckyWheelOpen(false);
@@ -2809,7 +2957,7 @@ export default function App() {
       {isSecurityAlertOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
           <div className="w-full max-w-md rounded-3xl bg-[#0c1224] border-2 border-red-500/40 p-6 sm:p-8 text-center shadow-[0_0_50px_rgba(239,68,68,0.4)] text-white space-y-4">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center text-3xl shadow-inner border border-red-500/30 animate-pulse">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center text-3xl shadow-inner border border-red-500/30">
               ⚠️
             </div>
             <h3 className="text-xl font-black text-white tracking-tight">
@@ -2835,18 +2983,16 @@ export default function App() {
         </div>
       )}
 
-      {/* Real-time Incoming Live Invite Alert Modal (Roblox-style with Ringtone Chime) */}
+      {/* Real-time Incoming Live Invite Alert Modal */}
       {incomingInvite && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
           <div className="w-full max-w-md rounded-3xl bg-gradient-to-b from-[#0e162d] to-[#070b18] border-2 border-emerald-500/50 p-6 text-center shadow-[0_0_60px_rgba(16,185,129,0.35)] text-white space-y-4">
             <div className="relative w-20 h-20 mx-auto rounded-3xl bg-emerald-500/20 border-2 border-emerald-400/60 flex items-center justify-center text-4xl shadow-lg">
-              <span className="animate-bounce">📞</span>
-              <span className="absolute -inset-2 rounded-3xl border-2 border-emerald-400/50 animate-ping" />
+              <span>📞</span>
             </div>
 
             <div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-black uppercase tracking-wider mb-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                 Jonli Chaqiruv (Live Invite)
               </div>
               <h3 className="text-xl font-black text-white">
@@ -2880,7 +3026,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleRespondToInvite(true)}
-                className="py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-black text-xs shadow-lg shadow-emerald-600/40 cursor-pointer transition-all animate-pulse"
+                className="py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-black text-xs shadow-lg shadow-emerald-600/40 cursor-pointer transition-all"
               >
                 ✅ Qabul qilish
               </button>
@@ -2889,11 +3035,11 @@ export default function App() {
         </div>
       )}
 
-      {/* 2-Minute Inactivity Presence Prompt ("har ikkiminutda korilmagan bolsa korish spraydi") */}
+      {/* 2-Minute Inactivity Presence Prompt */}
       {isIdlePromptOpen && (
         <div className="fixed inset-0 z-[105] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in">
           <div className="w-full max-w-sm rounded-3xl bg-[#0a0f1d] border-2 border-indigo-500/40 p-6 text-center shadow-[0_0_50px_rgba(99,102,241,0.3)] text-white space-y-4">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-3xl animate-pulse">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-3xl">
               👋
             </div>
             <div>
@@ -2917,6 +3063,55 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+
+      {/* KITEST LITE (Kahoot-style Animated White Canvas Overlay) */}
+      <AnimatePresence>
+        {isKitestLiteOpen && (
+          <KitestLiteView
+            currentUser={currentUser}
+            tests={tests}
+            initialPin={liteJoinPin}
+            initialRole={liteInitialRole}
+            onExit={() => {
+              setIsKitestLiteOpen(false);
+              setLiteJoinPin('');
+              setLiteInitialRole('portal');
+              if (window.location.search.includes('pin=')) {
+                window.history.replaceState({}, '', '/');
+              }
+            }}
+            onRequireLogin={() => {
+              pendingKitestLiteTeacherRef.current = true;
+              setIsKitestLiteOpen(false);
+              openDedicatedAuthPage('login');
+            }}
+            onOpenPremium={() => {
+              setIsKitestLiteOpen(false);
+              setIsPremiumModalOpen(true);
+            }}
+            onRefreshState={fetchPlatformState}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Landing Google 2-Step Verification Challenge Modal */}
+      {landingTwoFaChallenge && (
+        <TwoFactorChallengeModal
+          challenge={landingTwoFaChallenge}
+          onCancel={() => setLandingTwoFaChallenge(null)}
+          onVerified={(data) => {
+            setLandingTwoFaChallenge(null);
+            if (data.user) {
+              handleAuthSuccess(
+                data.user,
+                data.users,
+                data.sessionToken,
+                data.adminSessionToken
+              );
+            }
+          }}
+        />
       )}
     </div>
   );

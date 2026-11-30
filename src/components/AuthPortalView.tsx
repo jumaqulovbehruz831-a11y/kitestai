@@ -12,7 +12,15 @@ import {
   useTextEffectMode,
   playKitestSound,
 } from './KitestEmblem';
-import { ADMIN_PASSCODE_VALUE } from './AdminAuthModal';
+import {
+  EmailOtpVerificationBlock,
+  TwoFactorChallengeData,
+  TwoFactorChallengeModal,
+} from './SecurityVerificationWidgets';
+import {
+  setInMemoryAdminSessionToken,
+  setInMemoryUserSessionToken,
+} from '../utils/authHeaders';
 import {
   REGIONS_LIST,
   UZBEKISTAN_LOCATIONS,
@@ -141,8 +149,8 @@ interface AuthPortalViewProps {
   onOpenLuckyWheel?: () => void;
   onOpenCertificatesStore?: () => void;
   onOpenOnboardingGuide?: () => void;
-  onAuthSuccess: (user: User, allUsers?: User[], sessionToken?: string) => void;
-  onUnlockAdmin: (passcode: string) => void;
+  onAuthSuccess: (user: User, allUsers?: User[], sessionToken?: string, adminSessionToken?: string) => void;
+  onUnlockAdmin: (adminSessionToken: string, adminUser?: User, allUsers?: User[]) => void;
   onEnterDashboard: () => void;
   onLogout?: () => void;
 }
@@ -209,6 +217,9 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [emailVerificationProof, setEmailVerificationProof] = useState('');
+  const [resetVerificationProof, setResetVerificationProof] = useState('');
+  const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const loginInputRef = useRef<HTMLInputElement>(null);
 
@@ -334,8 +345,12 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
     const targetLogin = resetLogin.trim() || emailOrUsername.trim();
     if (!targetLogin || resetNewPassword.trim().length < 4) {
       setError(
-        'Username/Email va kamida 4 belgidan iborat yangi parolni kiriting!'
+        'Email/Username va kamida 4 belgidan iborat yangi parolni kiriting!'
       );
+      return;
+    }
+    if (!resetVerificationProof) {
+      setError('Parolni yangilash uchun avval Email manzilingizni tasdiqlang!');
       return;
     }
     setLoading(true);
@@ -346,17 +361,23 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
         body: JSON.stringify({
           login: targetLogin,
           newPassword: resetNewPassword.trim(),
+          proofToken: resetVerificationProof,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Parolni tiklashda xatolik');
       } else if (data.user) {
+        if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
+          try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
+        }
         setResetMessage('Parol yangilandi! Hisobingizga kirilmoqda...');
         playKitestSound('success', soundEnabled);
         onAuthSuccess(
           data.user,
-          Array.isArray(data.users) ? data.users : undefined
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken
         );
       }
     } catch {
@@ -431,8 +452,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
     }
 
     if (activeMode === 'admin') {
-      playKitestSound('victory', soundEnabled);
-      onUnlockAdmin(ADMIN_PASSCODE_VALUE);
+      // Handled via FaceIdScannerModal.onAdminUnlocked
       return;
     }
 
@@ -464,10 +484,19 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       });
       const data = await res.json();
       if (res.ok && data.user) {
+        if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
+          try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
+        }
+        if (data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+        }
         playKitestSound('victory', soundEnabled);
         onAuthSuccess(
           data.user,
-          Array.isArray(data.users) ? data.users : undefined
+          Array.isArray(data.users) ? data.users : undefined,
+          data.sessionToken,
+          data.adminSessionToken
         );
       } else {
         setError(data.error || 'Face ID orqali kirishda xatolik');
@@ -479,50 +508,9 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
     }
   };
 
-  // Auto-open when user types correct password ("Keyin parol to'g'ri bo'lsa avtomatik ochsin")
-  const handleLoginPasswordChange = async (val: string) => {
+  const handleLoginPasswordChange = (val: string) => {
     setPassword(val);
     if (error) setError('');
-
-    if (val.trim() === ADMIN_PASSCODE_VALUE) {
-      playKitestSound('victory', soundEnabled);
-      onUnlockAdmin(ADMIN_PASSCODE_VALUE);
-      return;
-    }
-
-    if (mode === 'login' && val.trim().length >= 4 && emailOrUsername.trim()) {
-      const targetLogin = emailOrUsername.trim().toLowerCase().replace(/^@+/, '');
-      const matched = recentUsers.find(
-        (u) =>
-          u.username.toLowerCase() === targetLogin ||
-          u.email.toLowerCase() === targetLogin ||
-          u.name.toLowerCase() === targetLogin
-      );
-      if (matched && matched.rawPassword && matched.rawPassword === val) {
-        setLoading(true);
-        try {
-          const res = await fetch('/api/auth/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              login: emailOrUsername.trim(),
-              password: val,
-            }),
-          });
-          const data = await res.json();
-          if (res.ok && data.user) {
-            playKitestSound('success', soundEnabled);
-            onAuthSuccess(
-              data.user,
-              Array.isArray(data.users) ? data.users : undefined
-            );
-          }
-        } catch {
-        } finally {
-          setLoading(false);
-        }
-      }
-    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -530,22 +518,36 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
     setError('');
 
     if (mode === 'admin') {
-      if (adminCode.trim() === ADMIN_PASSCODE_VALUE) {
-        playKitestSound('victory', soundEnabled);
-        onUnlockAdmin(ADMIN_PASSCODE_VALUE);
-      } else {
-        setError("Admin paroli noto'g'ri");
+      if (!adminCode.trim()) {
+        setError('Iltimos, maxsus admin parolini kiriting!');
+        return;
       }
-      return;
-    }
-
-    if (
-      mode === 'login' &&
-      (password.trim() === ADMIN_PASSCODE_VALUE ||
-        emailOrUsername.trim() === ADMIN_PASSCODE_VALUE)
-    ) {
-      playKitestSound('victory', soundEnabled);
-      onUnlockAdmin(ADMIN_PASSCODE_VALUE);
+      setLoading(true);
+      try {
+        const res = await fetch('/api/admin/unlock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: adminCode.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.adminSessionToken) {
+          setError(data.error || "Admin paroli noto'g'ri");
+          playKitestSound('warning', soundEnabled);
+        } else {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+          if (data.sessionToken) setInMemoryUserSessionToken(data.sessionToken);
+          playKitestSound('victory', soundEnabled);
+          onUnlockAdmin(
+            data.adminSessionToken,
+            data.user,
+            Array.isArray(data.users) ? data.users : undefined
+          );
+        }
+      } catch {
+        setError("Server bilan bog'lanishda xatolik");
+      } finally {
+        setLoading(false);
+      }
       return;
     }
 
@@ -555,6 +557,11 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       password !== confirmPassword
     ) {
       setError('Parol va tasdiqlash paroli bir-biriga mos emas!');
+      return;
+    }
+
+    if (mode === 'register' && !emailVerificationProof) {
+      setError("Ro'yxatdan o'tishdan oldin emailingizga yuborilgan 6 xonali kodni tasdiqlang!");
       return;
     }
 
@@ -574,7 +581,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
         .replace(/^@+/, '')
         .replace(/\s+/g, '_');
       const cleanEmail = emailOrUsername.trim().includes('@')
-        ? emailOrUsername.trim()
+        ? emailOrUsername.trim().toLowerCase()
         : `${cleanUsername}@kitest.uz`;
 
       const body =
@@ -588,6 +595,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
               name: cleanName,
               username: cleanUsername,
               email: cleanEmail,
+              emailVerificationProof,
               password,
               confirmPassword: confirmPassword || undefined,
               region,
@@ -607,6 +615,16 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       });
 
       const data = await res.json();
+      if (res.ok && data.requires2FA && data.challengeToken) {
+        setTwoFaChallenge({
+          challengeToken: data.challengeToken,
+          methods: data.methods || ['email'],
+          maskedEmail: data.maskedEmail,
+          maskedPhone: data.maskedPhone,
+          email: data.email,
+        });
+        return;
+      }
       if (!res.ok) {
         setError(data.error || 'Xatolik yuz berdi');
       } else if (data.user) {
@@ -615,11 +633,22 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
           ? data.users
           : undefined;
 
+        if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
+          try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
+        }
+        if (data.adminSessionToken) {
+          setInMemoryAdminSessionToken(data.adminSessionToken);
+        }
+
         if (mode === 'register' && avatarUrl && !finalUser.avatarUrl) {
           try {
             const profRes = await fetch(`/api/users/${finalUser.id}/profile`, {
               method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                ...(data.sessionToken ? { 'x-kitest-session': data.sessionToken } : {}),
+              },
               body: JSON.stringify({
                 name: finalUser.name,
                 username: finalUser.username,
@@ -640,7 +669,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
         }
 
         playKitestSound('success', soundEnabled);
-        onAuthSuccess(finalUser, finalUsers);
+        onAuthSuccess(finalUser, finalUsers, data.sessionToken, data.adminSessionToken);
       }
     } catch {
       setError("Server bilan bog'lanishda xatolik yuz berdi");
@@ -1231,8 +1260,8 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                   <div>
                     <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
                       <span>Maxsus Admin Paroli</span>
-                      <span className="text-[10px] text-emerald-400 font-mono">
-                        ⚡ To'g'ri bo'lsa avto-ochiladi
+                      <span className="text-[10px] text-amber-400 font-mono">
+                        Sayt yopilsa avtomatik chiqadi
                       </span>
                     </label>
                     <div className="relative">
@@ -1242,12 +1271,8 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                         required
                         value={adminCode}
                         onChange={(e) => {
-                          const val = e.target.value;
-                          setAdminCode(val);
-                          if (val.trim() === ADMIN_PASSCODE_VALUE) {
-                            playKitestSound('victory', soundEnabled);
-                            onUnlockAdmin(ADMIN_PASSCODE_VALUE);
-                          }
+                          setAdminCode(e.target.value);
+                          if (error) setError('');
                         }}
                         placeholder="Admin kodini kiriting..."
                         className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-500 font-mono"
@@ -1465,28 +1490,44 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                     </>
                   )}
 
-                  <div>
+                  <div className="space-y-2">
                     <label className="block text-xs font-medium text-slate-300 mb-1">
                       {mode === 'login'
                         ? 'Email, @username yoki Ism *'
-                        : 'Email (faqat 1 marta foydalaniladi) *'}
+                        : 'Email (tasdiqlash kodi yuboriladi) *'}
                     </label>
                     <div className="relative">
                       <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         ref={loginInputRef}
                         type="text"
-                        required={mode === 'login'}
+                        required={mode === 'login' || mode === 'register'}
                         value={emailOrUsername}
-                        onChange={(e) => setEmailOrUsername(e.target.value)}
+                        onChange={(e) => {
+                          setEmailOrUsername(e.target.value);
+                          if (mode === 'register') setEmailVerificationProof('');
+                        }}
                         placeholder={
                           mode === 'login'
                             ? 'username, ism yoki email@kitest.uz'
-                            : 'email@kitest.uz'
+                            : 'email@gmail.com'
                         }
                         className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-sky-500"
                       />
                     </div>
+                    {mode === 'register' && (
+                      <EmailOtpVerificationBlock
+                        email={emailOrUsername}
+                        purpose="register"
+                        variant="dark"
+                        verifiedProof={emailVerificationProof}
+                        onVerified={(proof) => {
+                          setEmailVerificationProof(proof);
+                          setError('');
+                        }}
+                        onResetVerification={() => setEmailVerificationProof('')}
+                      />
+                    )}
                   </div>
 
                   <div className={mode === 'register' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : ''}>
@@ -1644,29 +1685,42 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
           playKitestSound('success', soundEnabled);
           setFaceModalMode(null);
         }}
-        onLoginSuccess={(user, allUsers) => {
-          const wasAdminMode = faceModalMode === 'admin';
+        onLoginSuccess={(user, allUsers, st, ast) => {
           setFaceModalMode(null);
-          onAuthSuccess(user, allUsers);
-          if (wasAdminMode) {
-            onUnlockAdmin(ADMIN_PASSCODE_VALUE);
-          }
+          if (st) setInMemoryUserSessionToken(st);
+          if (ast) setInMemoryAdminSessionToken(ast);
+          onAuthSuccess(user, allUsers, st, ast);
         }}
-        onAdminUnlocked={(code) => {
+        onAdminUnlocked={(adminToken, adminUser, allUsers) => {
           setFaceModalMode(null);
-          onUnlockAdmin(code || ADMIN_PASSCODE_VALUE);
+          if (adminToken) setInMemoryAdminSessionToken(adminToken);
+          onUnlockAdmin(adminToken, adminUser, allUsers);
         }}
       />
 
-      {/* GOOGLE "CONTINUE TO KITEST" MODAL - 100% matches user request */}
+      {/* GOOGLE "CONTINUE TO KITEST" MODAL */}
       <GoogleContinueModal
         isOpen={isGoogleContinueModalOpen}
         onClose={() => setIsGoogleContinueModalOpen(false)}
-        onSuccess={(user, allUsers, sessionToken) => {
+        onSuccess={(user, allUsers, sessionToken, adminSessionToken) => {
           setIsGoogleContinueModalOpen(false);
-          onAuthSuccess(user, allUsers, sessionToken);
+          if (sessionToken) setInMemoryUserSessionToken(sessionToken);
+          if (adminSessionToken) setInMemoryAdminSessionToken(adminSessionToken);
+          onAuthSuccess(user, allUsers, sessionToken, adminSessionToken);
         }}
         soundEnabled={soundEnabled}
+      />
+
+      <TwoFactorChallengeModal
+        challenge={twoFaChallenge}
+        onCancel={() => setTwoFaChallenge(null)}
+        onVerified={({ user, users, sessionToken, adminSessionToken }) => {
+          setTwoFaChallenge(null);
+          if (sessionToken) setInMemoryUserSessionToken(sessionToken);
+          if (adminSessionToken) setInMemoryAdminSessionToken(adminSessionToken);
+          playKitestSound('victory', soundEnabled);
+          onAuthSuccess(user, users, sessionToken, adminSessionToken);
+        }}
       />
 
       {/* UCHADIGAN VARRAK VA EMOTSIYALAR (Faqat harakat yoki so'z ustiga kelganda paydo bo'ladi) */}

@@ -325,14 +325,34 @@ export default function App() {
   const [isFaceScannerOpen, setIsFaceScannerOpen] = useState(false);
   const quickPhotoInputRef = useRef<HTMLInputElement>(null);
 
-  // URL Deep-Links for Published AI Apps (?app=slug) and KITEST LITE (?pin=XXXXXX)
-  const [publishedAppSlug, setPublishedAppSlug] = useState<string>(() => {
+  // URL Deep-Links for Published AI Apps (?app=slug or /app/<slug> or /<slug>) and KITEST LITE (?pin=XXXXXX)
+  const extractPublishedSlugFromLocation = () => {
     try {
-      return new URLSearchParams(window.location.search).get('app')?.trim() || '';
+      const params = new URLSearchParams(window.location.search);
+      const querySlug = params.get('app')?.trim();
+      if (querySlug) return querySlug;
+      const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
+      if (!path) return '';
+      if (path.startsWith('app/')) {
+        return decodeURIComponent(path.slice(4).split('/')[0] || '');
+      }
+      if (
+        !path.startsWith('@') &&
+        !path.startsWith('api/') &&
+        !path.startsWith('assets/') &&
+        !path.startsWith('ws/') &&
+        !['index.html', 'favicon.ico'].includes(path)
+      ) {
+        return decodeURIComponent(path.split('/')[0] || '');
+      }
+      return '';
     } catch {
       return '';
     }
-  });
+  };
+  const [publishedAppSlug, setPublishedAppSlug] = useState<string>(
+    extractPublishedSlugFromLocation
+  );
   const [liteJoinPin, setLiteJoinPin] = useState<string>(() => {
     try {
       return new URLSearchParams(window.location.search).get('pin')?.trim() || '';
@@ -1329,10 +1349,18 @@ export default function App() {
     };
 
     window.addEventListener('hashchange', handleHashChange);
+    const handlePopState = () => {
+      const slug = extractPublishedSlugFromLocation();
+      setPublishedAppSlug(slug);
+    };
+    window.addEventListener('popstate', handlePopState);
     if (window.location.hash) {
       handleHashChange();
     }
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    return () => {
+      window.removeEventListener('hashchange', handleHashChange);
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, [users, currentTab]);
 
   // Concurrency Guard: Single active session per account ("bitta accountga bir paytning ozida ikkikishi kirib bolmasoin")
@@ -2532,6 +2560,10 @@ export default function App() {
                         onOpenCertificatesStore={() => setIsCertificatesStoreOpen(true)}
                         onOpenLuckyWheel={() => setIsLuckyWheelOpen(true)}
                         onOpenMajlis={() => navigateTab('majlis')}
+                        onViewUserProfile={(targetUser) => {
+                          setViewingUser(targetUser);
+                          setIsProfileOpen(true);
+                        }}
                       />
                     ) : currentTab === 'gameball' ? (
                       <CodeStudioView
@@ -2761,29 +2793,44 @@ export default function App() {
         onOpenCertificate={(cert) => setActiveCertificate(cert)}
         onOpenCertificatesStore={() => setIsCertificatesStoreOpen(true)}
         onUpdateUser={(updated, allUsers) => {
-          setCurrentUser(updated);
-          saveUserToLocalStorage(updated);
+          const targetId = viewingUser?.id || currentUser?.id;
+          const isEditingSelf = Boolean(currentUser && targetId === currentUser.id);
+          if (isEditingSelf) {
+            setCurrentUser(updated);
+            saveUserToLocalStorage(updated);
+          } else if (viewingUser && updated.id === viewingUser.id) {
+            setViewingUser(updated);
+          }
           if (Array.isArray(allUsers)) {
             setUsers(dedupeList<User>(allUsers, (u) => u?.id));
+          } else {
+            setUsers((prev) =>
+              prev.map((u) => (u.id === updated.id ? { ...u, ...updated } : u))
+            );
           }
           fetchPlatformState();
         }}
         onDeleteAccount={(remainingUsers) => {
+          const deletedId = viewingUser?.id || currentUser?.id;
+          const isDeletingSelf = Boolean(currentUser && deletedId === currentUser.id);
           setIsProfileOpen(false);
-          setCurrentUser(null);
-          setAdminSessionToken('');
-          setInMemoryAdminSessionToken('');
-          setHasEnteredPortal(false);
-          saveUserToLocalStorage(null);
-          try {
-            sessionStorage.removeItem('kitest_entered_session_v1');
-          } catch {}
+          setViewingUser(null);
           if (Array.isArray(remainingUsers)) {
             setUsers(dedupeList<User>(remainingUsers, (u) => u?.id));
           }
-          setSelectedTest(null);
-          setAuthPortalMode('login');
-          setCurrentTab('home');
+          if (isDeletingSelf) {
+            setCurrentUser(null);
+            setAdminSessionToken('');
+            setInMemoryAdminSessionToken('');
+            setHasEnteredPortal(false);
+            saveUserToLocalStorage(null);
+            try {
+              sessionStorage.removeItem('kitest_entered_session_v1');
+            } catch {}
+            setSelectedTest(null);
+            setAuthPortalMode('login');
+            setCurrentTab('home');
+          }
           fetchPlatformState();
         }}
       />

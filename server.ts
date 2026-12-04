@@ -47,8 +47,19 @@ import {
   listAdminAuditLogs,
   schedulePlatformSnapshotToSql,
   loadPlatformSnapshotFromSql,
+  setClaimedAdminPasscodeHash,
+  isAdminBootstrapRequired,
   StoredTwoFactorState,
 } from "./src/services/securityService.ts";
+import { createAiStudioRouter } from "./src/routes/aiStudioRouter.ts";
+import {
+  getStorageAndDbOverview,
+  getSystemSetting,
+  logPlatformActivity,
+  purgeExpiredTrashRecords,
+  setSystemSetting,
+} from "./src/db/globalMemoryRepo.ts";
+import { aiProjects as sqlAiProjects, quizUserStats as sqlQuizUserStats } from "./src/db/schema.ts";
 
 dotenv.config();
 
@@ -290,6 +301,7 @@ export interface StoredUser {
   twoFactorMethods?: ('email' | 'sms' | 'pin8' | 'backup')[];
   twoFactorHasPin8?: boolean;
   twoFactorBackupCodesRemaining?: number;
+  permissions?: Record<string, boolean>;
 }
 
 export interface StoredPublishedAiApp {
@@ -1325,6 +1337,11 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
         }
       }
     }
+    const claimedSetting = await getSystemSetting<{ hash?: string }>("admin_passcode_claim", {});
+    if (claimedSetting?.hash) {
+      setClaimedAdminPasscodeHash(claimedSetting.hash);
+    }
+    void purgeExpiredTrashRecords();
   } catch (err) {
     console.warn("[Snapshot] Startup Cloud SQL hydration skipped:", (err as any)?.message);
   }
@@ -4582,7 +4599,7 @@ async function getEnabled2faMethods(
   if (cfg.email2faEnabled) methods.push("email");
   if (cfg.phone2faEnabled && cfg.phoneNumber) methods.push("sms");
   if (cfg.securityPinEnabled && cfg.securityPinHash) methods.push("pin8");
-  const unusedBackup = (cfg.backupCodeHashes || []).filter((b) => !b.used).length;
+  const unusedBackup = (cfg.backupCodeHashes || []).filter((b: { used?: boolean }) => !b.used).length;
   if (unusedBackup > 0 && methods.length > 0) methods.push("backup");
   return methods;
 }
@@ -6360,17 +6377,67 @@ app.delete("/api/users/:id/notes/:noteId", (req, res) => {
 // ==========================================
 // ADMIN PANEL ENDPOINTS (STRICT EPHEMERAL RAM SESSION)
 // ==========================================
-app.post("/api/admin/unlock", (req, res) => {
-  const code = String(req.body?.password || req.body?.passcode || "").trim();
-  if (!verifyAdminPasscode(code)) {
-    return res.status(401).json({
-      error: "Admin paroli noto'g'ri! Iltimos, maxsus admin parolini to'g'ri kiriting.",
+app.get("/api/admin/bootstrap-status", (_req, res) => {
+  return res.json({
+    bootstrapRequired: isAdminBootstrapRequired(),
+    hasEnvPasscode: Boolean(String(process.env.ADMIN_PASSCODE || "").trim()),
+  });
+});
+
+app.post("/api/admin/bootstrap-claim", async (req, res) => {
+  if (!isAdminBootstrapRequired()) {
+    return res.status(409).json({
+      error: "Admin paroli allaqachon o'rnatilgan! Oddiy admin paroli bilan kiring.",
     });
   }
+  const passcode = String(req.body?.passcode || "").trim();
+  if (passcode.length < 6) {
+    return res.status(400).json({
+      error: "Birinchi admin paroli kamida 6 ta belgidan iborat bo'lishi kerak!",
+    });
+  }
+  const hashed = hashSecret(passcode);
+  setClaimedAdminPasscodeHash(hashed);
+  await setSystemSetting("admin_passcode_claim", { hash: hashed, claimedAt: new Date().toISOString() }, ADMIN_EMAIL);
 
   const adminUser =
     db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL) ||
     db.users.find((u) => u.role === "admin");
+  const actor = adminUser?.email || ADMIN_EMAIL;
+  const adminSessionToken = issueAdminSessionToken(actor);
+  const sessionToken = adminUser ? issueSessionToken(adminUser.id) : undefined;
+  void recordAdminAudit(actor, "admin_bootstrap_claim", adminUser?.id || "");
+  return res.json({
+    success: true,
+    unlocked: true,
+    adminSessionToken,
+    sessionToken,
+    user: adminUser ? sanitizeUser(adminUser) : undefined,
+    users: db.users.map(sanitizeUser),
+    message: "Admin boshqaruv paroli birinchi marta muvaffaqiyatli o'rnatildi va ochildi!",
+  });
+});
+
+app.post("/api/admin/unlock", (req, res) => {
+  const code = String(req.body?.password || req.body?.passcode || "").trim();
+  const adminUser =
+    db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL) ||
+    db.users.find((u) => u.role === "admin");
+  const envOrClaimValid = verifyAdminPasscode(code);
+  const ownerPasswordValid =
+    isAdminBootstrapRequired() &&
+    adminUser?.password &&
+    adminUser.password !== "google_verified_oauth" &&
+    verifySecret(code, adminUser.password);
+
+  if (!envOrClaimValid && !ownerPasswordValid) {
+    return res.status(401).json({
+      error: isAdminBootstrapRequired()
+        ? "Admin paroli hali o'rnatilmagan. Pastdagi birinchi marta o'rnatish bo'limidan foydalaning."
+        : "Admin paroli noto'g'ri! Iltimos, maxsus admin parolini to'g'ri kiriting.",
+    });
+  }
+
   const actor = adminUser?.email || ADMIN_EMAIL;
   const adminSessionToken = issueAdminSessionToken(actor);
   const sessionToken = adminUser ? issueSessionToken(adminUser.id) : undefined;
@@ -6444,6 +6511,99 @@ app.get("/api/admin/security-overview", async (req, res) => {
     auditLogs: logs,
     users: user2faSummaries,
   });
+});
+
+app.get("/api/admin/governance/overview", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  const storageOverview = await getStorageAndDbOverview();
+  const aiRules = await getSystemSetting("platform_ai_rules", {
+    aiEnabled: true,
+    defaultModel: "gemini-4-hydrogen",
+    quizPublicCreation: true,
+    maxUploadMb: 8,
+  });
+  const token = String(
+    req.headers["x-admin-session"] || req.query?.adminSessionToken || ""
+  ).trim();
+  const sessionInfo = verifyAdminSessionToken(token);
+  const isOwnerSession =
+    !sessionInfo.actor ||
+    sessionInfo.actor.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+
+  return res.json({
+    success: true,
+    isOwnerSession,
+    ownerEmail: ADMIN_EMAIL,
+    storageOverview,
+    aiRules,
+    adminsAndCreators: db.users
+      .filter((u) => u.role === "admin" || u.role === "creator" || u.email.toLowerCase() === ADMIN_EMAIL)
+      .map(sanitizeUser),
+  });
+});
+
+app.put("/api/admin/governance/admin-role", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  const token = String(
+    req.headers["x-admin-session"] || req.body?.adminSessionToken || ""
+  ).trim();
+  const sessionInfo = verifyAdminSessionToken(token);
+  if (
+    sessionInfo.actor &&
+    sessionInfo.actor.toLowerCase() !== ADMIN_EMAIL.toLowerCase()
+  ) {
+    return res.status(403).json({
+      error: "Faqat Platforma Egasi (Owner) admin rollari va ruxsatlarini boshqara oladi!",
+    });
+  }
+  const targetUserId = String(req.body?.userId || "").trim();
+  const nextRole = String(req.body?.role || "user").trim();
+  const permissions = req.body?.permissions;
+  const target = db.users.find((u) => u.id === targetUserId);
+  if (!target) return res.status(404).json({ error: "Foydalanuvchi topilmadi!" });
+  if (target.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+    return res.status(400).json({ error: "Platforma Egasi rolini o'zgartirib bo'lmaydi!" });
+  }
+  if (["admin", "creator", "user"].includes(nextRole)) {
+    target.role = nextRole as any;
+  }
+  if (permissions && typeof permissions === "object") {
+    target.permissions = { ...(target.permissions || {}), ...permissions };
+  }
+  saveDb();
+  const allSanitized = db.users.map(sanitizeUser);
+  broadcastWs({ type: "users:updated", users: allSanitized });
+  await logPlatformActivity({
+    actorEmail: sessionInfo.actor || ADMIN_EMAIL,
+    category: "platform",
+    action: "owner_role_update",
+    message: `@${target.username} roli ${target.role} ga o'zgartirildi`,
+  });
+  return res.json({ success: true, user: sanitizeUser(target), users: allSanitized });
+});
+
+app.put("/api/admin/governance/settings", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  const current = await getSystemSetting("platform_ai_rules", {
+    aiEnabled: true,
+    defaultModel: "gemini-4-hydrogen",
+    quizPublicCreation: true,
+    maxUploadMb: 8,
+  });
+  const updated = {
+    aiEnabled:
+      typeof req.body?.aiEnabled === "boolean" ? req.body.aiEnabled : current.aiEnabled,
+    defaultModel: req.body?.defaultModel
+      ? String(req.body.defaultModel)
+      : current.defaultModel,
+    quizPublicCreation:
+      typeof req.body?.quizPublicCreation === "boolean"
+        ? req.body.quizPublicCreation
+        : current.quizPublicCreation,
+    maxUploadMb: Number(req.body?.maxUploadMb) || current.maxUploadMb,
+  };
+  await setSystemSetting("platform_ai_rules", updated, ADMIN_EMAIL);
+  return res.json({ success: true, aiRules: updated });
 });
 
 app.post("/api/admin/creators", (req, res) => {
@@ -9716,6 +9876,84 @@ app.get("/api/users/by-username/:username", (req, res) => {
   return res.json({ success: true, user: sanitizeUser(user) });
 });
 
+// Strict ID-isolated user lookup (never falls back to another user or db.users[0])
+app.get("/api/users/:id", async (req, res) => {
+  const targetId = String(req.params.id || "").trim();
+  const target = db.users.find((u) => u.id === targetId);
+  if (!target) {
+    return res.status(404).json({ error: `ID="${targetId}" bo'yicha foydalanuvchi topilmadi!` });
+  }
+
+  const caller = resolveSessionUser(req);
+  const isAdmin = isValidAdminSession(req);
+  const isSelfOrAdmin = Boolean(isAdmin || (caller && caller.id === target.id));
+
+  const userSubmissions = db.submissions
+    .filter((s) => s.userId === target.id)
+    .slice(0, 50);
+
+  let quizStats: any = null;
+  let userProjects: any[] = [];
+  try {
+    const qRows = await sqlDb
+      .select()
+      .from(sqlQuizUserStats)
+      .where(eq(sqlQuizUserStats.appUserId, target.id))
+      .limit(1);
+    if (qRows[0]) {
+      quizStats = {
+        gamesPlayed: qRows[0].gamesPlayed,
+        winsCount: qRows[0].winsCount,
+        totalScore: qRows[0].totalScore,
+        accuracyPct:
+          qRows[0].totalAnswered > 0
+            ? Math.round((qRows[0].totalCorrect / qRows[0].totalAnswered) * 100)
+            : 0,
+        badges: (() => {
+          try {
+            return JSON.parse(qRows[0].badgesJson || "[]");
+          } catch {
+            return [];
+          }
+        })(),
+      };
+    }
+    const allProjects = await sqlDb
+      .select({
+        projectKey: sqlAiProjects.projectKey,
+        title: sqlAiProjects.title,
+        slug: sqlAiProjects.slug,
+        projectType: sqlAiProjects.projectType,
+        isPublished: sqlAiProjects.isPublished,
+        isPublic: sqlAiProjects.isPublic,
+        deletedAt: sqlAiProjects.deletedAt,
+        updatedAt: sqlAiProjects.updatedAt,
+      })
+      .from(sqlAiProjects)
+      .where(eq(sqlAiProjects.appUserId, target.id));
+    userProjects = allProjects.filter(
+      (p) => !p.deletedAt && (isSelfOrAdmin || p.isPublic)
+    );
+  } catch {}
+
+  const sanitized = sanitizeUser(target);
+  if (!isSelfOrAdmin) {
+    delete (sanitized as any).email;
+    delete (sanitized as any).phone;
+    delete (sanitized as any).faceIdDataUrl;
+    delete (sanitized as any).twoFactorMethods;
+  }
+
+  return res.json({
+    success: true,
+    user: sanitized,
+    isSelfOrAdmin,
+    submissions: userSubmissions,
+    quizStats,
+    aiProjects: userProjects,
+  });
+});
+
 // ==========================================
 // CLOUD SQL NOTES (KEEP-STYLE) ROUTES (Protected by Firebase Auth)
 // ==========================================
@@ -10376,6 +10614,49 @@ app.use(
     getActiveSessions: () => activeUserSessions,
     verifyAdminSession: (req) => isValidAdminSession(req),
     adminEmail: ADMIN_EMAIL,
+  })
+);
+
+// Mount KITEST AI STUDIO Multi-File Builder, Version History, File Manager, Publish & GitHub Router
+app.use(
+  "/api",
+  createAiStudioRouter({
+    getGeminiClient,
+    getAppUsers: () => db.users,
+    getActiveSessions: () => activeUserSessions,
+    verifyAdminSession: (req) => isValidAdminSession(req),
+    adminEmail: ADMIN_EMAIL,
+    registerPublishedApp: (appItem) => {
+      if (!Array.isArray(db.publishedAiApps)) db.publishedAiApps = [];
+      const existingIdx = db.publishedAiApps.findIndex((a) => a.slug === appItem.slug);
+      const stored: StoredPublishedAiApp = {
+        id: appItem.id,
+        slug: appItem.slug,
+        title: appItem.title,
+        description: appItem.description,
+        mode: (["app", "video", "presentation", "game", "code", "text"].includes(appItem.mode)
+          ? appItem.mode
+          : "app") as StoredPublishedAiApp["mode"],
+        prompt: appItem.prompt,
+        htmlCode: appItem.htmlCode,
+        authorId: appItem.authorId,
+        authorName: appItem.authorName,
+        authorUsername: appItem.authorUsername,
+        viewsCount: 0,
+        likesUserIds: [],
+        createdAt: new Date().toISOString(),
+      };
+      if (existingIdx >= 0) {
+        db.publishedAiApps[existingIdx] = {
+          ...db.publishedAiApps[existingIdx],
+          ...stored,
+          viewsCount: db.publishedAiApps[existingIdx].viewsCount || 0,
+        };
+      } else {
+        db.publishedAiApps.unshift(stored);
+      }
+      saveDb();
+    },
   })
 );
 

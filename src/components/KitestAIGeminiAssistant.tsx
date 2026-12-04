@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { motion } from 'motion/react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import JSZip from 'jszip';
 import {
   Sparkles,
   Send,
@@ -9,35 +9,83 @@ import {
   Volume2,
   VolumeX,
   Bot,
-  User as UserIcon,
   Code2,
-  Lightbulb,
   RefreshCw,
   Brain,
   Database,
   Paperclip,
   Plus,
-  Edit3,
   MessageSquare,
   X,
-  ChevronDown,
-  ChevronUp,
   FileText,
-  Zap,
-  PanelLeft,
-  Target,
-  AlertCircle,
-  Film,
-  Presentation,
   Gamepad2,
   Globe,
   Download,
   Rocket,
   Eye,
   LayoutGrid,
+  FolderOpen,
+  Settings,
+  Smartphone,
+  Monitor,
+  Tablet,
+  Terminal,
+  AlertTriangle,
+  Layers,
+  Undo2,
+  Redo2,
+  History,
+  Upload,
+  Square,
+  Sun,
+  Moon,
+  Github,
+  RotateCcw,
+  Wrench,
+  Save,
+  ExternalLink,
+  CheckCircle2,
+  FileCode2,
 } from 'lucide-react';
-import { User, PublishedAiApp, AiBuildMode } from '../types';
+import { User, PublishedAiApp } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
+
+export interface ProjectFileItem {
+  path: string;
+  language: string;
+  content: string;
+  isEntry?: boolean;
+}
+
+interface StudioProjectSummary {
+  id: number;
+  projectKey: string;
+  title: string;
+  slug: string;
+  description: string;
+  projectType: string;
+  isPublished: boolean;
+  deletedAt?: string | null;
+  updatedAt: string;
+}
+
+interface StudioVersionItem {
+  id: number;
+  versionNumber: number;
+  promptUsed: string;
+  summary: string;
+  createdAt: string;
+  files: ProjectFileItem[];
+}
+
+interface UploadedMediaFile {
+  fileKey: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  createdAt: string;
+}
 
 interface UsedMemoryRef {
   id: number;
@@ -82,20 +130,27 @@ interface PendingAttachment {
   previewUrl?: string;
 }
 
-type StudioWorkspaceMode =
-  | 'chat'
-  | 'app'
-  | 'video'
-  | 'presentation'
-  | 'game'
-  | 'code'
-  | 'showcase';
+type StudioSidebarSection =
+  | 'new_project'
+  | 'my_projects'
+  | 'ai_chat'
+  | 'app_builder'
+  | 'website_builder'
+  | 'game_builder'
+  | 'code_editor'
+  | 'design_studio'
+  | 'database'
+  | 'file_manager'
+  | 'ai_memory'
+  | 'settings';
+
+type InspectorTab = 'preview' | 'code' | 'console' | 'errors' | 'components' | 'project_settings';
 
 interface KitestAIGeminiAssistantProps {
   currentUser: User | null;
   soundEnabled?: boolean;
   initialPrompt?: string;
-  initialStudioMode?: StudioWorkspaceMode;
+  initialStudioMode?: string;
   initialArtifact?: PublishedAiApp | null;
   onConsumeInitialPrompt?: () => void;
   onNavigateToTestMaker?: () => void;
@@ -104,185 +159,412 @@ interface KitestAIGeminiAssistantProps {
   onOpenPublishedApp?: (slug: string) => void;
 }
 
-const SUGGESTED_PROMPTS = [
+const SIDEBAR_ITEMS: Array<{
+  id: StudioSidebarSection;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  projectType?: string;
+}> = [
+  { id: 'new_project', label: 'New Project', icon: Plus, projectType: 'website' },
+  { id: 'my_projects', label: 'My Projects', icon: FolderOpen },
+  { id: 'ai_chat', label: 'AI Chat', icon: MessageSquare },
+  { id: 'app_builder', label: 'App Builder', icon: LayoutGrid, projectType: 'app' },
+  { id: 'website_builder', label: 'Website Builder', icon: Globe, projectType: 'website' },
+  { id: 'game_builder', label: 'Game Builder', icon: Gamepad2, projectType: 'game' },
+  { id: 'code_editor', label: 'Code Editor', icon: Code2, projectType: 'code' },
+  { id: 'design_studio', label: 'Design Studio', icon: Sparkles, projectType: 'design' },
+  { id: 'database', label: 'Database', icon: Database, projectType: 'database' },
+  { id: 'file_manager', label: 'File Manager', icon: Upload },
+  { id: 'ai_memory', label: 'AI Memory', icon: Brain },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+const QUICK_BUILDER_TEMPLATES = [
   {
-    category: 'Matematika',
+    type: 'game',
+    title: "Kosmik Matematika O'yini",
     prompt:
-      "Kvadrat tenglama va Vieta teoremasini hayotiy misollar hamda bosqichma-bosqich yechimlar bilan tushuntirib ber.",
+      "60fps HTML5 Canvas asosida kosmik matematika o'yini yarat: misollarni yechib meteoritlarni yo'q qil, WebAudio ovoz effekti, rekord va qayta boshlash tugmalari bo'lsin.",
   },
   {
-    category: 'Dasturlash',
+    type: 'website',
+    title: "Zamonaviy Ta'lim Startapi",
     prompt:
-      "Python tilida QuickSort algoritmini yozib, vaqt murakkabligini O(n log n) misolida tushuntir.",
+      "KITEST Academy uchun zamonaviy responsive veb-sayt yarat: kurslar katalogi, narxlar, o'qituvchilar jamoasi, interaktiv qidiruv va dark/light rejim bilan.",
   },
   {
-    category: 'Kimyo',
+    type: 'app',
+    title: 'Android & Web Vazifalar Ilovasi',
     prompt:
-      "Oksidlanish-qaytarilish reaksiyalarini tenglashtirish usulini aniq misol bilan ko'rsatib ber.",
+      "To'liq Pomodoro taymer, kunlik vazifalar va statistika grafikli o'quvchi ilovasi yarat (ham brauzer preview, ham Kotlin/Android namunasi bilan).",
   },
   {
-    category: 'Biologiya',
+    type: 'video',
+    title: 'Animatsion Video & Slayd Montaj',
     prompt:
-      "DNK replikatsiyasi va oqsil biosintezi bosqichlarini sodda tilda izohlab ber.",
-  },
-  {
-    category: 'Ingliz tili',
-    prompt:
-      "IELTS Writing Task 2 uchun 8 ta akademik bog'lovchi ibora va namuna gaplar yozib ber.",
-  },
-  {
-    category: 'Test tuzish',
-    prompt:
-      "Informatika fanidan algoritmlar mavzusida 3 ta 4-variantli test savoli tuzib, izohini yoz.",
+      "Quyosh tizimi sayyoralari haqida Play/Pause taymlayn, sahna almashinuvi, animatsiya va WebAudio fon musiqali interaktiv video-taqdimot yarat.",
   },
 ];
 
-const SUBJECT_FILTERS = [
-  'all',
-  'Matematika',
-  'Fizika',
-  'Kimyo',
-  'Biologiya',
-  'Informatika va Algoritmlar',
-  'Ingliz tili',
-  'Ona tili va Adabiyot',
-  'Tarix',
+const STARTER_FILES: ProjectFileItem[] = [
+  {
+    path: 'index.html',
+    language: 'html',
+    isEntry: true,
+    content: `<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KITEST AI Studio Loyihasi</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="studio-hero">
+    <p class="kicker">KITEST AI STUDIO</p>
+    <h1>Yangi loyiha yaratishga tayyor</h1>
+    <p class="subtitle">Chapdagi prompt maydoniga topshiriq yozing: veb-sayt, o'yin, mobil ilova, video montaj yoki ko'p tilli kod darhol shu yerda ishga tushadi.</p>
+    <div class="actions">
+      <button id="demoBtn" class="primary-btn">Interaktiv Test Bosish</button>
+      <span id="counterText" class="counter">0 marta bosildi</span>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>`,
+  },
+  {
+    path: 'styles.css',
+    language: 'css',
+    content: `body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  font-family: system-ui, -apple-system, sans-serif;
+  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%);
+  color: #f8fafc;
+}
+.studio-hero {
+  max-width: 560px;
+  padding: 36px;
+  border-radius: 20px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+.kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #38bdf8;
+  margin: 0 0 8px;
+}
+h1 { margin: 0 0 12px; font-size: 28px; }
+.subtitle { color: #cbd5e1; line-height: 1.6; margin: 0 0 24px; }
+.actions { display: flex; align-items: center; gap: 16px; }
+.primary-btn {
+  padding: 12px 20px;
+  border-radius: 10px;
+  border: none;
+  background: #3b82f6;
+  color: white;
+  font-weight: 700;
+  cursor: pointer;
+}
+.primary-btn:hover { background: #2563eb; }
+.counter { font-family: monospace; color: #93c5fd; font-size: 14px; }`,
+  },
+  {
+    path: 'app.js',
+    language: 'javascript',
+    content: `let count = 0;
+const btn = document.getElementById('demoBtn');
+const counter = document.getElementById('counterText');
+if (btn && counter) {
+  btn.addEventListener('click', () => {
+    count += 1;
+    counter.textContent = count + ' marta bosildi';
+    console.log('Tugma bosildi:', count);
+  });
+}`,
+  },
 ];
 
-const BUILDER_TEMPLATES: Record<
-  Exclude<StudioWorkspaceMode, 'chat' | 'showcase'>,
-  { label: string; badge: string; titleHint: string; prompts: string[] }
-> = {
-  app: {
-    label: 'Web Ilova & Platforma',
-    badge: 'Interaktiv HTML5 Ilova',
-    titleHint: 'Matematika Formula Kalkulyator & Grafik',
-    prompts: [
-      'O‘quvchilar uchun interaktiv kvadrat tenglama yechuvchi va grafik chizuvchi veb ilova yarat',
-      'Pomodoro taymer, vazifalar ro‘yxati va ball hisoblagichli o‘quv reja platformasi yarat',
-      'Kimyoviy elementlar davriy jadvali va molar massa hisoblagich yarat',
-    ],
-  },
-  video: {
-    label: 'Video & Audio Montaj',
-    badge: 'HTML5 Canvas + WebAudio',
-    titleHint: 'Quyosh Tizimi Animatsiyali Video Montaj',
-    prompts: [
-      'Quyosh tizimi sayyoralari harakati haqida musiqa (WebAudio), Play/Pause taymlayn va o‘zbekcha titrli animatsion video montaj yarat',
-      'Al-Xorazmiy va algoritmlar tarixi haqida sahnali animatsion video rolik va fon musiqasi yarat',
-      'DNK tuzilishi va hujayra bo‘linishi bo‘yicha rangli animatsion darslik video yarat',
-    ],
-  },
-  presentation: {
-    label: 'Prezentatsiya Deck',
-    badge: 'Interaktiv Slaydlar',
-    titleHint: 'Sun’iy Intellekt Kelajagi — 7 Slayd',
-    prompts: [
-      'Sun’iy intellekt va ta’lim mavzusida 7 slaydli, SVG diagrammali, klaviatura strelkasi bilan boshqariladigan prezentatsiya yarat',
-      'Fizikadan Nyuton qonunlari bo‘yicha 6 slaydli misollar va vizual tajribali prezentatsiya yarat',
-      'Startap va loyiha taqdimoti (Pitch Deck) uchun zamonaviy prezentatsiya slaydlarini tuz',
-    ],
-  },
-  game: {
-    label: 'O‘yin Studio',
-    badge: 'Canvas O‘yin & WebAudio',
-    titleHint: 'Tezkor Matematika Kosmos O‘yini',
-    prompts: [
-      'Tezkor arifmetik misollarni yechib meteoritlarni yo‘q qiladigan rangli kosmik HTML5 o‘yin yarat (WebAudio ovoz bilan)',
-      'Inglizcha so‘zlarni topish va juftlash bo‘yicha taymerli xotira o‘yini yarat',
-      'Fizika trayektoriyasiga asoslangan to‘pni savatga tushirish o‘quv o‘yini yarat',
-    ],
-  },
-  code: {
-    label: 'Kod & PDF Studio',
-    badge: 'Kod Demo & PDF Tayyorlash',
-    titleHint: 'Algoritmlar Qo‘llanma & PDF',
-    prompts: [
-      'Python va C++ dasturlash asoslari bo‘yicha interaktiv kod namunalari va chop etiladigan PDF konspekt yarat',
-      'HTML/CSS Flexbox va Grid vizual o‘rganish maydonchasi yarat',
-    ],
-  },
-};
+function buildSandboxedDocument(files: ProjectFileItem[], title: string): string {
+  const htmlFile =
+    files.find((f) => f.path.toLowerCase() === 'index.html') ||
+    files.find((f) => f.path.endsWith('.html') || f.language === 'html');
+
+  const cssCode = files
+    .filter((f) => f.path.endsWith('.css') || f.language === 'css')
+    .map((f) => `/* ${f.path} */\n${f.content}`)
+    .join('\n\n');
+
+  const jsCode = files
+    .filter(
+      (f) =>
+        f.path.endsWith('.js') ||
+        f.language === 'javascript' ||
+        f.language === 'js'
+    )
+    .map((f) => `/* ${f.path} */\n${f.content}`)
+    .join('\n\n');
+
+  const bridgeScript = `<script>
+(function(){
+  const post = (type, payload) => {
+    try { window.parent.postMessage({ source: 'kitest-ai-preview', type, payload }, '*'); } catch {}
+  };
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origErr = console.error;
+  console.log = function(){ post('log', Array.from(arguments).map(String).join(' ')); origLog.apply(console, arguments); };
+  console.warn = function(){ post('warn', Array.from(arguments).map(String).join(' ')); origWarn.apply(console, arguments); };
+  console.error = function(){ post('error', Array.from(arguments).map(String).join(' ')); origErr.apply(console, arguments); };
+  window.addEventListener('error', function(ev){
+    post('runtime_error', (ev.message || 'Runtime Error') + (ev.lineno ? ' (Line ' + ev.lineno + ')' : ''));
+  });
+  window.addEventListener('unhandledrejection', function(ev){
+    post('runtime_error', 'Promise Rejection: ' + (ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason)));
+  });
+})();
+</script>`;
+
+  if (htmlFile) {
+    let html = htmlFile.content || '';
+    // Strip external relative link/script references to styles.css/app.js so sandbox doesn't 404
+    html = html
+      .replace(/<link[^>]+href=["']\.?\/?styles\.css["'][^>]*>/gi, '')
+      .replace(/<script[^>]+src=["']\.?\/?app\.js["'][^>]*><\/script>/gi, '');
+
+    if (html.includes('<head>')) {
+      html = html.replace('<head>', `<head>\n${bridgeScript}`);
+    } else {
+      html = `${bridgeScript}\n${html}`;
+    }
+    if (cssCode) {
+      const styleBlock = `<style>\n${cssCode}\n</style>`;
+      html = html.includes('</head>')
+        ? html.replace('</head>', `${styleBlock}\n</head>`)
+        : `${styleBlock}\n${html}`;
+    }
+    if (jsCode) {
+      const scriptBlock = `<script>\n${jsCode}\n</script>`;
+      html = html.includes('</body>')
+        ? html.replace('</body>', `${scriptBlock}\n</body>`)
+        : `${html}\n${scriptBlock}`;
+    }
+    return html;
+  }
+
+  // Non-HTML project (Python, C++, Kotlin/Android, SQL, TSX, etc.)
+  const blocks = files
+    .map(
+      (f) => `<div style="background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-bottom:14px;">
+        <div style="font-family:monospace;font-size:12px;color:#38bdf8;margin-bottom:8px;">${f.path.replace(/</g, '&lt;')} · ${f.language}</div>
+        <pre style="margin:0;overflow:auto;font-size:12px;color:#e2e8f0;white-space:pre-wrap;">${f.content
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')}</pre>
+      </div>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html><html lang="uz"><head><meta charset="UTF-8" />${bridgeScript}<title>${title.replace(/</g, '&lt;')}</title></head>
+  <body style="margin:0;padding:24px;font-family:system-ui,sans-serif;background:#020617;color:#f8fafc;">
+    <h2 style="margin:0 0 16px;font-size:18px;">${title.replace(/</g, '&lt;')} — Ko'p tilli kod ko'rinishi</h2>
+    ${blocks}
+  </body></html>`;
+}
+
+function mapInitialModeToSidebar(mode?: string): StudioSidebarSection {
+  switch (mode) {
+    case 'chat':
+      return 'ai_chat';
+    case 'game':
+      return 'game_builder';
+    case 'code':
+      return 'code_editor';
+    case 'showcase':
+      return 'ai_memory';
+    case 'app':
+    case 'video':
+    case 'presentation':
+      return 'app_builder';
+    default:
+      return 'website_builder';
+  }
+}
 
 export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = ({
   currentUser,
   initialPrompt,
-  initialStudioMode = 'chat',
+  initialStudioMode = 'website',
   initialArtifact = null,
   onConsumeInitialPrompt,
   onNavigateToTestMaker,
   onNavigateToMemoryCenter,
   onOpenPublishedApp,
 }) => {
-  const [workspaceMode, setWorkspaceMode] = useState<StudioWorkspaceMode>(
-    initialArtifact ? ((initialArtifact.mode as StudioWorkspaceMode) || 'app') : initialStudioMode
+  const [studioTheme, setStudioTheme] = useState<'dark' | 'light'>('dark');
+  const [sidebarSection, setSidebarSection] = useState<StudioSidebarSection>(() =>
+    initialArtifact ? 'website_builder' : mapInitialModeToSidebar(initialStudioMode)
   );
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('preview');
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
 
-  useEffect(() => {
-    if (initialStudioMode && !initialArtifact) {
-      setWorkspaceMode(initialStudioMode);
-    }
-  }, [initialStudioMode, initialArtifact]);
+  // Project Workspace State
+  const [activeProjectKey, setActiveProjectKey] = useState<string>('');
+  const [projectTitle, setProjectTitle] = useState<string>(
+    initialArtifact?.title || 'Yangi KITEST AI Loyiha'
+  );
+  const [projectDesc, setProjectDesc] = useState<string>(initialArtifact?.description || '');
+  const [projectType, setProjectType] = useState<string>(initialArtifact?.mode || 'website');
+  const [activeModel, setActiveModel] = useState<'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'>(
+    'gemini-4-hydrogen'
+  );
+  const [projectFiles, setProjectFiles] = useState<ProjectFileItem[]>(() =>
+    initialArtifact?.htmlCode
+      ? [{ path: 'index.html', language: 'html', content: initialArtifact.htmlCode, isEntry: true }]
+      : STARTER_FILES
+  );
+  const [selectedFilePath, setSelectedFilePath] = useState<string>('index.html');
+  const [undoStack, setUndoStack] = useState<ProjectFileItem[][]>([]);
+  const [redoStack, setRedoStack] = useState<ProjectFileItem[][]>([]);
 
-  // Chat & RAG state
+  // Builder Prompt & Pipeline State
+  const [builderPrompt, setBuilderPrompt] = useState<string>(initialArtifact?.prompt || '');
+  const [patchExistingMode, setPatchExistingMode] = useState<boolean>(false);
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [buildStepIndex, setBuildStepIndex] = useState<number>(0);
+  const [buildStepsText, setBuildStepsText] = useState<string[]>([]);
+  const [builderSummary, setBuilderSummary] = useState<string>('');
+  const [builderStatusMsg, setBuilderStatusMsg] = useState<string>('');
+  const [builderError, setBuilderError] = useState<string>('');
+  const [builderAttachment, setBuilderAttachment] = useState<PendingAttachment | null>(null);
+  const buildAbortRef = useRef<AbortController | null>(null);
+
+  // Saved Projects, Versions, Files & Showcase
+  const [savedProjects, setSavedProjects] = useState<StudioProjectSummary[]>([]);
+  const [trashProjects, setTrashProjects] = useState<StudioProjectSummary[]>([]);
+  const [projectVersions, setProjectVersions] = useState<StudioVersionItem[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedMediaFile[]>([]);
+  const [showcaseApps, setShowcaseApps] = useState<PublishedAiApp[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(false);
+
+  // Console & Runtime Errors from Sandbox Iframe
+  const [consoleLogs, setConsoleLogs] = useState<Array<{ type: string; text: string; time: string }>>([]);
+  const [runtimeErrors, setRuntimeErrors] = useState<Array<{ text: string; time: string }>>([]);
+
+  // Publish & GitHub State
+  const [customSlugInput, setCustomSlugInput] = useState<string>(initialArtifact?.slug || '');
+  const [publishResult, setPublishResult] = useState<{
+    slug: string;
+    brandUrl: string;
+    livePath: string;
+    prettyPath: string;
+  } | null>(null);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [copiedSlugUrl, setCopiedSlugUrl] = useState(false);
+
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
+  const [githubPat, setGithubPat] = useState('');
+  const [githubRepoName, setGithubRepoName] = useState('kitest-ai-project');
+  const [githubPrivate, setGithubPrivate] = useState(false);
+  const [githubBusy, setGithubBusy] = useState(false);
+  const [githubResult, setGithubResult] = useState<{ url?: string; error?: string }>({});
+
+  // New File Creation State
+  const [newFileName, setNewFileName] = useState('');
+  const [isAddingFile, setIsAddingFile] = useState(false);
+
+  // AI Chat Mode State (preserving existing /api/ai/chat-stream)
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<number | null>(null);
-  const [activeTask, setActiveTask] = useState<string>('');
   const [enabledMemoryCount, setEnabledMemoryCount] = useState<number>(0);
-  const [studentGrade, setStudentGrade] = useState<string>('8-sinf');
-  const [historyOpen, setHistoryOpen] = useState<boolean>(true);
-  const [editingConvId, setEditingConvId] = useState<number | null>(null);
-  const [editingConvTitle, setEditingConvTitle] = useState<string>('');
-
   const [messages, setMessages] = useState<ChatMessageItem[]>([
     {
       id: 'msg_welcome',
       role: 'model',
-      text: `Salom, **${currentUser?.name || "O'quvchi"}**! Men **KITEST AI Studio** — Gemini, ChatGPT, Claude va DeepSeek imkoniyatlarini birlashtirgan ta'lim intellektiman.\n\nYuqoridagi bo'limlardan foydalanib:\n- **Chat & RAG**: Matematika, kod, test va fayllar (rasm, PDF, DOCX) tahlili\n- **Web Ilova, Video Montaj, Prezentatsiya, O'yin**: Bitta buyruq bilan ishlaydigan loyiha yarating va **Publish** qilib havola oling!`,
-      timestamp: new Date().toLocaleTimeString('uz-UZ', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
+      text: `Assalomu alaykum, **${currentUser?.name || "Foydalanuvchi"}**! Men **KITEST AI Studio** yordamchisiman.\n\nHar qanday savol bering yoki chap menyudan **Website / App / Game / Code Builder** ga o'tib to'liq loyihalar yarating.`,
+      timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
-
-  const [inputPrompt, setInputPrompt] = useState('');
+  const [chatInput, setChatInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
-  const [streamingMeta, setStreamingMeta] = useState<{
-    usedMemories?: UsedMemoryRef[];
-    ragSources?: RagSourceRef[];
-  }>({});
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [isSpeakingId, setIsSpeakingId] = useState<string | null>(null);
-  const [expandedSourcesMap, setExpandedSourcesMap] = useState<Record<string, boolean>>({});
-  const [useRag, setUseRag] = useState<boolean>(true);
-  const [deepReasoning, setDeepReasoning] = useState<boolean>(false);
-  const [subjectFilter, setSubjectFilter] = useState<string>('all');
-  const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
-  const [taskEditing, setTaskEditing] = useState<boolean>(false);
-
-  // Studio Artifact Builder State
-  const [studioPrompt, setStudioPrompt] = useState(initialArtifact?.prompt || '');
-  const [studioTitle, setStudioTitle] = useState(initialArtifact?.title || '');
-  const [studioDesc, setStudioDesc] = useState(initialArtifact?.description || '');
-  const [builtHtml, setBuiltHtml] = useState(initialArtifact?.htmlCode || '');
-  const [studioTab, setStudioTab] = useState<'preview' | 'code'>('preview');
-  const [isBuildingApp, setIsBuildingApp] = useState(false);
-  const [isPublishingApp, setIsPublishingApp] = useState(false);
-  const [buildError, setBuildError] = useState('');
-  const [publishedLink, setPublishedLink] = useState('');
-  const [publishedSlug, setPublishedSlug] = useState('');
-  const [copiedPublishLink, setCopiedPublishLink] = useState(false);
-
-  // Showcase Gallery State
-  const [showcaseApps, setShowcaseApps] = useState<PublishedAiApp[]>([]);
-  const [showcaseLoading, setShowcaseLoading] = useState(false);
-
+  const [chatAttachment, setChatAttachment] = useState<PendingAttachment | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (initialPrompt) {
+      setBuilderPrompt(initialPrompt);
+      onConsumeInitialPrompt?.();
+    }
+  }, [initialPrompt, onConsumeInitialPrompt]);
+
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.data?.source !== 'kitest-ai-preview') return;
+      const now = new Date().toLocaleTimeString('uz-UZ', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      if (ev.data.type === 'runtime_error' || ev.data.type === 'error') {
+        setRuntimeErrors((prev) => [
+          { text: String(ev.data.payload || 'Xatolik'), time: now },
+          ...prev.slice(0, 29),
+        ]);
+      }
+      setConsoleLogs((prev) => [
+        ...prev.slice(-79),
+        { type: ev.data.type || 'log', text: String(ev.data.payload || ''), time: now },
+      ]);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const loadStudioProjects = useCallback(async () => {
+    if (!currentUser) return;
+    setLoadingProjects(true);
+    try {
+      const headers = await getKitestAuthHeaders();
+      const res = await fetch('/api/ai/studio/projects?trash=true', { headers });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSavedProjects(Array.isArray(data.projects) ? data.projects : []);
+        setTrashProjects(Array.isArray(data.trash) ? data.trash : []);
+      }
+    } catch {}
+    setLoadingProjects(false);
+  }, [currentUser]);
+
+  const loadUploadedFiles = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const headers = await getKitestAuthHeaders();
+      const res = await fetch('/api/ai/studio/files', { headers });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.files)) {
+        setUploadedFiles(data.files);
+      }
+    } catch {}
+  }, [currentUser]);
+
+  const loadShowcaseApps = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ai-apps');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.apps)) {
+        setShowcaseApps(data.apps);
+      }
+    } catch {}
+  }, []);
 
   const loadConversations = useCallback(async () => {
     if (!currentUser) return;
@@ -291,1480 +573,1684 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       const res = await fetch('/api/ai/conversations', { headers });
       if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data.conversations)) {
-        setConversations(data.conversations);
-      }
-      if (typeof data.enabledMemoryCount === 'number') {
-        setEnabledMemoryCount(data.enabledMemoryCount);
-      }
-      if (data.gradeLevel) {
-        setStudentGrade(data.gradeLevel);
-      }
+      if (Array.isArray(data.conversations)) setConversations(data.conversations);
+      if (typeof data.enabledMemoryCount === 'number') setEnabledMemoryCount(data.enabledMemoryCount);
     } catch {}
   }, [currentUser]);
 
-  const loadShowcaseApps = useCallback(async () => {
-    setShowcaseLoading(true);
-    try {
-      const res = await fetch('/api/ai-apps');
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.apps)) {
-        setShowcaseApps(data.apps);
-      }
-    } catch {}
-    setShowcaseLoading(false);
-  }, []);
-
   useEffect(() => {
-    loadConversations();
-  }, [loadConversations]);
-
-  useEffect(() => {
-    if (workspaceMode === 'showcase') {
-      void loadShowcaseApps();
-    }
-  }, [workspaceMode, loadShowcaseApps]);
+    void loadStudioProjects();
+    void loadUploadedFiles();
+    void loadShowcaseApps();
+    void loadConversations();
+  }, [loadStudioProjects, loadUploadedFiles, loadShowcaseApps, loadConversations]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamingText, isStreaming]);
+  }, [messages, streamingText]);
 
-  const openConversation = async (conv: ConversationSummary) => {
-    setWorkspaceMode('chat');
-    setActiveConversationId(conv.id);
-    setActiveTask(conv.activeTask || '');
-    try {
-      const headers = await getKitestAuthHeaders();
-      const res = await fetch(`/api/ai/conversations/${conv.id}/messages`, { headers });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.messages)) {
-        const mapped: ChatMessageItem[] = data.messages.map((m: any) => {
-          let parsedMeta: any = {};
-          try {
-            parsedMeta = m.sourcesJson ? JSON.parse(m.sourcesJson) : {};
-          } catch {}
-          return {
-            id: `db_msg_${m.id}`,
-            serverId: m.id,
-            role: m.role === 'user' ? 'user' : 'model',
-            text: m.content,
-            attachmentName: m.attachmentName || undefined,
-            attachmentMime: m.attachmentMime || undefined,
-            usedMemories: Array.isArray(parsedMeta.usedMemories)
-              ? parsedMeta.usedMemories
-              : undefined,
-            ragSources: Array.isArray(parsedMeta.ragSources)
-              ? parsedMeta.ragSources
-              : undefined,
-            timestamp: m.createdAt
-              ? new Date(m.createdAt).toLocaleTimeString('uz-UZ', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              : '',
-          };
-        });
-        setMessages(
-          mapped.length > 0
-            ? mapped
-            : [
-                {
-                  id: `empty_${conv.id}`,
-                  role: 'model',
-                  text: `Suhbat ochildi: **${conv.title}**. Savolingizni yozing.`,
-                  timestamp: '',
-                },
-              ]
-        );
+  useEffect(() => {
+    if (!isGenerating) return;
+    const timer = setInterval(() => {
+      setBuildStepIndex((p) => (p < 4 ? p + 1 : 4));
+    }, 1800);
+    return () => clearInterval(timer);
+  }, [isGenerating]);
+
+  const activeFile = useMemo(
+    () => projectFiles.find((f) => f.path === selectedFilePath) || projectFiles[0],
+    [projectFiles, selectedFilePath]
+  );
+
+  const previewSrcDoc = useMemo(
+    () => buildSandboxedDocument(projectFiles, projectTitle),
+    [projectFiles, projectTitle]
+  );
+
+  const extractedComponents = useMemo(() => {
+    const items: Array<{ file: string; symbols: string[] }> = [];
+    for (const f of projectFiles) {
+      const matches = new Set<string>();
+      const fnRegex = /(?:function|class|const|def|CREATE TABLE)\s+([A-Za-z0-9_]+)/g;
+      let m: RegExpExecArray | null;
+      while ((m = fnRegex.exec(f.content)) !== null) {
+        if (m[1]) matches.add(m[1]);
+        if (matches.size >= 12) break;
       }
-    } catch {}
-  };
-
-  const handleNewChat = () => {
-    if (isStreaming) {
-      abortControllerRef.current?.abort();
+      const sectionRegex = /id=["']([^"']+)["']/g;
+      while ((m = sectionRegex.exec(f.content)) !== null) {
+        if (m[1]) matches.add(`#${m[1]}`);
+        if (matches.size >= 18) break;
+      }
+      items.push({ file: f.path, symbols: Array.from(matches) });
     }
-    setWorkspaceMode('chat');
-    setActiveConversationId(null);
-    setActiveTask('');
-    setStreamingText('');
-    setStreamingMeta({});
-    setPendingAttachment(null);
-    setMessages([
-      {
-        id: `msg_new_${Date.now()}`,
-        role: 'model',
-        text: `Yangi suhbat ochildi, **${currentUser?.name || "O'quvchi"}**! Faol xotirangiz (${enabledMemoryCount} ta) va bilimlar bazasi tayyor. Nimani o'rganamiz?`,
-        timestamp: new Date().toLocaleTimeString('uz-UZ', {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-      },
-    ]);
+    return items;
+  }, [projectFiles]);
+
+  const pushFilesWithUndo = (nextFiles: ProjectFileItem[]) => {
+    setUndoStack((prev) => [...prev.slice(-15), projectFiles]);
+    setRedoStack([]);
+    setProjectFiles(nextFiles);
+    if (nextFiles.length > 0 && !nextFiles.some((f) => f.path === selectedFilePath)) {
+      setSelectedFilePath(nextFiles[0].path);
+    }
   };
 
-  const handleRenameConversation = async (convId: number) => {
-    const trimmed = editingConvTitle.trim();
-    setEditingConvId(null);
-    if (!trimmed) return;
-    try {
-      const headers = await getKitestAuthHeaders({
-        'Content-Type': 'application/json',
-      });
-      const res = await fetch(`/api/ai/conversations/${convId}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ title: trimmed }),
-      });
-      if (res.ok) {
-        setConversations((prev) =>
-          prev.map((c) => (c.id === convId ? { ...c, title: trimmed } : c))
-        );
-      }
-    } catch {}
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setRedoStack((r) => [...r, projectFiles]);
+    setUndoStack((u) => u.slice(0, -1));
+    setProjectFiles(prev);
   };
 
-  const handleDeleteConversation = async (convId: number) => {
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setUndoStack((u) => [...u, projectFiles]);
+    setRedoStack((r) => r.slice(0, -1));
+    setProjectFiles(next);
+  };
+
+  const handleOpenProject = async (projKey: string) => {
     try {
       const headers = await getKitestAuthHeaders();
-      const res = await fetch(`/api/ai/conversations/${convId}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (res.ok) {
-        setConversations((prev) => prev.filter((c) => c.id !== convId));
-        if (activeConversationId === convId) {
-          handleNewChat();
+      const res = await fetch(`/api/ai/studio/projects/${encodeURIComponent(projKey)}`, { headers });
+      const data = await res.json();
+      if (res.ok && data.project) {
+        setActiveProjectKey(data.project.projectKey);
+        setProjectTitle(data.project.title);
+        setProjectDesc(data.project.description || '');
+        setProjectType(data.project.projectType || 'website');
+        setCustomSlugInput(data.project.slug || '');
+        if (Array.isArray(data.files) && data.files.length > 0) {
+          setProjectFiles(data.files);
+          setSelectedFilePath(data.files[0].path);
         }
+        setProjectVersions(Array.isArray(data.versions) ? data.versions : []);
+        setSidebarSection('website_builder');
+        setInspectorTab('preview');
+        setPatchExistingMode(true);
+        setBuilderStatusMsg(`Loyiha ochildi: ${data.project.title}`);
       }
     } catch {}
   };
 
-  const handleSaveActiveTask = async () => {
-    setTaskEditing(false);
-    if (!activeConversationId) return;
+  const handleSaveProjectToCloud = async () => {
+    if (!currentUser) {
+      setBuilderError('Loyihani Cloud SQL xotiraga saqlash uchun avval tizimga kiring.');
+      return;
+    }
+    setBuilderError('');
+    setBuilderStatusMsg('');
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/ai/studio/projects', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectKey: activeProjectKey || undefined,
+          title: projectTitle.trim() || 'KITEST AI Loyiha',
+          slug: customSlugInput.trim() || undefined,
+          description: projectDesc,
+          projectType,
+          themeMode: studioTheme,
+          activeModel,
+          promptUsed: builderPrompt,
+          summary: 'Foydalanuvchi tomonidan saqlandi',
+          files: projectFiles,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBuilderError(data.error || 'Saqlashda xatolik yuz berdi.');
+        return;
+      }
+      if (data.project?.projectKey) {
+        setActiveProjectKey(data.project.projectKey);
+        setProjectVersions(Array.isArray(data.versions) ? data.versions : projectVersions);
+      }
+      setBuilderStatusMsg('Saqlandi');
+      void loadStudioProjects();
+    } catch {
+      setBuilderError("Server bilan bog'lanishda xatolik.");
+    }
+  };
+
+  const handleGenerateProject = async (modeOverride?: 'create' | 'patch' | 'autofix', errText?: string) => {
+    const mode = modeOverride || (patchExistingMode && activeProjectKey ? 'patch' : 'create');
+    if (mode !== 'autofix' && !builderPrompt.trim()) {
+      setBuilderError('Loyiha uchun topshiriq yozing!');
+      return;
+    }
+
+    setBuilderError('');
+    setBuilderStatusMsg('');
+    setIsGenerating(true);
+    setBuildStepIndex(0);
+    setConsoleLogs([]);
+    setRuntimeErrors([]);
+
+    const controller = new AbortController();
+    buildAbortRef.current = controller;
+
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/ai/studio/generate', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          projectKey: activeProjectKey || undefined,
+          prompt: builderPrompt.trim(),
+          projectType,
+          mode,
+          model: activeModel,
+          existingFiles: mode === 'patch' || mode === 'autofix' ? projectFiles : undefined,
+          errorReport: errText || undefined,
+          attachment: builderAttachment
+            ? {
+                name: builderAttachment.name,
+                mimeType: builderAttachment.mimeType,
+                dataUrl: builderAttachment.base64Data,
+              }
+            : undefined,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setBuilderError(data.error || 'AI generatsiyada xatolik yuz berdi.');
+        return;
+      }
+
+      if (Array.isArray(data.files) && data.files.length > 0) {
+        pushFilesWithUndo(data.files);
+      }
+      if (data.title) setProjectTitle(data.title);
+      if (data.description) setProjectDesc(data.description);
+      if (data.summary) setBuilderSummary(data.summary);
+      if (Array.isArray(data.steps)) setBuildStepsText(data.steps);
+      if (data.savedProject?.project?.projectKey) {
+        setActiveProjectKey(data.savedProject.project.projectKey);
+        setCustomSlugInput(data.savedProject.project.slug || '');
+        if (Array.isArray(data.savedProject.versions)) {
+          setProjectVersions(data.savedProject.versions);
+        }
+        setBuilderStatusMsg('Saqlandi');
+        void loadStudioProjects();
+      } else {
+        setBuilderStatusMsg('Tayyor');
+      }
+      setPatchExistingMode(true);
+      setInspectorTab('preview');
+      setBuilderAttachment(null);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setBuilderStatusMsg("Generatsiya to'xtatildi.");
+      } else {
+        setBuilderError(err?.message || "Server bilan bog'lanishda xatolik.");
+      }
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handlePublishProject = async () => {
+    setIsPublishing(true);
+    setBuilderError('');
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/ai/studio/publish', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectKey: activeProjectKey || undefined,
+          title: projectTitle.trim() || 'KITEST AI Loyiha',
+          customSlug: customSlugInput.trim() || undefined,
+          description: projectDesc,
+          mode: projectType,
+          prompt: builderPrompt,
+          files: projectFiles,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBuilderError(data.error || 'Publish qilishda xatolik.');
+      } else {
+        setPublishResult({
+          slug: data.slug,
+          brandUrl: data.brandUrl,
+          livePath: data.livePath,
+          prettyPath: data.prettyPath,
+        });
+        setCustomSlugInput(data.slug);
+        void loadShowcaseApps();
+      }
+    } catch {
+      setBuilderError("Server bilan bog'lanishda xatolik.");
+    } finally {
+      setIsPublishing(false);
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    const zip = new JSZip();
+    for (const f of projectFiles) {
+      zip.file(f.path, f.content || '');
+    }
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(customSlugInput || projectTitle || 'kitest-ai-project')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePushToGithub = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGithubBusy(true);
+    setGithubResult({});
     try {
       const headers = await getKitestAuthHeaders({
         'Content-Type': 'application/json',
+        'x-github-token': githubPat.trim(),
       });
-      await fetch(`/api/ai/conversations/${activeConversationId}`, {
-        method: 'PATCH',
+      const res = await fetch('/api/ai/studio/github-push', {
+        method: 'POST',
         headers,
-        body: JSON.stringify({ activeTask: activeTask.trim() }),
+        body: JSON.stringify({
+          projectKey: activeProjectKey || undefined,
+          repoName: githubRepoName.trim(),
+          isPrivate: githubPrivate,
+          description: projectDesc || projectTitle,
+          files: projectFiles,
+        }),
       });
-    } catch {}
+      const data = await res.json();
+      if (!res.ok) {
+        setGithubResult({ error: data.error || "GitHub'ga yuklashda xatolik." });
+      } else {
+        setGithubResult({ url: data.repoUrl });
+        setGithubPat('');
+      }
+    } catch {
+      setGithubResult({ error: "Tarmoq xatosi." });
+    } finally {
+      setGithubBusy(false);
+    }
   };
 
-  const handleFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadMediaFile = async (e: React.ChangeEvent<HTMLInputElement>, insertToProject = false) => {
     const file = e.target.files?.[0];
-    if (!file || file.size > 10 * 1024 * 1024) return;
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      setBuilderError("Fayl hajmi 8 MB dan oshmasligi kerak!");
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const dataUrl = String(reader.result || '');
-      setPendingAttachment({
-        name: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        base64Data: dataUrl,
-        previewUrl: file.type.startsWith('image/') ? dataUrl : undefined,
-      });
+      if (insertToProject) {
+        setBuilderAttachment({
+          name: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          base64Data: dataUrl,
+          previewUrl: file.type.startsWith('image/') ? dataUrl : undefined,
+        });
+      }
+      if (currentUser) {
+        try {
+          const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+          const res = await fetch('/api/ai/studio/files', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              fileName: file.name,
+              mimeType: file.type || 'application/octet-stream',
+              dataUrl,
+              projectKey: activeProjectKey || undefined,
+            }),
+          });
+          if (res.ok) {
+            void loadUploadedFiles();
+          }
+        } catch {}
+      }
     };
     reader.readAsDataURL(file);
     e.target.value = '';
   };
 
-  const streamGeminiResponse = useCallback(
-    async (opts: {
-      prompt: string;
-      attachment?: PendingAttachment | null;
-      regenerateFromMessageId?: number;
-      skipUserBubble?: boolean;
-    }) => {
-      const query = opts.prompt.trim();
-      if ((!query && !opts.attachment) || isStreaming) return;
+  // AI Chat Stream handler (reuses /api/ai/chat-stream)
+  const handleSendChat = async () => {
+    const q = chatInput.trim();
+    if ((!q && !chatAttachment) || isStreaming) return;
+    const userMsg: ChatMessageItem = {
+      id: `u_${Date.now()}`,
+      role: 'user',
+      text: q || chatAttachment?.name || 'Fayl',
+      attachmentName: chatAttachment?.name,
+      attachmentMime: chatAttachment?.mimeType,
+      attachmentPreviewUrl: chatAttachment?.previewUrl,
+      timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
+    };
+    setMessages((p) => [...p, userMsg]);
+    setChatInput('');
+    const attachCopy = chatAttachment;
+    setChatAttachment(null);
+    setIsStreaming(true);
+    setStreamingText('');
 
-      const userBubble: ChatMessageItem = {
-        id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        role: 'user',
-        text: query || opts.attachment?.name || 'Fayl yuborildi',
-        attachmentName: opts.attachment?.name,
-        attachmentMime: opts.attachment?.mimeType,
-        attachmentPreviewUrl: opts.attachment?.previewUrl,
-        timestamp: new Date().toLocaleTimeString('uz-UZ', {
-          hour: '2-digit',
-          minute: '2-digit',
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/ai/chat-stream', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          conversationId: activeConversationId,
+          message: q,
+          useRag: true,
+          history: messages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
+          userName: currentUser?.name || "Foydalanuvchi",
+          attachment: attachCopy
+            ? { name: attachCopy.name, mimeType: attachCopy.mimeType, base64Data: attachCopy.base64Data }
+            : undefined,
         }),
-      };
-
-      if (!opts.skipUserBubble) {
-        setMessages((prev) => [...prev, userBubble]);
-      }
-
-      setInputPrompt('');
-      setPendingAttachment(null);
-      setIsStreaming(true);
-      setStreamingText('');
-      setStreamingMeta({});
-
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-
-      try {
-        const headers = await getKitestAuthHeaders({
-          'Content-Type': 'application/json',
-        });
-
-        const shortHistory = messages
-          .filter((m) => !m.isError && m.id !== 'msg_welcome')
-          .slice(-10)
-          .map((m) => ({ role: m.role, text: m.text }));
-
-        const res = await fetch('/api/ai/chat-stream', {
-          method: 'POST',
-          headers,
-          signal: controller.signal,
-          body: JSON.stringify({
-            conversationId: activeConversationId,
-            message: query,
-            activeTask,
-            subjectFilter,
-            useRag,
-            deepReasoning,
-            regenerateFromMessageId: opts.regenerateFromMessageId,
-            history: shortHistory,
-            userName: currentUser?.name || "O'quvchi",
-            attachment: opts.attachment
-              ? {
-                  name: opts.attachment.name,
-                  mimeType: opts.attachment.mimeType,
-                  base64Data: opts.attachment.base64Data,
-                }
-              : undefined,
-          }),
-        });
-
-        if (!res.ok) {
-          const errPayload = await res.json().catch(() => ({}));
-          throw new Error(errPayload.error || `Server xatosi (${res.status})`);
-        }
-
-        const reader = res.body?.getReader();
-        if (!reader) throw new Error("Stream oqimi qo'llab-quvvatlanmadi");
-
-        const decoder = new TextDecoder('utf-8');
-        let buffer = '';
-        let accumulated = '';
-        let latestMeta: {
-          conversationId?: number | null;
-          messageId?: number | null;
-          usedMemories?: UsedMemoryRef[];
-          ragSources?: RagSourceRef[];
-        } = {};
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n\n');
-          buffer = lines.pop() || '';
-
-          for (const chunkBlock of lines) {
-            const dataLines = chunkBlock
-              .split('\n')
-              .filter((l) => l.startsWith('data: '))
-              .map((l) => l.slice(6));
-
-            for (const rawJson of dataLines) {
-              if (!rawJson.trim()) continue;
-              let evt: any = null;
-              try {
-                evt = JSON.parse(rawJson);
-              } catch {
-                continue;
-              }
-              if (evt.type === 'meta') {
-                latestMeta = {
-                  conversationId: evt.conversationId,
-                  usedMemories: evt.usedMemories || [],
-                  ragSources: evt.ragSources || [],
-                };
-                if (evt.conversationId) setActiveConversationId(evt.conversationId);
-                setStreamingMeta({
-                  usedMemories: evt.usedMemories || [],
-                  ragSources: evt.ragSources || [],
-                });
-              } else if (evt.type === 'delta') {
-                accumulated += evt.text || '';
-                setStreamingText(accumulated);
+      });
+      if (!res.ok || !res.body) throw new Error('AI chat xatosi');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      let acc = '';
+      let nextConvId = activeConversationId;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const blocks = buf.split('\n\n');
+        buf = blocks.pop() || '';
+        for (const blk of blocks) {
+          for (const line of blk.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            try {
+              const evt = JSON.parse(line.slice(6));
+              if (evt.conversationId) nextConvId = evt.conversationId;
+              if (evt.type === 'delta') {
+                acc += evt.text || '';
+                setStreamingText(acc);
               } else if (evt.type === 'done') {
-                accumulated = evt.answer || accumulated;
-                latestMeta = {
-                  conversationId: evt.conversationId ?? latestMeta.conversationId,
-                  messageId: evt.messageId,
-                  usedMemories: evt.usedMemories || latestMeta.usedMemories || [],
-                  ragSources: evt.ragSources || latestMeta.ragSources || [],
-                };
-                if (evt.conversationId) setActiveConversationId(evt.conversationId);
-              } else if (evt.type === 'error') {
-                throw new Error(evt.error || 'AI oqimida xatolik');
+                acc = evt.answer || acc;
               }
-            }
+            } catch {}
           }
         }
-
-        const finalText = accumulated.trim();
-        if (finalText) {
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              serverId: latestMeta.messageId || undefined,
-              role: 'model',
-              text: finalText,
-              usedMemories: latestMeta.usedMemories,
-              ragSources: latestMeta.ragSources,
-              timestamp: new Date().toLocaleTimeString('uz-UZ', {
-                hour: '2-digit',
-                minute: '2-digit',
-              }),
-            },
-          ]);
-          loadConversations();
-        }
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        setMessages((prev) => [
-          ...prev,
+      }
+      if (nextConvId) setActiveConversationId(nextConvId);
+      setMessages((p) => [
+        ...p,
+        {
+          id: `m_${Date.now()}`,
+          role: 'model',
+          text: acc.trim() || 'Javob tayyorlandi.',
+          timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+      void loadConversations();
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setMessages((p) => [
+          ...p,
           {
             id: `err_${Date.now()}`,
             role: 'model',
             isError: true,
-            text: err?.message || "Gemini AI bilan bog'lanishda xatolik yuz berdi.",
-            timestamp: new Date().toLocaleTimeString('uz-UZ', {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
+            text: err?.message || 'AI javob berishda xatolik.',
+            timestamp: '',
           },
         ]);
-      } finally {
-        setIsStreaming(false);
-        setStreamingText('');
-        abortControllerRef.current = null;
-        textareaRef.current?.focus();
       }
-    },
-    [
-      isStreaming,
-      messages,
-      activeConversationId,
-      activeTask,
-      subjectFilter,
-      useRag,
-      deepReasoning,
-      currentUser,
-      loadConversations,
-    ]
-  );
-
-  useEffect(() => {
-    if (initialPrompt && initialPrompt.trim() && !isStreaming) {
-      const p = initialPrompt.trim();
-      onConsumeInitialPrompt?.();
-      streamGeminiResponse({ prompt: p });
-    }
-  }, [initialPrompt, isStreaming, onConsumeInitialPrompt, streamGeminiResponse]);
-
-  const handleBuildStudioArtifact = async (overridePrompt?: string) => {
-    const promptToUse = (overridePrompt ?? studioPrompt).trim();
-    if (!promptToUse || isBuildingApp) return;
-    if (overridePrompt) setStudioPrompt(overridePrompt);
-    setBuildError('');
-    setPublishedLink('');
-    setPublishedSlug('');
-    setIsBuildingApp(true);
-
-    const buildMode: AiBuildMode =
-      workspaceMode === 'chat' || workspaceMode === 'showcase' ? 'app' : workspaceMode;
-
-    try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/ai/build-app', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          prompt: promptToUse,
-          mode: buildMode,
-          title: studioTitle.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.htmlCode) {
-        setBuildError(data.error || 'Yaratishda xatolik yuz berdi.');
-      } else {
-        setBuiltHtml(data.htmlCode);
-        setStudioTitle(data.title || studioTitle || promptToUse.slice(0, 60));
-        setStudioDesc(data.description || '');
-        setStudioTab('preview');
-      }
-    } catch {
-      setBuildError("Server bilan bog'lanishda xatolik yuz berdi.");
     } finally {
-      setIsBuildingApp(false);
+      setIsStreaming(false);
+      setStreamingText('');
     }
   };
 
-  const handlePublishArtifact = async () => {
-    if (!builtHtml.trim() || isPublishingApp) return;
-    setIsPublishingApp(true);
-    setBuildError('');
-    const buildMode: AiBuildMode =
-      workspaceMode === 'chat' || workspaceMode === 'showcase' ? 'app' : workspaceMode;
-    try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/ai-apps', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          title: studioTitle.trim() || 'KITEST AI Loyihasi',
-          description: studioDesc.trim() || 'KITEST AI Studio orqali yaratilgan loyiha',
-          mode: buildMode,
-          prompt: studioPrompt.trim(),
-          htmlCode: builtHtml,
-          authorName: currentUser?.name || 'KITEST Muallifi',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.app) {
-        setBuildError(data.error || 'Publish qilishda xatolik.');
-      } else {
-        const slug = data.app.slug;
-        setPublishedSlug(slug);
-        setPublishedLink(`${window.location.origin}/?app=${encodeURIComponent(slug)}`);
-        void loadShowcaseApps();
-      }
-    } catch {
-      setBuildError("Server bilan bog'lanishda xatolik.");
-    } finally {
-      setIsPublishingApp(false);
-    }
-  };
+  const isDark = studioTheme === 'dark';
+  const surfaceBg = isDark ? 'bg-[#090d16] text-slate-100 border-slate-800' : 'bg-slate-50 text-slate-900 border-slate-200';
+  const panelBg = isDark ? 'bg-[#0f1523] border-slate-800' : 'bg-white border-slate-200';
+  const inputBg = isDark ? 'bg-[#090d16] border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900';
 
-  const handleDownloadStudioFile = (asPdfHint = false) => {
-    if (!builtHtml) return;
-    if (asPdfHint) {
-      const printable = builtHtml.replace(
-        '</body>',
-        '<script>setTimeout(()=>window.print&&window.print(),300);</script></body>'
-      );
-      const blob = new Blob([printable], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(studioTitle || 'kitest-ai-pdf').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-print.html`;
-      a.click();
-      URL.revokeObjectURL(url);
-      return;
-    }
-    const blob = new Blob([builtHtml], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(studioTitle || 'kitest-ai-app').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleRegenerateMessage = (aiIdx: number) => {
-    if (isStreaming) return;
-    let lastUserPrompt = '';
-    for (let i = aiIdx - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') {
-        lastUserPrompt = messages[i].text;
-        break;
-      }
-    }
-    if (!lastUserPrompt) return;
-    const targetAi = messages[aiIdx];
-    const lastUserMsg = messages.slice(0, aiIdx).reverse().find((m) => m.role === 'user');
-    setMessages((prev) => prev.slice(0, aiIdx));
-    streamGeminiResponse({
-      prompt: lastUserPrompt,
-      regenerateFromMessageId: lastUserMsg?.serverId || targetAi?.serverId,
-      skipUserBubble: true,
-    });
-  };
-
-  const handleCopyText = (id: string, text: string) => {
-    navigator.clipboard?.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
-
-  const handleSpeakText = (id: string, text: string) => {
-    if (!('speechSynthesis' in window)) return;
-    if (isSpeakingId === id) {
-      window.speechSynthesis.cancel();
-      setIsSpeakingId(null);
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const cleanSpeech = text
-      .replace(/[*_#`~]/g, '')
-      .replace(/\[.*?\]\(.*?\)/g, '')
-      .replace(/```[\s\S]*?```/g, 'Kod bloki mavjud.');
-    const utterance = new SpeechSynthesisUtterance(cleanSpeech);
-    utterance.lang = 'uz-UZ';
-    utterance.rate = 1.05;
-    utterance.onend = () => setIsSpeakingId(null);
-    utterance.onerror = () => setIsSpeakingId(null);
-    setIsSpeakingId(id);
-    window.speechSynthesis.speak(utterance);
-  };
-
-  const renderTextWithFormatting = (text: string, keyPrefix: string) => {
-    const lines = text.split('\n');
-    return (
-      <div key={keyPrefix} className="space-y-1.5 text-sm leading-relaxed">
-        {lines.map((line, idx) => {
-          if (!line.trim()) return <div key={`${keyPrefix}_${idx}`} className="h-1.5" />;
-          if (line.startsWith('### ')) {
-            return (
-              <h4 key={`${keyPrefix}_${idx}`} className="text-sm font-bold text-indigo-700 dark:text-sky-300 pt-2 pb-0.5">
-                {line.replace('### ', '')}
-              </h4>
-            );
-          }
-          if (line.startsWith('## ')) {
-            return (
-              <h3 key={`${keyPrefix}_${idx}`} className="text-base font-bold text-slate-900 dark:text-white pt-2.5 pb-1">
-                {line.replace('## ', '')}
-              </h3>
-            );
-          }
-          if (line.startsWith('# ')) {
-            return (
-              <h2 key={`${keyPrefix}_${idx}`} className="text-lg font-bold text-slate-900 dark:text-white pt-3 pb-1 border-b border-slate-200 dark:border-slate-800">
-                {line.replace('# ', '')}
-              </h2>
-            );
-          }
-          const isBullet = line.startsWith('- ') || line.startsWith('* ');
-          const lineText = isBullet ? line.substring(2) : line;
-          const boldParts = lineText.split(/(\*\*.*?\*\*|`[^`]+`)/g);
-          return (
-            <p key={`${keyPrefix}_${idx}`} className={isBullet ? 'flex items-start gap-2 pl-1.5' : ''}>
-              {isBullet && <span className="text-indigo-600 dark:text-sky-400 mt-0.5 font-bold">•</span>}
-              <span>
-                {boldParts.map((bp, bIdx) => {
-                  if (bp.startsWith('**') && bp.endsWith('**')) {
-                    return <strong key={`bp_${keyPrefix}_${idx}_${bIdx}`} className="font-bold">{bp.slice(2, -2)}</strong>;
-                  }
-                  if (bp.startsWith('`') && bp.endsWith('`')) {
-                    return (
-                      <code key={`bp_${keyPrefix}_${idx}_${bIdx}`} className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-indigo-700 dark:text-sky-300 font-mono text-xs">
-                        {bp.slice(1, -1)}
-                      </code>
-                    );
-                  }
-                  return bp;
-                })}
-              </span>
-            </p>
-          );
-        })}
-      </div>
-    );
-  };
-
-  const renderFormattedContent = (content: string) => {
-    const codeBlockRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-    const parts: React.ReactNode[] = [];
-    let lastIndex = 0;
-    let match;
-    while ((match = codeBlockRegex.exec(content)) !== null) {
-      if (match.index > lastIndex) {
-        parts.push(renderTextWithFormatting(content.slice(lastIndex, match.index), `txt_${lastIndex}`));
-      }
-      const lang = match[1] || 'code';
-      const code = match[2];
-      const codeBlockId = `code_${match.index}_${lang}`;
-      parts.push(
-        <div key={codeBlockId} className="my-3 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-950 shadow-sm">
-          <div className="flex items-center justify-between px-3.5 py-2 bg-slate-900 border-b border-slate-800 text-xs text-slate-400">
-            <span className="font-mono font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
-              <Code2 className="w-3.5 h-3.5" />
-              {lang}
-            </span>
-            <button
-              type="button"
-              onClick={() => handleCopyText(codeBlockId, code)}
-              className="flex items-center gap-1 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
-            >
-              {copiedId === codeBlockId ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="text-emerald-400">Nusxa olindi</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Kod nusxasi</span>
-                </>
-              )}
-            </button>
-          </div>
-          <pre className="p-3.5 text-xs font-mono text-emerald-300 overflow-x-auto leading-relaxed">
-            <code>{code}</code>
-          </pre>
-        </div>
-      );
-      lastIndex = match.index + match[0].length;
-    }
-    if (lastIndex < content.length) {
-      parts.push(renderTextWithFormatting(content.slice(lastIndex), `txt_${lastIndex}`));
-    }
-    return parts;
-  };
-
-  const currentBuilderMeta =
-    workspaceMode !== 'chat' && workspaceMode !== 'showcase'
-      ? BUILDER_TEMPLATES[workspaceMode]
-      : null;
+  const isBuilderView = [
+    'new_project',
+    'app_builder',
+    'website_builder',
+    'game_builder',
+    'code_editor',
+    'design_studio',
+    'database',
+  ].includes(sidebarSection);
 
   return (
-    <div className="flex h-[calc(100vh-7.5rem)] max-w-7xl mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
-      {/* LEFT SIDEBAR: CONVERSATIONS + MEMORY */}
-      {historyOpen && (
-        <aside className="w-64 lg:w-72 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 flex flex-col">
-          <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-2">
-            <button
-              type="button"
-              onClick={handleNewChat}
-              className="w-full py-2.5 px-3.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Yangi suhbat</span>
-            </button>
-
-            {onNavigateToMemoryCenter && (
-              <button
-                type="button"
-                onClick={onNavigateToMemoryCenter}
-                className="w-full py-2 px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <Brain className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400" />
-                  <span>Xotira Markazi</span>
-                </span>
-                <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-sky-400">
-                  {enabledMemoryCount} faol
-                </span>
-              </button>
-            )}
+    <div className={`rounded-2xl border overflow-hidden flex flex-col min-h-[780px] ${surfaceBg}`}>
+      {/* Top Studio Bar */}
+      <header className={`h-14 px-4 border-b flex items-center justify-between gap-3 shrink-0 ${panelBg}`}>
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shrink-0">
+            <Sparkles className="w-4 h-4" />
           </div>
-
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
-            <div className="px-2 py-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              Suhbatlar tarixi ({conversations.length})
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-extrabold tracking-tight truncate">KITEST AI STUDIO</span>
+              <span className="text-xs text-slate-400 truncate hidden sm:inline">
+                / {projectTitle}
+              </span>
             </div>
+          </div>
+        </div>
 
-            {!currentUser ? (
-              <div className="p-3 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Suhbatlar tarixini doimiy bazada saqlash uchun tizimga kiring.
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoStack.length === 0}
+            className="p-2 rounded-lg border border-slate-700/40 hover:bg-slate-800/40 disabled:opacity-40 cursor-pointer"
+            title="Ortga (Undo)"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            className="p-2 rounded-lg border border-slate-700/40 hover:bg-slate-800/40 disabled:opacity-40 cursor-pointer"
+            title="Oldinga (Redo)"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSaveProjectToCloud}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Saqlash</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadZip}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">ZIP</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setGithubModalOpen(true)}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Github className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">GitHub</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePublishProject}
+            disabled={isPublishing}
+            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            <span>{isPublishing ? 'Nashr...' : 'Publish'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStudioTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            className="p-2 rounded-lg border border-slate-700/40 hover:bg-slate-800/40 cursor-pointer"
+            title="Light / Dark Rejim"
+          >
+            {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main 3-Pane Layout */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+        {/* 1. LEFT 12-ITEM SIDEBAR */}
+        <aside className={`w-full lg:w-56 border-b lg:border-b-0 lg:border-r p-2.5 flex lg:flex-col gap-1 overflow-x-auto shrink-0 ${panelBg}`}>
+          {SIDEBAR_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = sidebarSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSidebarSection(item.id);
+                  if (item.id === 'new_project') {
+                    setActiveProjectKey('');
+                    setProjectTitle('Yangi KITEST AI Loyiha');
+                    setProjectFiles(STARTER_FILES);
+                    setSelectedFilePath('index.html');
+                    setPatchExistingMode(false);
+                    setPublishResult(null);
+                    setBuilderStatusMsg('');
+                  } else if (item.projectType) {
+                    setProjectType(item.projectType);
+                    if (item.id === 'code_editor') setInspectorTab('code');
+                  }
+                }}
+                className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-2.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-blue-600 text-white'
+                    : isDark
+                    ? 'text-slate-300 hover:bg-slate-800/70'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* 2. CENTER + RIGHT WORKSPACE */}
+        {isBuilderView && (
+          <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 min-w-0">
+            {/* CENTER COMPOSER & BUILD STATUS */}
+            <section className={`xl:col-span-5 border-b xl:border-b-0 xl:border-r p-4 flex flex-col gap-4 ${panelBg}`}>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-extrabold">AI Loyiha Yaratuvchi</h2>
+                  <p className="text-xs text-slate-400">
+                    Barcha dasturlash tillari, o&apos;yin, sayt, backend va mobil ilovalar
+                  </p>
+                </div>
+                <select
+                  value={activeModel}
+                  onChange={(e) => setActiveModel(e.target.value as any)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono ${inputBg}`}
+                >
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                </select>
               </div>
-            ) : conversations.length === 0 ? (
-              <div className="p-3 text-xs text-slate-500 dark:text-slate-400">
-                Hali saqlangan suhbatlar yo&apos;q.
+
+              {/* Project Meta & Mode */}
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={projectTitle}
+                  onChange={(e) => setProjectTitle(e.target.value)}
+                  placeholder="Loyiha nomi..."
+                  className={`px-3 py-2 rounded-lg border text-xs font-semibold ${inputBg}`}
+                />
+                <select
+                  value={projectType}
+                  onChange={(e) => setProjectType(e.target.value)}
+                  className={`px-3 py-2 rounded-lg border text-xs ${inputBg}`}
+                >
+                  <option value="website">Veb-sayt / Landing</option>
+                  <option value="app">Full-stack Veb Ilova</option>
+                  <option value="game">O&apos;yin (2D / 3D Canvas)</option>
+                  <option value="mobile">Android / Mobil Ilova</option>
+                  <option value="video">Video &amp; Audio Montaj</option>
+                  <option value="presentation">Prezentatsiya Deck</option>
+                  <option value="code">Python / C++ / Java / SQL</option>
+                  <option value="design">UI/UX Dizayn Tizimi</option>
+                </select>
               </div>
-            ) : (
-              conversations.map((conv) => {
-                const isSelected = activeConversationId === conv.id && workspaceMode === 'chat';
-                const isEditing = editingConvId === conv.id;
-                return (
-                  <div
-                    key={`conv_item_${conv.id}`}
-                    className={`group rounded-xl p-2 text-xs transition-colors flex items-center justify-between gap-1.5 ${
-                      isSelected
-                        ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-sky-300 border border-indigo-200 dark:border-indigo-800/70'
-                        : 'hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {isEditing ? (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          handleRenameConversation(conv.id);
-                        }}
-                        className="flex-1 flex items-center gap-1"
+
+              {/* Big Prompt Box */}
+              <div className="flex-1 flex flex-col gap-2">
+                <textarea
+                  rows={6}
+                  value={builderPrompt}
+                  onChange={(e) => setBuilderPrompt(e.target.value)}
+                  placeholder="Masalan: Menga Roblox'ga o'xshagan multiplayer o'yin yarat — yoki: Fon rangini ko'k gradientga o'zgartir..."
+                  className={`w-full flex-1 min-h-[150px] p-3.5 rounded-xl border text-sm leading-relaxed resize-y ${inputBg}`}
+                />
+
+                {builderAttachment && (
+                  <div className="px-3 py-2 rounded-lg bg-blue-600/15 border border-blue-500/30 flex items-center justify-between text-xs">
+                    <span className="truncate font-mono">{builderAttachment.name}</span>
+                    <button type="button" onClick={() => setBuilderAttachment(null)} className="cursor-pointer">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex items-center gap-2">
+                    <label className="px-3 py-2 rounded-lg border border-slate-700/50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-800/40">
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>Rasm / Fayl</span>
+                      <input
+                        type="file"
+                        className="hidden"
+                        onChange={(e) => void handleUploadMediaFile(e, true)}
+                      />
+                    </label>
+
+                    <label className="flex items-center gap-1.5 text-xs cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={patchExistingMode}
+                        onChange={(e) => setPatchExistingMode(e.target.checked)}
+                        className="accent-blue-600"
+                      />
+                      <span>Qisman tahrir (Patch)</span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {isGenerating ? (
+                      <button
+                        type="button"
+                        onClick={() => buildAbortRef.current?.abort()}
+                        className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <input
-                          type="text"
-                          autoFocus
-                          value={editingConvTitle}
-                          onChange={(e) => setEditingConvTitle(e.target.value)}
-                          onBlur={() => handleRenameConversation(conv.id)}
-                          className="w-full px-2 py-1 rounded bg-white dark:bg-slate-900 border border-indigo-400 text-xs focus:outline-none"
-                        />
-                      </form>
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                        <span>Stop</span>
+                      </button>
                     ) : (
                       <button
                         type="button"
-                        onClick={() => openConversation(conv)}
-                        className="flex-1 min-w-0 text-left flex items-center gap-2 cursor-pointer"
+                        onClick={() => void handleGenerateProject()}
+                        className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                        <span className="truncate font-medium">{conv.title}</span>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{patchExistingMode ? 'O‘zgartirish' : 'Generate'}</span>
                       </button>
                     )}
+                  </div>
+                </div>
+              </div>
 
-                    {!isEditing && (
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+              {/* Build Progress / Summary */}
+              {isGenerating && (
+                <div className="p-3.5 rounded-xl bg-blue-600/10 border border-blue-500/30 space-y-2 text-xs">
+                  <div className="font-bold text-blue-400 flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>AI Loyiha Qurmoqda...</span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1 text-[11px] text-center">
+                    {['Reja', 'Dizayn', 'Kod', 'Tekshiruv', 'Preview'].map((label, i) => (
+                      <div
+                        key={label}
+                        className={`py-1 rounded font-semibold ${
+                          i <= buildStepIndex
+                            ? 'bg-blue-600 text-white'
+                            : isDark
+                            ? 'bg-slate-800 text-slate-400'
+                            : 'bg-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {label}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {builderError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-400 font-semibold">
+                  {builderError}
+                </div>
+              )}
+
+              {builderStatusMsg && (
+                <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-400 font-semibold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{builderStatusMsg}</span>
+                </div>
+              )}
+
+              {publishResult && (
+                <div className="p-3.5 rounded-xl bg-blue-600/15 border border-blue-500/40 space-y-2 text-xs">
+                  <div className="font-bold text-blue-300">Sayt Internetga Chiqarildi!</div>
+                  <div className="font-mono text-[11px] break-all">{publishResult.brandUrl}</div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(`${window.location.origin}${publishResult.prettyPath}`);
+                        setCopiedSlugUrl(true);
+                        setTimeout(() => setCopiedSlugUrl(false), 2000);
+                      }}
+                      className="px-3 py-1 rounded bg-slate-800 text-white font-semibold cursor-pointer"
+                    >
+                      {copiedSlugUrl ? 'Nusxalandi' : 'Havolani Nusxalash'}
+                    </button>
+                    {onOpenPublishedApp && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPublishedApp(publishResult.slug)}
+                        className="px-3 py-1 rounded bg-blue-600 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Ochish</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {builderSummary && (
+                <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${inputBg}`}>
+                  <div className="font-bold">AI Xulosasi:</div>
+                  <p className="opacity-85 leading-relaxed">{builderSummary}</p>
+                  {buildStepsText.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 opacity-80">
+                      {buildStepsText.slice(0, 5).map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {/* Quick Templates */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Tezkor Shablonlar
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {QUICK_BUILDER_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.title}
+                      type="button"
+                      onClick={() => {
+                        setProjectType(tpl.type);
+                        setProjectTitle(tpl.title);
+                        setBuilderPrompt(tpl.prompt);
+                      }}
+                      className={`p-2 rounded-lg border text-left text-xs hover:border-blue-500 transition-colors cursor-pointer ${inputBg}`}
+                    >
+                      <div className="font-bold truncate">{tpl.title}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* RIGHT 6-TAB INSPECTOR */}
+            <section className="xl:col-span-7 flex flex-col min-h-[620px] min-w-0">
+              <div className={`px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${panelBg}`}>
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: 'preview', label: 'Live Preview', icon: Eye },
+                      { id: 'code', label: `Code (${projectFiles.length})`, icon: Code2 },
+                      { id: 'console', label: `Console (${consoleLogs.length})`, icon: Terminal },
+                      { id: 'errors', label: `Errors (${runtimeErrors.length})`, icon: AlertTriangle },
+                      { id: 'components', label: 'Components', icon: Layers },
+                      { id: 'project_settings', label: 'Project Settings', icon: Settings },
+                    ] as const
+                  ).map((t) => {
+                    const Icon = t.icon;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setInspectorTab(t.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                          inspectorTab === t.id
+                            ? 'bg-blue-600 text-white'
+                            : isDark
+                            ? 'text-slate-300 hover:bg-slate-800'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{t.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {inspectorTab === 'preview' && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewViewport('desktop')}
+                      className={`p-1.5 rounded cursor-pointer ${previewViewport === 'desktop' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}
+                      title="Desktop"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewViewport('tablet')}
+                      className={`p-1.5 rounded cursor-pointer ${previewViewport === 'tablet' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}
+                      title="Tablet"
+                    >
+                      <Tablet className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewViewport('mobile')}
+                      className={`p-1.5 rounded cursor-pointer ${previewViewport === 'mobile' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}
+                      title="Mobile"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 p-3 overflow-auto flex flex-col">
+                {inspectorTab === 'preview' && (
+                  <div className="flex-1 flex justify-center items-stretch">
+                    <iframe
+                      title={projectTitle}
+                      srcDoc={previewSrcDoc}
+                      sandbox="allow-scripts allow-forms allow-modals"
+                      className={`border rounded-xl bg-white min-h-[560px] transition-all ${
+                        previewViewport === 'mobile'
+                          ? 'w-[375px]'
+                          : previewViewport === 'tablet'
+                          ? 'w-[768px]'
+                          : 'w-full'
+                      }`}
+                    />
+                  </div>
+                )}
+
+                {inspectorTab === 'code' && (
+                  <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3 min-h-[540px]">
+                    <div className={`md:col-span-4 rounded-xl border p-2.5 flex flex-col gap-1.5 ${panelBg}`}>
+                      <div className="flex items-center justify-between pb-1 border-b border-slate-700/40">
+                        <span className="text-xs font-bold">Fayllar</span>
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingFile(!isAddingFile)}
+                          className="p-1 rounded hover:bg-slate-700/40 cursor-pointer"
+                          title="Yangi fayl"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {isAddingFile && (
+                        <div className="flex gap-1 my-1">
+                          <input
+                            type="text"
+                            value={newFileName}
+                            onChange={(e) => setNewFileName(e.target.value)}
+                            placeholder="main.py / App.tsx"
+                            className={`flex-1 px-2 py-1 rounded border text-xs font-mono ${inputBg}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = newFileName.trim().replace(/^\/+/, '');
+                              if (!clean) return;
+                              const ext = clean.split('.').pop() || 'text';
+                              pushFilesWithUndo([
+                                ...projectFiles,
+                                { path: clean, language: ext, content: '' },
+                              ]);
+                              setSelectedFilePath(clean);
+                              setNewFileName('');
+                              setIsAddingFile(false);
+                            }}
+                            className="px-2 py-1 rounded bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+
+                      {projectFiles.map((f) => (
+                        <div
+                          key={f.path}
+                          className={`px-2.5 py-2 rounded-lg text-xs font-mono flex items-center justify-between gap-2 cursor-pointer ${
+                            activeFile?.path === f.path
+                              ? 'bg-blue-600 text-white'
+                              : isDark
+                              ? 'hover:bg-slate-800 text-slate-300'
+                              : 'hover:bg-slate-100 text-slate-700'
+                          }`}
+                          onClick={() => setSelectedFilePath(f.path)}
+                        >
+                          <span className="truncate flex items-center gap-1.5">
+                            <FileCode2 className="w-3.5 h-3.5 shrink-0" />
+                            {f.path}
+                          </span>
+                          {projectFiles.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                pushFilesWithUndo(projectFiles.filter((x) => x.path !== f.path));
+                              }}
+                              className="opacity-70 hover:opacity-100 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="md:col-span-8 flex flex-col gap-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-mono font-bold">
+                          {activeFile?.path} ({activeFile?.language})
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
-                            setEditingConvId(conv.id);
-                            setEditingConvTitle(conv.title);
+                            if (activeFile) {
+                              navigator.clipboard?.writeText(activeFile.content);
+                            }
                           }}
-                          className="p-1 rounded hover:bg-white dark:hover:bg-slate-700 text-slate-500 hover:text-indigo-600 cursor-pointer"
+                          className="px-2.5 py-1 rounded bg-slate-800 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Edit3 className="w-3 h-3" />
+                          <Copy className="w-3 h-3" />
+                          <span>Nusxalash</span>
+                        </button>
+                      </div>
+                      <textarea
+                        value={activeFile?.content || ''}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setProjectFiles((prev) =>
+                            prev.map((f) =>
+                              f.path === activeFile?.path ? { ...f, content: nextVal } : f
+                            )
+                          );
+                        }}
+                        spellCheck={false}
+                        className={`flex-1 min-h-[480px] p-3.5 rounded-xl border font-mono text-xs leading-relaxed resize-none ${inputBg}`}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {inspectorTab === 'console' && (
+                  <div className={`flex-1 rounded-xl border p-3.5 space-y-2 font-mono text-xs ${panelBg}`}>
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-700/40">
+                      <span className="font-bold">Live Console Chiqishlari</span>
+                      <button
+                        type="button"
+                        onClick={() => setConsoleLogs([])}
+                        className="px-2.5 py-1 rounded bg-slate-800 text-white cursor-pointer"
+                      >
+                        Tozalash
+                      </button>
+                    </div>
+                    {consoleLogs.length === 0 ? (
+                      <div className="text-slate-400 py-8 text-center">
+                        Console yozuvlari hali yo&apos;q. Preview bilan ishlang.
+                      </div>
+                    ) : (
+                      consoleLogs.map((l, idx) => (
+                        <div
+                          key={idx}
+                          className={`p-2 rounded border ${
+                            l.type === 'error' || l.type === 'runtime_error'
+                              ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                              : l.type === 'warn'
+                              ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                              : 'border-slate-700/40 text-slate-300'
+                          }`}
+                        >
+                          <span className="opacity-60 mr-2">[{l.time}]</span>
+                          <span>{l.text}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === 'errors' && (
+                  <div className={`flex-1 rounded-xl border p-4 space-y-3 ${panelBg}`}>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold">Xatolar va AI Auto-Fix</h3>
+                      <button
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={() =>
+                          void handleGenerateProject(
+                            'autofix',
+                            runtimeErrors.map((e) => e.text).join('\n') ||
+                              'Koddagi barcha potensial xatolarni tekshir va yaxshila.'
+                          )
+                        }
+                        className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Wrench className="w-3.5 h-3.5" />
+                        <span>AI Auto-Fix</span>
+                      </button>
+                    </div>
+                    {runtimeErrors.length === 0 ? (
+                      <div className="p-6 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold text-center">
+                        Hozircha runtime xatolar aniqlanmadi.
+                      </div>
+                    ) : (
+                      runtimeErrors.map((err, idx) => (
+                        <div key={idx} className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs font-mono text-rose-300">
+                          [{err.time}] {err.text}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === 'components' && (
+                  <div className={`flex-1 rounded-xl border p-4 space-y-3 ${panelBg}`}>
+                    <h3 className="text-sm font-bold">Loyiha Komponentlari va Tuzilmasi</h3>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {extractedComponents.map((c) => (
+                        <div key={c.file} className={`p-3 rounded-xl border text-xs space-y-1.5 ${inputBg}`}>
+                          <div className="font-mono font-bold text-blue-400">{c.file}</div>
+                          {c.symbols.length === 0 ? (
+                            <div className="text-slate-400">Asosiy hujjat</div>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {c.symbols.map((sym) => (
+                                <span key={sym} className="px-2 py-0.5 rounded bg-blue-500/15 font-mono text-[11px]">
+                                  {sym}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {inspectorTab === 'project_settings' && (
+                  <div className={`flex-1 rounded-xl border p-4 space-y-5 ${panelBg}`}>
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-bold">kitest.ai.studio/nomi/ Nashr Manzili</h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-mono text-slate-400">https://kitest.ai.studio/</span>
+                        <input
+                          type="text"
+                          value={customSlugInput}
+                          onChange={(e) => setCustomSlugInput(e.target.value)}
+                          placeholder="mening-loyiham"
+                          className={`flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border text-xs font-mono ${inputBg}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={handlePublishProject}
+                          className="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Publish
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 border-t border-slate-700/40 pt-4">
+                      <h3 className="text-sm font-bold flex items-center gap-2">
+                        <History className="w-4 h-4 text-blue-400" />
+                        <span>Versiyalar Tarixi ({projectVersions.length})</span>
+                      </h3>
+                      {projectVersions.length === 0 ? (
+                        <p className="text-xs text-slate-400">
+                          Loyihani saqlaganingizda versiya tarixi shu yerda ko&apos;rinadi.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-72 overflow-y-auto">
+                          {projectVersions.map((v) => (
+                            <div
+                              key={v.id}
+                              className={`p-3 rounded-lg border flex items-center justify-between gap-2 text-xs ${inputBg}`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold">
+                                  v{v.versionNumber} · {v.summary || 'Versiya'}
+                                </div>
+                                <div className="text-[11px] text-slate-400 truncate">
+                                  {new Date(v.createdAt).toLocaleString('uz-UZ')}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!activeProjectKey) return;
+                                  const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                                  const res = await fetch(
+                                    `/api/ai/studio/projects/${encodeURIComponent(activeProjectKey)}/restore-version`,
+                                    {
+                                      method: 'POST',
+                                      headers,
+                                      body: JSON.stringify({ versionId: v.id }),
+                                    }
+                                  );
+                                  const data = await res.json();
+                                  if (res.ok && Array.isArray(data.files)) {
+                                    pushFilesWithUndo(data.files);
+                                    setBuilderStatusMsg(`v${v.versionNumber} versiyasi tiklandi`);
+                                  }
+                                }}
+                                className="px-3 py-1 rounded bg-emerald-600 text-white font-bold cursor-pointer shrink-0"
+                              >
+                                Tiklash
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* MY PROJECTS + 30-DAY TRASH */}
+        {sidebarSection === 'my_projects' && (
+          <div className="flex-1 p-5 space-y-6 overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-extrabold">Saqlangan Loyihalar (Global SQL Xotira)</h2>
+                <p className="text-xs text-slate-400">
+                  Barcha loyihalaringiz va fayllaringiz Cloud SQL da doimiy saqlanadi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadStudioProjects()}
+                className="px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+              >
+                {loadingProjects ? 'Yuklanmoqda...' : 'Yangilash'}
+              </button>
+            </div>
+
+            {savedProjects.length === 0 ? (
+              <div className={`p-8 rounded-2xl border text-center text-xs text-slate-400 ${panelBg}`}>
+                Hali saqlangan AI Studio loyihalari yo&apos;q. Yangi loyiha yarating!
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {savedProjects.map((p) => (
+                  <div key={p.projectKey} className={`p-4 rounded-xl border space-y-3 ${panelBg}`}>
+                    <div>
+                      <div className="text-[11px] font-mono text-blue-400 uppercase">{p.projectType}</div>
+                      <h3 className="text-sm font-extrabold truncate">{p.title}</h3>
+                      <p className="text-xs text-slate-400 line-clamp-2 mt-1">{p.description || 'KITEST AI Loyiha'}</p>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-700/30">
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenProject(p.projectKey)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Studiyada Ochish
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const headers = await getKitestAuthHeaders();
+                          await fetch(`/api/ai/studio/projects/${encodeURIComponent(p.projectKey)}`, {
+                            method: 'DELETE',
+                            headers,
+                          });
+                          void loadStudioProjects();
+                        }}
+                        className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                        title="Savatga yuborish (30 kun)"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {trashProjects.length > 0 && (
+              <div className="space-y-3 pt-4 border-t border-slate-700/40">
+                <h3 className="text-sm font-bold text-amber-400">
+                  O&apos;chirilgan Loyihalar (30 kun ichida tiklash mumkin)
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {trashProjects.map((tp) => (
+                    <div key={tp.projectKey} className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${panelBg}`}>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate">{tp.title}</div>
+                        <div className="text-[11px] text-slate-400">{tp.projectType}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const headers = await getKitestAuthHeaders();
+                          await fetch(`/api/ai/studio/projects/${encodeURIComponent(tp.projectKey)}/restore`, {
+                            method: 'POST',
+                            headers,
+                          });
+                          void loadStudioProjects();
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Tiklash</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* AI CHAT */}
+        {sidebarSection === 'ai_chat' && (
+          <div className="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-[640px]">
+            <div className={`md:col-span-3 border-b md:border-b-0 md:border-r p-3 space-y-2 ${panelBg}`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveConversationId(null);
+                  setMessages([
+                    {
+                      id: `c_${Date.now()}`,
+                      role: 'model',
+                      text: 'Yangi suhbat ochildi! Savolingizni yozing.',
+                      timestamp: '',
+                    },
+                  ]);
+                }}
+                className="w-full py-2 px-3 rounded-lg bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Yangi Suhbat</span>
+              </button>
+              <div className="space-y-1 max-h-[520px] overflow-y-auto">
+                {conversations.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={async () => {
+                      setActiveConversationId(c.id);
+                      const headers = await getKitestAuthHeaders();
+                      const res = await fetch(`/api/ai/conversations/${c.id}/messages`, { headers });
+                      const d = await res.json();
+                      if (res.ok && Array.isArray(d.messages)) {
+                        setMessages(
+                          d.messages.map((m: any) => ({
+                            id: `m_${m.id}`,
+                            role: m.role === 'user' ? 'user' : 'model',
+                            text: m.content,
+                            timestamp: '',
+                          }))
+                        );
+                      }
+                    }}
+                    className={`w-full text-left px-2.5 py-2 rounded-lg text-xs truncate cursor-pointer ${
+                      activeConversationId === c.id ? 'bg-blue-600/20 text-blue-400 font-bold' : 'hover:bg-slate-800/40'
+                    }`}
+                  >
+                    {c.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="md:col-span-9 flex flex-col p-4 gap-3">
+              <div className="flex-1 overflow-y-auto space-y-3 max-h-[540px] pr-1">
+                {messages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`p-3.5 rounded-2xl text-sm max-w-3xl ${
+                      m.role === 'user'
+                        ? 'ml-auto bg-blue-600 text-white'
+                        : isDark
+                        ? 'bg-[#0f1523] border border-slate-800'
+                        : 'bg-white border border-slate-200'
+                    }`}
+                  >
+                    <div className="whitespace-pre-wrap leading-relaxed">{m.text}</div>
+                    {m.role === 'model' && (
+                      <div className="flex items-center gap-2 mt-2 pt-1.5 border-t border-slate-700/20 text-xs opacity-75">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(m.text);
+                            setCopiedMsgId(m.id);
+                            setTimeout(() => setCopiedMsgId(null), 1500);
+                          }}
+                          className="inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedMsgId === m.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>Nusxalash</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteConversation(conv.id)}
-                          className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/60 text-slate-500 hover:text-rose-600 cursor-pointer"
+                          onClick={() => {
+                            if (!('speechSynthesis' in window)) return;
+                            if (speakingMsgId === m.id) {
+                              window.speechSynthesis.cancel();
+                              setSpeakingMsgId(null);
+                            } else {
+                              window.speechSynthesis.cancel();
+                              const utt = new SpeechSynthesisUtterance(m.text.slice(0, 1200));
+                              utt.lang = 'uz-UZ';
+                              utt.onend = () => setSpeakingMsgId(null);
+                              setSpeakingMsgId(m.id);
+                              window.speechSynthesis.speak(utt);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          {speakingMsgId === m.id ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                          <span>O&apos;qib berish</span>
                         </button>
                       </div>
                     )}
                   </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className="p-3 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
-            <div className="flex items-center justify-between">
-              <span>Daraja:</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{studentGrade}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>Engine:</span>
-              <span className="font-mono font-semibold text-indigo-600 dark:text-sky-400">
-                KITEST AI Pro
-              </span>
-            </div>
-          </div>
-        </aside>
-      )}
-
-      {/* RIGHT MAIN WORKSPACE */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Studio Mode Bar */}
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setHistoryOpen((p) => !p)}
-                className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-pointer"
-                title="Suhbatlar paneli"
-              >
-                <PanelLeft className="w-4 h-4" />
-              </button>
-
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-sky-500 flex items-center justify-center text-white shrink-0">
-                <Sparkles className="w-4 h-4" />
-              </div>
-
-              <div>
-                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>KITEST AI Studio</span>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                    Onlayn
-                  </span>
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Chat &amp; RAG · Ilova · Video Montaj · Prezentatsiya · O&apos;yin · Publish
-                </p>
-              </div>
-            </div>
-
-            {workspaceMode === 'chat' && (
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setUseRag((p) => !p)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                    useRag
-                      ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-sky-300'
-                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
-                  }`}
-                >
-                  <Database className="w-3.5 h-3.5" />
-                  <span>RAG</span>
-                </button>
-
-                {useRag && (
-                  <select
-                    value={subjectFilter}
-                    onChange={(e) => setSubjectFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
-                  >
-                    {SUBJECT_FILTERS.map((s) => (
-                      <option key={`rag_subj_${s}`} value={s}>
-                        {s === 'all' ? 'Barcha fanlar' : s}
-                      </option>
-                    ))}
-                  </select>
+                ))}
+                {streamingText && (
+                  <div className={`p-3.5 rounded-2xl text-sm max-w-3xl ${panelBg} border`}>
+                    <div className="whitespace-pre-wrap leading-relaxed">{streamingText}</div>
+                  </div>
                 )}
+                <div ref={messagesEndRef} />
+              </div>
 
-                <button
-                  type="button"
-                  onClick={() => setDeepReasoning((p) => !p)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                    deepReasoning
-                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
-                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
-                  }`}
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>Chuqur Tahlil</span>
-                </button>
+              <div className="flex items-end gap-2 pt-2 border-t border-slate-700/30">
+                <label className="p-2.5 rounded-xl border border-slate-700/50 cursor-pointer">
+                  <Paperclip className="w-4 h-4" />
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const rd = new FileReader();
+                      rd.onload = () =>
+                        setChatAttachment({
+                          name: f.name,
+                          mimeType: f.type,
+                          base64Data: String(rd.result || ''),
+                        });
+                      rd.readAsDataURL(f);
+                    }}
+                  />
+                </label>
+                <textarea
+                  rows={2}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendChat();
+                    }
+                  }}
+                  placeholder={chatAttachment ? `Fayl: ${chatAttachment.name}` : 'Savolingizni yozing...'}
+                  className={`flex-1 p-3 rounded-xl border text-sm resize-none ${inputBg}`}
+                />
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={() => chatAbortRef.current?.abort()}
+                    className="px-4 py-3 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleSendChat()}
+                    className="px-4 py-3 rounded-xl bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
+        {/* FILE MANAGER */}
+        {sidebarSection === 'file_manager' && (
+          <div className="flex-1 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-extrabold">Global Media &amp; Fayl Boshqaruvi</h2>
+                <p className="text-xs text-slate-400">Yuklangan barcha rasmlar va fayllar Cloud SQL bazada saqlanadi.</p>
+              </div>
+              <label className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                <Upload className="w-4 h-4" />
+                <span>Yangi Fayl Yuklash</span>
+                <input type="file" className="hidden" onChange={(e) => void handleUploadMediaFile(e, false)} />
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {uploadedFiles.map((uf) => (
+                <div key={uf.fileKey} className={`p-3 rounded-xl border space-y-2 ${panelBg}`}>
+                  {uf.mimeType.startsWith('image/') && (
+                    <img src={uf.url} alt={uf.fileName} className="w-full h-36 object-cover rounded-lg" />
+                  )}
+                  <div className="text-xs font-bold truncate">{uf.fileName}</div>
+                  <div className="text-[11px] font-mono text-slate-400">
+                    {(uf.sizeBytes / 1024).toFixed(1)} KB
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigator.clipboard?.writeText(uf.url)}
+                      className="px-2.5 py-1 rounded bg-slate-800 text-white text-xs cursor-pointer"
+                    >
+                      URL Nusxalash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const headers = await getKitestAuthHeaders();
+                        await fetch(`/api/ai/studio/files/${encodeURIComponent(uf.fileKey)}`, {
+                          method: 'DELETE',
+                          headers,
+                        });
+                        void loadUploadedFiles();
+                      }}
+                      className="text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* AI MEMORY & PUBLISHED SHOWCASE */}
+        {sidebarSection === 'ai_memory' && (
+          <div className="flex-1 p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold">AI Xotira &amp; Nashr Qilingan Ilovalar ({showcaseApps.length})</h2>
+                <p className="text-xs text-slate-400">Faol shaxsiy xotira yozuvlari: {enabledMemoryCount} ta</p>
+              </div>
+              <div className="flex gap-2">
+                {onNavigateToMemoryCenter && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToMemoryCenter}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Xotira Markazi
+                  </button>
+                )}
                 {onNavigateToTestMaker && (
                   <button
                     type="button"
                     onClick={onNavigateToTestMaker}
-                    className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
                   >
-                    <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
-                    <span>AI Test Tuzish</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Studio Mode Selector Strip (ChatGPT / Claude Artifacts / Gemini Studio) */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {(
-              [
-                { id: 'chat', label: 'Chat & RAG', icon: MessageSquare },
-                { id: 'app', label: 'Ilova & Sayt', icon: Globe },
-                { id: 'video', label: 'Video & Audio', icon: Film },
-                { id: 'presentation', label: 'Prezentatsiya', icon: Presentation },
-                { id: 'game', label: "O'yin Studio", icon: Gamepad2 },
-                { id: 'code', label: 'Kod & PDF', icon: Code2 },
-                { id: 'showcase', label: 'Publish Galereya', icon: LayoutGrid },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = workspaceMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setWorkspaceMode(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* ============================================================ */}
-        {/* MODE 1: CHAT & RAG                                           */}
-        {/* ============================================================ */}
-        {workspaceMode === 'chat' && (
-          <>
-            <div className="px-4 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 overflow-x-auto py-0.5">
-                {SUGGESTED_PROMPTS.map((item, idx) => (
-                  <button
-                    key={`prompt_chip_${item.category}_${idx}`}
-                    type="button"
-                    onClick={() => streamGeminiResponse({ prompt: item.prompt })}
-                    className="px-2.5 py-1 rounded-lg text-xs font-medium bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    {item.category}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1.5 text-xs shrink-0">
-                <Target className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400" />
-                {taskEditing ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleSaveActiveTask();
-                    }}
-                    className="flex items-center gap-1"
-                  >
-                    <input
-                      type="text"
-                      autoFocus
-                      value={activeTask}
-                      onChange={(e) => setActiveTask(e.target.value)}
-                      onBlur={handleSaveActiveTask}
-                      placeholder="Joriy maqsad..."
-                      className="px-2 py-1 rounded bg-white dark:bg-slate-950 border border-indigo-400 text-xs w-48 focus:outline-none"
-                    />
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setTaskEditing(true)}
-                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer flex items-center gap-1"
-                  >
-                    <span>
-                      Vazifa: <strong>{activeTask || "Belgilash"}</strong>
-                    </span>
-                    <Edit3 className="w-3 h-3 opacity-60" />
+                    Test Yaratish
                   </button>
                 )}
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 bg-slate-50/50 dark:bg-slate-950">
-              {messages.map((msg, idx) => {
-                const isUser = msg.role === 'user';
-                const hasContextMeta =
-                  (msg.ragSources && msg.ragSources.length > 0) ||
-                  (msg.usedMemories && msg.usedMemories.length > 0);
-                const sourcesExpanded = Boolean(expandedSourcesMap[msg.id]);
-                return (
-                  <motion.div
-                    key={`pro_msg_${msg.id}_${idx}`}
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className={`flex items-start gap-3 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
-                  >
-                    <div
-                      className={`w-9 h-9 rounded-xl flex-shrink-0 flex items-center justify-center text-sm ${
-                        isUser
-                          ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold'
-                          : msg.isError
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-gradient-to-br from-indigo-600 to-violet-600 text-white'
-                      }`}
-                    >
-                      {isUser ? (
-                        currentUser?.name?.charAt(0).toUpperCase() || <UserIcon className="w-4 h-4" />
-                      ) : msg.isError ? (
-                        <AlertCircle className="w-4 h-4" />
-                      ) : (
-                        <Bot className="w-4 h-4" />
-                      )}
-                    </div>
-
-                    <div
-                      className={`max-w-[88%] sm:max-w-[80%] rounded-2xl p-4 ${
-                        isUser
-                          ? 'bg-indigo-600 text-white rounded-tr-xs'
-                          : msg.isError
-                          ? 'bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-tl-xs'
-                          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 rounded-tl-xs shadow-xs'
-                      }`}
-                    >
-                      {!isUser && (
-                        <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800 text-xs">
-                          <span className="font-bold text-indigo-600 dark:text-sky-400">
-                            {msg.isError ? 'Tizim xabarlashuvi' : 'KITESTAI'}
-                          </span>
-                          <span className="text-[11px] text-slate-400 font-mono tabular-nums">
-                            {msg.timestamp}
-                          </span>
-                        </div>
-                      )}
-
-                      {msg.attachmentPreviewUrl && (
-                        <img
-                          src={msg.attachmentPreviewUrl}
-                          alt={msg.attachmentName || 'Yuklangan rasm'}
-                          className="max-h-52 rounded-lg mb-2.5 border border-white/20 object-contain"
-                        />
-                      )}
-                      {msg.attachmentName && !msg.attachmentPreviewUrl && (
-                        <div className="mb-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/10 dark:bg-white/10 text-xs font-medium">
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>{msg.attachmentName}</span>
-                        </div>
-                      )}
-
-                      <div className="text-sm">{renderFormattedContent(msg.text)}</div>
-
-                      {!isUser && hasContextMeta && (
-                        <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedSourcesMap((prev) => ({
-                                ...prev,
-                                [msg.id]: !prev[msg.id],
-                              }))
-                            }
-                            className="text-xs font-semibold text-indigo-600 dark:text-sky-400 flex items-center gap-1.5 cursor-pointer hover:underline"
-                          >
-                            <Database className="w-3.5 h-3.5" />
-                            <span>
-                              Xotira ({msg.usedMemories?.length || 0}) va Manbalar ({msg.ragSources?.length || 0})
-                            </span>
-                            {sourcesExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                          </button>
-                          {sourcesExpanded && (
-                            <div className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
-                              {msg.ragSources?.map((src, sIdx) => (
-                                <div key={`rag_src_${msg.id}_${sIdx}`} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                                  <span className="truncate">
-                                    <strong>{src.documentTitle}</strong> — {src.sectionTitle}
-                                  </span>
-                                  <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0">
-                                    {Math.round(src.similarity * 100)}%
-                                  </span>
-                                </div>
-                              ))}
-                              {msg.usedMemories && msg.usedMemories.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {msg.usedMemories.map((mem) => (
-                                    <span key={`used_mem_${msg.id}_${mem.id}`} className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-sky-300 border border-indigo-200 dark:border-indigo-800">
-                                      {mem.title}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {!isUser && (
-                        <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-400">
-                          <div>
-                            {idx > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => handleRegenerateMessage(idx)}
-                                disabled={isStreaming}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer"
-                              >
-                                <RefreshCw className="w-3.5 h-3.5" />
-                                <span>Qayta yaratish</span>
-                              </button>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleSpeakText(msg.id, msg.text)}
-                              className={`p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${
-                                isSpeakingId === msg.id ? 'text-indigo-600 dark:text-amber-400' : 'text-slate-400'
-                              }`}
-                            >
-                              {isSpeakingId === msg.id ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyText(msg.id, msg.text)}
-                              className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
-                            >
-                              {copiedId === msg.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </motion.div>
-                );
-              })}
-
-              {isStreaming && (
-                <div className="flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shrink-0">
-                    <Sparkles className="w-4 h-4 animate-spin" />
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {showcaseApps.map((app) => (
+                <div key={app.slug} className={`p-4 rounded-xl border space-y-2 ${panelBg}`}>
+                  <div className="text-[11px] font-mono text-blue-400">
+                    kitest.ai.studio/{app.slug}/
                   </div>
-                  <div className="max-w-[88%] sm:max-w-[80%] rounded-2xl p-4 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-slate-800 dark:text-slate-100 rounded-tl-xs shadow-xs space-y-2">
-                    <div className="flex items-center justify-between gap-4 pb-1.5 border-b border-slate-100 dark:border-slate-800 text-xs">
-                      <span className="font-bold text-indigo-600 dark:text-sky-400">KITESTAI · Yozmoqda...</span>
-                    </div>
-                    {streamingText ? (
-                      renderFormattedContent(streamingText)
-                    ) : (
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Tahlil qilinmoqda...</p>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div ref={messagesEndRef} />
-            </div>
-
-            <div className="p-3.5 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
-              {pendingAttachment && (
-                <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {pendingAttachment.previewUrl ? (
-                      <img src={pendingAttachment.previewUrl} alt={pendingAttachment.name} className="w-8 h-8 rounded object-cover shrink-0" />
-                    ) : (
-                      <FileText className="w-4 h-4 text-indigo-600 dark:text-sky-400 shrink-0" />
-                    )}
-                    <span className="truncate font-semibold">{pendingAttachment.name}</span>
-                  </div>
-                  <button type="button" onClick={() => setPendingAttachment(null)} className="p-1 text-slate-500 hover:text-rose-600 cursor-pointer">
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  streamGeminiResponse({ prompt: inputPrompt, attachment: pendingAttachment });
-                }}
-                className="flex items-end gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2 focus-within:border-indigo-500"
-              >
-                <input ref={fileInputRef} type="file" accept="image/*,.pdf,.docx,.txt,.md" onChange={handleFilePicked} className="hidden" />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={isStreaming}
-                  className="p-2.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                  title="Rasm, PDF, DOCX yoki TXT fayl yuklash"
-                >
-                  <Paperclip className="w-4 h-4" />
-                </button>
-
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={inputPrompt}
-                  onChange={(e) => setInputPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      streamGeminiResponse({ prompt: inputPrompt, attachment: pendingAttachment });
-                    }
-                  }}
-                  placeholder="Matematika, kimyo, kod yoki yuklangan darslik bo'yicha savol yozing..."
-                  className="flex-1 max-h-32 min-h-[40px] resize-none bg-transparent px-2 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none"
-                />
-
-                <button
-                  type="submit"
-                  disabled={(!inputPrompt.trim() && !pendingAttachment) || isStreaming}
-                  className={`inline-flex items-center justify-center w-10 h-10 rounded-lg font-bold shrink-0 ${
-                    (inputPrompt.trim() || pendingAttachment) && !isStreaming
-                      ? 'bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer'
-                      : 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
-                  }`}
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              </form>
-            </div>
-          </>
-        )}
-
-        {/* ============================================================ */}
-        {/* MODE 2: ARTIFACT STUDIO (APP / VIDEO / SLIDES / GAME / CODE) */}
-        {/* ============================================================ */}
-        {currentBuilderMeta && (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/70 dark:bg-slate-950 flex flex-col gap-4">
-            {/* Prompt & Controls Card */}
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                    {currentBuilderMeta.label}
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {currentBuilderMeta.badge} · G&apos;oyangizni yozing, AI darhol yaratib ishga tushiradi va Publish havola beradi.
-                  </p>
-                </div>
-              </div>
-
-              {/* Starter Prompt Chips */}
-              <div className="flex flex-wrap gap-1.5">
-                {currentBuilderMeta.prompts.map((sp, i) => (
-                  <button
-                    key={`sp_${workspaceMode}_${i}`}
-                    type="button"
-                    onClick={() => handleBuildStudioArtifact(sp)}
-                    className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-indigo-700 dark:text-sky-300 text-left cursor-pointer"
-                  >
-                    + {sp.slice(0, 62)}...
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <input
-                  type="text"
-                  value={studioTitle}
-                  onChange={(e) => setStudioTitle(e.target.value)}
-                  placeholder={`Nomi (masalan: ${currentBuilderMeta.titleHint})`}
-                  className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
-                />
-                <input
-                  type="text"
-                  value={studioPrompt}
-                  onChange={(e) => setStudioPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleBuildStudioArtifact();
-                    }
-                  }}
-                  placeholder="Nimani yaratish kerak? Batafsil yozing..."
-                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {buildError ? (
-                  <span className="text-xs text-rose-500 font-semibold">{buildError}</span>
-                ) : (
-                  <span className="text-[11px] text-slate-400">
-                    Xavfsiz HTML5 + WebAudio + Canvas muhiti
-                  </span>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!studioPrompt.trim() || isBuildingApp}
-                  onClick={() => handleBuildStudioArtifact()}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  {isBuildingApp ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
-                  )}
-                  <span>{isBuildingApp ? 'AI Yaratmoqda...' : 'AI Bilan Yaratish'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Artifact Workspace: Live Sandboxed Preview + Code + Publish */}
-            {builtHtml && (
-              <div className="flex-1 min-h-[420px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setStudioTab('preview')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
-                        studioTab === 'preview'
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                      }`}
-                    >
-                      Jonli Ko&apos;rish
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStudioTab('code')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
-                        studioTab === 'code'
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                      }`}
-                    >
-                      Kod Muharriri
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadStudioFile(false)}
-                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>HTML</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadStudioFile(true)}
-                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>PDF / Chop etish</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isPublishingApp}
-                      onClick={handlePublishArtifact}
-                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <Rocket className="w-3.5 h-3.5" />
-                      <span>{isPublishingApp ? 'Yuklanmoqda...' : 'Publish (Chop etish)'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {publishedLink && (
-                  <div className="px-4 py-2.5 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span className="font-bold text-emerald-800 dark:text-emerald-200">
-                        Chop etildi:
-                      </span>
-                      <code className="font-mono text-emerald-700 dark:text-emerald-300 truncate">
-                        {publishedLink}
-                      </code>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                  <h3 className="text-sm font-extrabold truncate">{app.title}</h3>
+                  <p className="text-xs text-slate-400 line-clamp-2">{app.description}</p>
+                  <div className="flex gap-2 pt-2">
+                    {onOpenPublishedApp && (
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(publishedLink);
-                          setCopiedPublishLink(true);
-                          setTimeout(() => setCopiedPublishLink(false), 2000);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 font-bold cursor-pointer"
-                      >
-                        {copiedPublishLink ? 'Nusxalandi!' : 'Nusxalash'}
-                      </button>
-                      {onOpenPublishedApp && publishedSlug && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenPublishedApp(publishedSlug)}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold cursor-pointer"
-                        >
-                          Alohida Oynada Ochish
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {studioTab === 'preview' ? (
-                  <iframe
-                    title={studioTitle || 'KITEST AI Studio Preview'}
-                    srcDoc={builtHtml}
-                    sandbox="allow-scripts allow-forms allow-modals"
-                    className="w-full flex-1 min-h-[380px] bg-white border-0"
-                  />
-                ) : (
-                  <textarea
-                    value={builtHtml}
-                    onChange={(e) => setBuiltHtml(e.target.value)}
-                    spellCheck={false}
-                    className="w-full flex-1 min-h-[380px] p-4 bg-slate-950 text-emerald-300 font-mono text-xs focus:outline-none resize-none"
-                  />
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ============================================================ */}
-        {/* MODE 3: PUBLISHED AI APPS SHOWCASE GALEREYA                  */}
-        {/* ============================================================ */}
-        {workspaceMode === 'showcase' && (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/70 dark:bg-slate-950 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                  KITEST AI Studio Galereyasi ({showcaseApps.length})
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Foydalanuvchilar yaratib Publish qilgan barcha ilovalar, video montajlar, prezentatsiyalar va o&apos;yinlar.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={loadShowcaseApps}
-                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${showcaseLoading ? 'animate-spin' : ''}`} />
-                <span>Yangilash</span>
-              </button>
-            </div>
-
-            {showcaseApps.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3">
-                <Sparkles className="w-8 h-8 text-indigo-500 mx-auto" />
-                <p className="text-sm font-bold text-slate-800 dark:text-white">
-                  Hali publish qilingan ilovalar yo&apos;q
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Yuqoridan Ilova, Video yoki O&apos;yin rejimini tanlab birinchi loyihangizni yarating!
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {showcaseApps.map((app) => (
-                  <div
-                    key={app.slug}
-                    className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px] font-mono">
-                        <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-sky-300 font-bold uppercase">
-                          {app.mode || app.appType || 'app'}
-                        </span>
-                        <span className="text-slate-400 inline-flex items-center gap-1">
-                          <Eye className="w-3 h-3" />
-                          {app.viewsCount || 0}
-                        </span>
-                      </div>
-                      <h4 className="text-sm font-extrabold text-slate-900 dark:text-white line-clamp-1">
-                        {app.title}
-                      </h4>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                        {app.description}
-                      </p>
-                      <div className="text-[11px] text-slate-400">
-                        Muallif: <strong className="text-slate-700 dark:text-slate-200">{app.authorName}</strong>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onOpenPublishedApp) {
-                            onOpenPublishedApp(app.slug);
-                          }
-                        }}
-                        className="flex-1 py-1.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+                        onClick={() => onOpenPublishedApp(app.slug)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
                       >
                         Ochish
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setStudioTitle(`${app.title} (Remix)`);
-                          setStudioDesc(app.description);
-                          setStudioPrompt(app.prompt || app.title);
-                          setBuiltHtml(app.htmlCode);
-                          setWorkspaceMode(((app.mode || app.appType || 'app') as StudioWorkspaceMode));
-                        }}
-                        className="py-1.5 px-3 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
-                      >
-                        Tahrirlash
-                      </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProjectTitle(app.title);
+                        setProjectDesc(app.description || '');
+                        setProjectFiles([
+                          { path: 'index.html', language: 'html', content: app.htmlCode, isEntry: true },
+                        ]);
+                        setSidebarSection('website_builder');
+                        setInspectorTab('preview');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Remix
+                    </button>
                   </div>
-                ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* STUDIO SETTINGS */}
+        {sidebarSection === 'settings' && (
+          <div className="flex-1 p-5 max-w-2xl space-y-4">
+            <h2 className="text-lg font-extrabold">KITEST AI Studio Sozlamalari</h2>
+            <div className={`p-4 rounded-xl border space-y-4 ${panelBg}`}>
+              <div className="flex items-center justify-between text-xs">
+                <span>Standart AI Model</span>
+                <select
+                  value={activeModel}
+                  onChange={(e) => setActiveModel(e.target.value as any)}
+                  className={`px-3 py-1.5 rounded-lg border font-mono ${inputBg}`}
+                >
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                </select>
               </div>
-            )}
+              <div className="flex items-center justify-between text-xs">
+                <span>Interfeys Rangi</span>
+                <button
+                  type="button"
+                  onClick={() => setStudioTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-bold cursor-pointer"
+                >
+                  {isDark ? 'Dark Rejim' : 'Light Rejim'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
+
+      {/* GITHUB PUSH MODAL */}
+      {githubModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={handlePushToGithub}
+            className={`w-full max-w-md rounded-2xl border p-5 space-y-4 ${panelBg}`}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold flex items-center gap-2">
+                <Github className="w-5 h-5" />
+                <span>GitHub Repozitoriyga Yuklash</span>
+              </h3>
+              <button type="button" onClick={() => setGithubModalOpen(false)} className="cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Token brauzerda saqlanmaydi, faqat bir martalik GitHub API ulanishi uchun ishlatiladi.
+            </p>
+            <input
+              type="text"
+              required
+              value={githubRepoName}
+              onChange={(e) => setGithubRepoName(e.target.value)}
+              placeholder="Repozitoriy nomi (masalan: kitest-app)"
+              className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${inputBg}`}
+            />
+            <input
+              type="password"
+              required
+              value={githubPat}
+              onChange={(e) => setGithubPat(e.target.value)}
+              placeholder="GitHub Personal Access Token (ghp_...)"
+              className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${inputBg}`}
+            />
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={githubPrivate}
+                onChange={(e) => setGithubPrivate(e.target.checked)}
+              />
+              <span>Yopiq (Private) repozitoriy</span>
+            </label>
+
+            {githubResult.error && (
+              <div className="p-2.5 rounded-lg bg-rose-500/15 text-rose-400 text-xs">{githubResult.error}</div>
+            )}
+            {githubResult.url && (
+              <div className="p-2.5 rounded-lg bg-emerald-500/15 text-emerald-400 text-xs space-y-1">
+                <div>Muvaffaqiyatli yuklandi!</div>
+                <a href={githubResult.url} target="_blank" rel="noreferrer" className="underline font-mono">
+                  {githubResult.url}
+                </a>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGithubModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Yopish
+              </button>
+              <button
+                type="submit"
+                disabled={githubBusy}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+              >
+                {githubBusy ? 'Yuklanmoqda...' : 'GitHubga Push Qilish'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

@@ -97,10 +97,12 @@ interface AdminPanelProps {
   onOpenCertificatesStore?: () => void;
   onOpenLuckyWheel?: () => void;
   onOpenMajlis?: () => void;
+  onViewUserProfile?: (user: User) => void;
 }
 
 type AdminSectionTab =
   | 'cloud_storage'
+  | 'governance'
   | 'ratings'
   | 'coding_management'
   | 'wallet_grants'
@@ -138,6 +140,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onOpenCertificatesStore,
   onOpenLuckyWheel,
   onOpenMajlis,
+  onViewUserProfile,
 }) => {
   const [activeSection, setActiveSection] = useState<AdminSectionTab>('ratings');
   const [liveOnlineUsers, setLiveOnlineUsers] = useState<OnlinePresenceUser[]>([]);
@@ -231,11 +234,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  // Inline passcode & Face ID state when not unlocked yet
+  // Inline passcode, first-run bootstrap & Face ID state when not unlocked yet
   const [inputPasscode, setInputPasscode] = useState('');
   const [showInputPasscode, setShowInputPasscode] = useState(false);
   const [passcodeError, setPasscodeError] = useState<string | null>(null);
   const [isAdminFaceScannerOpen, setIsAdminFaceScannerOpen] = useState(false);
+  const [bootstrapRequired, setBootstrapRequired] = useState(false);
+  const [bootstrapPasscode, setBootstrapPasscode] = useState('');
+  const [bootstrapBusy, setBootstrapBusy] = useState(false);
 
   // Add Creator form state
   const [creatorName, setCreatorName] = useState('');
@@ -702,12 +708,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [grantReason, setGrantReason] = useState<string>("Faollik va rag'bat uchun");
   const [grantStatusMsg, setGrantStatusMsg] = useState<string | null>(null);
 
-  // 3. Security & 2FA Audit, KITEST LITE Rooms, Published AI Apps
+  // 3. Security & 2FA Audit, KITEST LITE Rooms, Published AI Apps, Owner Governance
   const [securityAuditLogs, setSecurityAuditLogs] = useState<any[]>([]);
   const [securityUsersSummary, setSecurityUsersSummary] = useState<any[]>([]);
   const [adminLiteRooms, setAdminLiteRooms] = useState<any[]>([]);
   const [adminAiApps, setAdminAiApps] = useState<any[]>([]);
   const [secSectionLoading, setSecSectionLoading] = useState(false);
+  const [governanceData, setGovernanceData] = useState<any | null>(null);
+  const [quizReports, setQuizReports] = useState<any[]>([]);
+  const [govStatusMsg, setGovStatusMsg] = useState('');
+  const [govSaving, setGovSaving] = useState(false);
 
   const activeAdminToken = adminPasscode || getInMemoryAdminSessionToken();
   const hasAdminAccess = Boolean(isAdminUnlocked && activeAdminToken);
@@ -716,6 +726,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     'Content-Type': 'application/json',
     'x-admin-email': currentUser?.email || ADMIN_EMAIL,
     ...(activeAdminToken ? { 'x-admin-session': activeAdminToken } : {}),
+  };
+
+  useEffect(() => {
+    if (hasAdminAccess) return;
+    fetch('/api/admin/bootstrap-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && typeof d.bootstrapRequired === 'boolean') {
+          setBootstrapRequired(d.bootstrapRequired);
+        }
+      })
+      .catch(() => {});
+  }, [hasAdminAccess]);
+
+  const fetchGovernanceOverview = async () => {
+    if (!activeAdminToken) return;
+    setSecSectionLoading(true);
+    try {
+      const [govRes, repRes] = await Promise.all([
+        fetch('/api/admin/governance/overview', { headers: adminHeaders }),
+        fetch('/api/kitest-lite/reports', { headers: adminHeaders }),
+      ]);
+      const govJson = govRes.ok ? await govRes.json() : null;
+      const repJson = repRes.ok ? await repRes.json() : null;
+      if (govJson?.success) setGovernanceData(govJson);
+      if (repJson?.success && Array.isArray(repJson.reports)) setQuizReports(repJson.reports);
+    } catch {}
+    setSecSectionLoading(false);
   };
 
   const fetchSecurityOverview = async () => {
@@ -786,6 +824,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (activeSection === 'security_audit') void fetchSecurityOverview();
     if (activeSection === 'kitest_lite_admin') void fetchLiteRoomsAdmin();
     if (activeSection === 'ai_apps_admin') void fetchAiAppsAdmin();
+    if (activeSection === 'governance') void fetchGovernanceOverview();
   }, [activeSection, hasAdminAccess]);
 
   // All 100% submissions
@@ -927,6 +966,57 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>Admin Panelni Ochish</span>
             </button>
           </form>
+
+          {bootstrapRequired && (
+            <div className="pt-4 border-t border-slate-800 space-y-3">
+              <div className="text-xs font-bold text-amber-300">
+                Birinchi marta sozlash: Admin boshqaruv parolini o&apos;rnating (kamida 6 belgi)
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={bootstrapPasscode}
+                  onChange={(e) => setBootstrapPasscode(e.target.value)}
+                  placeholder="Yangi admin parol..."
+                  className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-amber-500/40 text-xs text-white font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={bootstrapBusy || bootstrapPasscode.trim().length < 6}
+                  onClick={async () => {
+                    setBootstrapBusy(true);
+                    setPasscodeError(null);
+                    try {
+                      const res = await fetch('/api/admin/bootstrap-claim', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ passcode: bootstrapPasscode.trim() }),
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.unlocked && data.adminSessionToken) {
+                        setInMemoryAdminSessionToken(data.adminSessionToken);
+                        if (data.sessionToken) setInMemoryUserSessionToken(data.sessionToken);
+                        onUnlockAdmin(
+                          data.adminSessionToken,
+                          data.user,
+                          Array.isArray(data.users) ? data.users : undefined
+                        );
+                      } else {
+                        setPasscodeError(data.error || 'O‘rnatishda xatolik');
+                      }
+                    } catch {
+                      setPasscodeError("Server bilan bog'lanishda xatolik");
+                    } finally {
+                      setBootstrapBusy(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-black cursor-pointer"
+                >
+                  {bootstrapBusy ? 'Saqlanmoqda...' : 'O‘rnatish'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <FaceIdScannerModal
@@ -2101,6 +2191,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         >
           <Bot className="w-4 h-4 text-indigo-400" />
           <span>✨ AI Studio Ilovalar</span>
+        </button>
+
+        <button
+          onClick={() => setActiveSection('governance')}
+          className={`py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+            activeSection === 'governance'
+              ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30'
+              : 'bg-slate-900 text-emerald-300 hover:text-white border border-emerald-500/40'
+          }`}
+        >
+          <Database className="w-4 h-4 text-emerald-400" />
+          <span>Owner &amp; Global Xotira</span>
         </button>
       </div>
 
@@ -4807,6 +4909,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                            {onViewUserProfile && (
+                              <button
+                                type="button"
+                                onClick={() => onViewUserProfile(u)}
+                                className="py-1.5 px-3 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Profilni Ko&apos;rish</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => handleOpenEditUser(u)}
@@ -5489,6 +5602,247 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION: OWNER & GLOBAL MEMORY GOVERNANCE                             */}
+      {/* ===================================================================== */}
+      {activeSection === 'governance' && (
+        <div className="space-y-6">
+          <div className="p-5 rounded-2xl bg-slate-900 border border-emerald-500/30 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <Database className="w-5 h-5 text-emerald-400" />
+                  <span>Owner Boshqaruvi, Cloud SQL Xotira &amp; Moderatsiya</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Platforma Egasi: <span className="font-mono text-emerald-300">{governanceData?.ownerEmail || ADMIN_EMAIL}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={fetchGovernanceOverview}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+              >
+                {secSectionLoading ? 'Yangilanmoqda...' : 'Yangilash'}
+              </button>
+            </div>
+
+            {govStatusMsg && (
+              <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs font-bold text-emerald-200">
+                {govStatusMsg}
+              </div>
+            )}
+
+            {/* Cloud SQL Metrics */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="text-[11px] text-slate-400">AI Loyihalar</div>
+                <div className="text-xl font-black font-mono tabular-nums text-white mt-1">
+                  {governanceData?.storageOverview?.aiProjectsCount ?? 0}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="text-[11px] text-slate-400">Loyiha Fayllari</div>
+                <div className="text-xl font-black font-mono tabular-nums text-sky-400 mt-1">
+                  {governanceData?.storageOverview?.projectFilesCount ?? 0}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="text-[11px] text-slate-400">Yuklangan Media</div>
+                <div className="text-xl font-black font-mono tabular-nums text-purple-400 mt-1">
+                  {governanceData?.storageOverview?.uploadedFilesCount ?? 0}
+                  <span className="text-xs text-slate-400 ml-1">
+                    ({((governanceData?.storageOverview?.totalUploadedBytes || 0) / (1024 * 1024)).toFixed(2)} MB)
+                  </span>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="text-[11px] text-slate-400">KITEST Quizlar</div>
+                <div className="text-xl font-black font-mono tabular-nums text-amber-400 mt-1">
+                  {governanceData?.storageOverview?.quizGamesCount ?? 0}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="text-[11px] text-slate-400">Turnirlar</div>
+                <div className="text-xl font-black font-mono tabular-nums text-emerald-400 mt-1">
+                  {governanceData?.storageOverview?.tournamentsCount ?? 0}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="text-[11px] text-slate-400">Xato Loglari</div>
+                <div className="text-xl font-black font-mono tabular-nums text-rose-400 mt-1">
+                  {governanceData?.storageOverview?.errorCount ?? 0}
+                </div>
+              </div>
+            </div>
+
+            {/* Global AI & Quiz Settings */}
+            <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+              <h3 className="text-xs font-bold text-emerald-300 uppercase tracking-wider">
+                AI Studio &amp; Quiz Tizim Qoidalari (Doimiy SQL Sozlamalari)
+              </h3>
+              <div className="flex flex-wrap items-center gap-4 text-xs">
+                <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={governanceData?.aiRules?.aiEnabled !== false}
+                    onChange={(e) =>
+                      setGovernanceData((prev: any) => ({
+                        ...(prev || {}),
+                        aiRules: { ...(prev?.aiRules || {}), aiEnabled: e.target.checked },
+                      }))
+                    }
+                    className="w-4 h-4 accent-emerald-500"
+                  />
+                  <span>AI Studio Generatsiya Faol</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={governanceData?.aiRules?.quizPublicCreation !== false}
+                    onChange={(e) =>
+                      setGovernanceData((prev: any) => ({
+                        ...(prev || {}),
+                        aiRules: { ...(prev?.aiRules || {}), quizPublicCreation: e.target.checked },
+                      }))
+                    }
+                    className="w-4 h-4 accent-emerald-500"
+                  />
+                  <span>Ommaviy Viktorinalar Yaratishga Ruxsat</span>
+                </label>
+
+                <select
+                  value={governanceData?.aiRules?.defaultModel || 'gemini-4-hydrogen'}
+                  onChange={(e) =>
+                    setGovernanceData((prev: any) => ({
+                      ...(prev || {}),
+                      aiRules: { ...(prev?.aiRules || {}), defaultModel: e.target.value },
+                    }))
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                >
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Asosiy)</option>
+                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Tezkor)</option>
+                </select>
+
+                <button
+                  type="button"
+                  disabled={govSaving}
+                  onClick={async () => {
+                    setGovSaving(true);
+                    setGovStatusMsg('');
+                    try {
+                      const res = await fetch('/api/admin/governance/settings', {
+                        method: 'PUT',
+                        headers: adminHeaders,
+                        body: JSON.stringify(governanceData?.aiRules || {}),
+                      });
+                      if (res.ok) {
+                        setGovStatusMsg('Tizim qoidalari Cloud SQL ga saqlandi!');
+                      }
+                    } catch {}
+                    setGovSaving(false);
+                  }}
+                  className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                >
+                  Saqlash
+                </button>
+              </div>
+            </div>
+
+            {/* Delegated Admins & Creators Role Controls + Recent Activity Logs */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 max-h-80 overflow-y-auto">
+                <h3 className="text-xs font-bold text-sky-300 uppercase tracking-wider">
+                  Owner Rollari &amp; Admin Huquqlari
+                </h3>
+                {users
+                  .filter((u) => u.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase())
+                  .slice(0, 25)
+                  .map((u) => (
+                    <div
+                      key={`gov_u_${u.id}`}
+                      className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">{u.name}</div>
+                        <div className="text-[11px] text-slate-400 font-mono truncate">@{u.username} · {u.role}</div>
+                      </div>
+                      <select
+                        value={u.role}
+                        onChange={async (e) => {
+                          const nextRole = e.target.value;
+                          const res = await fetch('/api/admin/governance/admin-role', {
+                            method: 'PUT',
+                            headers: adminHeaders,
+                            body: JSON.stringify({ userId: u.id, role: nextRole }),
+                          });
+                          if (res.ok) {
+                            setGovStatusMsg(`@${u.username} roli ${nextRole} ga yangilandi!`);
+                            await onRefreshData();
+                          } else {
+                            const d = await res.json().catch(() => ({}));
+                            setGovStatusMsg(d.error || 'Faqat Owner o‘zgartira oladi.');
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-white"
+                      >
+                        <option value="user">user</option>
+                        <option value="creator">creator</option>
+                        <option value="admin">admin</option>
+                      </select>
+                    </div>
+                  ))}
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 max-h-80 overflow-y-auto">
+                <h3 className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                  Quiz Shikoyatlari ({quizReports.length}) &amp; Faoliyat Jurnali
+                </h3>
+                {quizReports.map((rep) => (
+                  <div key={`rep_${rep.id}`} className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-xs flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">{rep.reporterName}: {rep.reason}</div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        {rep.quizKey || rep.roomPin} · {rep.status}
+                      </div>
+                    </div>
+                    {rep.status !== 'resolved' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await fetch(`/api/kitest-lite/reports/${rep.id}`, {
+                            method: 'PATCH',
+                            headers: adminHeaders,
+                            body: JSON.stringify({ status: 'resolved' }),
+                          });
+                          void fetchGovernanceOverview();
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                      >
+                        Hal qilindi
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {(governanceData?.storageOverview?.recentLogs || []).map((log: any, idx: number) => (
+                  <div key={`glog_${log.id || idx}`} className="p-2 rounded-lg bg-slate-900/70 border border-slate-800/80 text-[11px]">
+                    <div className="flex justify-between text-slate-400 font-mono">
+                      <span className={log.level === 'error' ? 'text-rose-400 font-bold' : 'text-emerald-300'}>
+                        {log.category} · {log.action}
+                      </span>
+                      <span>{log.createdAt ? new Date(log.createdAt).toLocaleTimeString('uz-UZ') : ''}</span>
+                    </div>
+                    <div className="text-slate-200 mt-0.5">{log.message}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

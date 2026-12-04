@@ -10,6 +10,7 @@ import {
 import { playKitestSound } from './KitestEmblem';
 import { readAndOptimizeAvatarFile } from './ProfileModal';
 import { REGIONS_LIST, UZBEKISTAN_LOCATIONS } from '../constants/uzbekistanLocations';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
   ArrowLeft,
   Copy,
@@ -85,6 +86,11 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [copied, setCopied] = useState(false);
+  const [serverData, setServerData] = useState<{
+    quizStats?: any;
+    aiProjects?: any[];
+    submissions?: Submission[];
+  } | null>(null);
 
   useEffect(() => {
     setName(profileUser.name);
@@ -97,6 +103,23 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
     setIsEditing(false);
     setErrorMsg('');
     setSuccessMsg('');
+    setServerData(null);
+
+    getKitestAuthHeaders()
+      .then((hdrs) =>
+        fetch(`/api/users/${encodeURIComponent(profileUser.id)}`, { headers: hdrs })
+      )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.user && d.user.id === profileUser.id) {
+          setServerData({
+            quizStats: d.quizStats || null,
+            aiProjects: Array.isArray(d.aiProjects) ? d.aiProjects : [],
+            submissions: Array.isArray(d.submissions) ? d.submissions : undefined,
+          });
+        }
+      })
+      .catch(() => {});
   }, [profileUser]);
 
   const cleanUsername = username.trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '_');
@@ -129,8 +152,11 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
   const personalUrl = `${window.location.origin}/@${encodeURIComponent(profileUser.username)}`;
 
   const mySubmissions = useMemo(
-    () => submissions.filter((s) => s.userId === profileUser.id),
-    [submissions, profileUser.id]
+    () =>
+      serverData?.submissions
+        ? serverData.submissions
+        : submissions.filter((s) => s.userId === profileUser.id),
+    [submissions, profileUser.id, serverData]
   );
 
   const rankClass = computeRankClass(profileUser.rating || 0);
@@ -603,6 +629,35 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
           </div>
         </div>
       </div>
+
+      {serverData?.quizStats && (
+        <div className="rounded-2xl bg-white dark:bg-[#0d1428] border border-slate-200 dark:border-indigo-500/20 p-5 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+          <div>
+            <span className="text-slate-500 dark:text-slate-400 block">Quiz O&apos;yinlar</span>
+            <span className="text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+              {serverData.quizStats.gamesPlayed || 0}
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-500 dark:text-slate-400 block">G&apos;alabalar</span>
+            <span className="text-lg font-extrabold font-mono tabular-nums text-emerald-500">
+              {serverData.quizStats.winsCount || 0}
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-500 dark:text-slate-400 block">Aniqlik</span>
+            <span className="text-lg font-extrabold font-mono tabular-nums text-sky-500">
+              {serverData.quizStats.accuracyPct || 0}%
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-500 dark:text-slate-400 block">AI Studio Loyihalar</span>
+            <span className="text-lg font-extrabold font-mono tabular-nums text-indigo-500">
+              {serverData.aiProjects?.length || 0}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Recent Activity */}
       <div className="rounded-3xl bg-white dark:bg-[#0d1428] border border-slate-200 dark:border-indigo-500/20 p-6 space-y-4">

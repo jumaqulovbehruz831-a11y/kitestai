@@ -285,4 +285,192 @@ export const publishedAiApps = pgTable('published_ai_apps', {
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
+export const aiProjects = pgTable('ai_projects', {
+  id: serial('id').primaryKey(),
+  projectKey: text('project_key').notNull().unique(),
+  ownerUserId: integer('owner_user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  appUserId: text('app_user_id').notNull().default(''),
+  title: text('title').notNull(),
+  slug: text('slug').notNull().default(''),
+  description: text('description').notNull().default(''),
+  projectType: text('project_type').notNull().default('website'),
+  themeMode: text('theme_mode').notNull().default('dark'),
+  activeModel: text('active_model').notNull().default('gemini-4-hydrogen'),
+  isPublished: boolean('is_published').notNull().default(false),
+  isPublic: boolean('is_public').notNull().default(true),
+  githubRepoUrl: text('github_repo_url').notNull().default(''),
+  metadataJson: text('metadata_json').notNull().default('{}'),
+  deletedAt: timestamp('deleted_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const projectFiles = pgTable('project_files', {
+  id: serial('id').primaryKey(),
+  projectId: integer('project_id')
+    .references(() => aiProjects.id, { onDelete: 'cascade' })
+    .notNull(),
+  path: text('path').notNull(),
+  language: text('language').notNull().default('html'),
+  content: text('content').notNull().default(''),
+  isEntry: boolean('is_entry').notNull().default(false),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const projectVersions = pgTable('project_versions', {
+  id: serial('id').primaryKey(),
+  projectId: integer('project_id')
+    .references(() => aiProjects.id, { onDelete: 'cascade' })
+    .notNull(),
+  versionNumber: integer('version_number').notNull().default(1),
+  promptUsed: text('prompt_used').notNull().default(''),
+  summary: text('summary').notNull().default(''),
+  filesSnapshotJson: text('files_snapshot_json').notNull().default('[]'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const uploadedFiles = pgTable('uploaded_files', {
+  id: serial('id').primaryKey(),
+  fileKey: text('file_key').notNull().unique(),
+  ownerAppUserId: text('owner_app_user_id').notNull().default(''),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull().default('application/octet-stream'),
+  sizeBytes: integer('size_bytes').notNull().default(0),
+  category: text('category').notNull().default('general'),
+  dataBase64: text('data_base64').notNull().default(''),
+  deletedAt: timestamp('deleted_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const activityLogs = pgTable('activity_logs', {
+  id: serial('id').primaryKey(),
+  actorAppUserId: text('actor_app_user_id').notNull().default(''),
+  actorEmail: text('actor_email').notNull().default(''),
+  level: text('level').notNull().default('info'),
+  category: text('category').notNull().default('platform'),
+  action: text('action').notNull(),
+  message: text('message').notNull().default(''),
+  detailsJson: text('details_json').notNull().default('{}'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const systemSettings = pgTable('system_settings', {
+  id: serial('id').primaryKey(),
+  settingKey: text('setting_key').notNull().unique(),
+  valueJson: text('value_json').notNull().default('{}'),
+  updatedBy: text('updated_by').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const quizGames = pgTable('quiz_games', {
+  id: serial('id').primaryKey(),
+  quizKey: text('quiz_key').notNull().unique(),
+  creatorAppUserId: text('creator_app_user_id').notNull(),
+  creatorName: text('creator_name').notNull(),
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  subject: text('subject').notNull().default('Umumiy'),
+  topic: text('topic').notNull().default(''),
+  coverImageUrl: text('cover_image_url').notNull().default(''),
+  isPublic: boolean('is_public').notNull().default(true),
+  questionsJson: text('questions_json').notNull().default('[]'),
+  playsCount: integer('plays_count').notNull().default(0),
+  deletedAt: timestamp('deleted_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const quizTournaments = pgTable('quiz_tournaments', {
+  id: serial('id').primaryKey(),
+  tournamentKey: text('tournament_key').notNull().unique(),
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  category: text('category').notNull().default('weekly'),
+  subject: text('subject').notNull().default('Umumiy'),
+  quizKey: text('quiz_key').notNull().default(''),
+  creatorAppUserId: text('creator_app_user_id').notNull().default(''),
+  status: text('status').notNull().default('active'),
+  prizeBadge: text('prize_badge').notNull().default('Oltin Kubok'),
+  startsAt: timestamp('starts_at').defaultNow(),
+  endsAt: timestamp('ends_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const quizTournamentEntries = pgTable('quiz_tournament_entries', {
+  id: serial('id').primaryKey(),
+  tournamentId: integer('tournament_id')
+    .references(() => quizTournaments.id, { onDelete: 'cascade' })
+    .notNull(),
+  appUserId: text('app_user_id').notNull(),
+  userName: text('user_name').notNull(),
+  avatarEmoji: text('avatar_emoji').notNull().default('🦊'),
+  score: integer('score').notNull().default(0),
+  accuracyPct: integer('accuracy_pct').notNull().default(0),
+  durationSec: integer('duration_sec').notNull().default(0),
+  completedAt: timestamp('completed_at').defaultNow(),
+});
+
+export const quizUserStats = pgTable('quiz_user_stats', {
+  id: serial('id').primaryKey(),
+  appUserId: text('app_user_id').notNull().unique(),
+  gamesPlayed: integer('games_played').notNull().default(0),
+  winsCount: integer('wins_count').notNull().default(0),
+  winStreak: integer('win_streak').notNull().default(0),
+  bestWinStreak: integer('best_win_streak').notNull().default(0),
+  totalCorrect: integer('total_correct').notNull().default(0),
+  totalAnswered: integer('total_answered').notNull().default(0),
+  totalScore: integer('total_score').notNull().default(0),
+  fastestAnswerMs: integer('fastest_answer_ms').notNull().default(0),
+  badgesJson: text('badges_json').notNull().default('[]'),
+  historyJson: text('history_json').notNull().default('[]'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const quizReports = pgTable('quiz_reports', {
+  id: serial('id').primaryKey(),
+  quizKey: text('quiz_key').notNull().default(''),
+  roomPin: text('room_pin').notNull().default(''),
+  reporterAppUserId: text('reporter_app_user_id').notNull().default(''),
+  reporterName: text('reporter_name').notNull().default('Mehmon'),
+  reason: text('reason').notNull(),
+  status: text('status').notNull().default('open'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const aiProjectsRelations = relations(aiProjects, ({ one, many }) => ({
+  owner: one(users, {
+    fields: [aiProjects.ownerUserId],
+    references: [users.id],
+  }),
+  files: many(projectFiles),
+  versions: many(projectVersions),
+}));
+
+export const projectFilesRelations = relations(projectFiles, ({ one }) => ({
+  project: one(aiProjects, {
+    fields: [projectFiles.projectId],
+    references: [aiProjects.id],
+  }),
+}));
+
+export const projectVersionsRelations = relations(projectVersions, ({ one }) => ({
+  project: one(aiProjects, {
+    fields: [projectVersions.projectId],
+    references: [aiProjects.id],
+  }),
+}));
+
+export const quizTournamentsRelations = relations(quizTournaments, ({ many }) => ({
+  entries: many(quizTournamentEntries),
+}));
+
+export const quizTournamentEntriesRelations = relations(quizTournamentEntries, ({ one }) => ({
+  tournament: one(quizTournaments, {
+    fields: [quizTournamentEntries.tournamentId],
+    references: [quizTournaments.id],
+  }),
+}));
+
 

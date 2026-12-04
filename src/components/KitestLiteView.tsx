@@ -1,30 +1,43 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
+import QRCode from 'qrcode';
 import {
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
+  Award,
+  Bot,
   Check,
+  CheckCircle2,
+  Clock,
   Copy,
   Crown,
   Edit3,
+  Flag,
   Gamepad2,
+  Globe,
+  HelpCircle,
+  Image as ImageIcon,
+  Layers,
   Lock,
   Play,
   Plus,
+  QrCode,
   RefreshCw,
-  ShieldCheck,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Trophy,
   Unlock,
+  Upload,
   Users,
+  Video,
   Volume2,
   VolumeX,
   Zap,
-  Clock,
-  Image as ImageIcon,
-  ArrowRight,
-  Upload,
+  BarChart3,
+  Swords,
 } from 'lucide-react';
 import { User, TestItem } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
@@ -40,7 +53,11 @@ const QUIZ_VISUAL_PRESETS = [
   { id: 'geo', label: 'Geografiya', url: quizGeoImg },
 ];
 
-function resolveQuestionVisual(q: { text?: string; imageUrl?: string }, subject: string, idx: number): string {
+function resolveQuestionVisual(
+  q: { text?: string; imageUrl?: string },
+  subject: string,
+  idx: number
+): string {
   if (q.imageUrl && q.imageUrl.trim()) return q.imageUrl;
   const hay = `${subject || ''} ${q.text || ''}`.toLowerCase();
   if (/fizik|kimyo|atom|nur|biolog|energiya|molekul/.test(hay)) return quizScienceImg;
@@ -49,15 +66,42 @@ function resolveQuestionVisual(q: { text?: string; imageUrl?: string }, subject:
   return QUIZ_VISUAL_PRESETS[idx % QUIZ_VISUAL_PRESETS.length].url;
 }
 
+type QuizQuestionType =
+  | 'multiple_choice'
+  | 'true_false'
+  | 'multi_select'
+  | 'image_quiz'
+  | 'sequence';
+
 interface LiteQuestion {
   id: string;
+  questionType?: QuizQuestionType;
   text: string;
   imageUrl?: string;
+  videoUrl?: string;
   options: string[];
-  correctOptionIndex?: number;
+  correctOptionIndex: number;
+  correctOptionIndices?: number[];
+  sequenceItems?: string[];
   timeLimitSec: number;
   points: number;
   explanation?: string;
+}
+
+interface QuizGameRecord {
+  id?: number;
+  quizKey: string;
+  creatorAppUserId: string;
+  creatorName: string;
+  title: string;
+  description: string;
+  subject: string;
+  topic: string;
+  coverImageUrl: string;
+  isPublic: boolean;
+  playsCount: number;
+  questionsCount: number;
+  questions: LiteQuestion[];
 }
 
 interface LiteAvatar {
@@ -78,7 +122,6 @@ interface LiteParticipant {
   lastAnswerCorrect: boolean;
   lastPointsEarned: number;
   answeredCurrent: boolean;
-  currentAnswerOption?: number;
 }
 
 interface LiteRoomState {
@@ -92,17 +135,31 @@ interface LiteRoomState {
   currentQuestionIndex: number;
   questionStartedAt: string;
   isLocked: boolean;
-  settings: {
-    enableMiniGames?: boolean;
-    enableMusic?: boolean;
-    shuffleOptions?: boolean;
-  };
   questionsCount: number;
   questions: LiteQuestion[];
   participants: LiteParticipant[];
   top5: LiteParticipant[];
   optionCounts: number[];
   answeredCount: number;
+}
+
+interface TournamentItem {
+  id: number;
+  tournamentKey: string;
+  title: string;
+  description: string;
+  category: string;
+  subject: string;
+  quizKey: string;
+  prizeBadge: string;
+  entries: Array<{
+    id: number;
+    userName: string;
+    avatarEmoji: string;
+    score: number;
+    accuracyPct: number;
+    durationSec: number;
+  }>;
 }
 
 interface KitestLiteViewProps {
@@ -116,18 +173,67 @@ interface KitestLiteViewProps {
   onRefreshState?: () => void;
 }
 
-const AVATAR_EMOJIS = ['🦊', '🦁', '🐼', '🐯', '🐸', '🦄', '🐙', '🦉', '🚀', '⚡', '🐉', '🦋', '🐬', '🐧', '👾', '🤖'];
-const AVATAR_COLORS = ['#4F46E5', '#E21B3C', '#1368CE', '#26890C', '#D89E00', '#9333EA', '#0D9488', '#EA580C'];
+type QuizScreen =
+  | 'hub'
+  | 'browse'
+  | 'create'
+  | 'join_pin'
+  | 'solo_play'
+  | 'tournaments'
+  | 'leaderboard'
+  | 'my_games'
+  | 'stats'
+  | 'live_room';
+
+const AVATAR_EMOJIS = [
+  '🦊',
+  '🦁',
+  '🐼',
+  '🐯',
+  '🐸',
+  '🦄',
+  '🐙',
+  '🦉',
+  '🚀',
+  '⚡',
+  '🐉',
+  '🦋',
+  '🐬',
+  '🐧',
+  '👾',
+  '🤖',
+];
+const AVATAR_COLORS = [
+  '#4F46E5',
+  '#E21B3C',
+  '#1368CE',
+  '#26890C',
+  '#D89E00',
+  '#9333EA',
+  '#0D9488',
+  '#EA580C',
+];
 const AVATAR_ACCESSORIES = ['👑', '⚡', '🎓', '🔥', ''];
 
-const KAHOOT_SHAPES = [
-  { bg: 'bg-[#E21B3C] hover:bg-[#c81533]', border: 'border-[#b0102b]', shape: '▲', label: 'A' },
-  { bg: 'bg-[#1368CE] hover:bg-[#0f57b0]', border: 'border-[#0c468f]', shape: '◆', label: 'B' },
-  { bg: 'bg-[#D89E00] hover:bg-[#bd8a00]', border: 'border-[#9e7300]', shape: '●', label: 'C' },
-  { bg: 'bg-[#26890C] hover:bg-[#1f7309]', border: 'border-[#195e07]', shape: '■', label: 'D' },
+const KAHOOT_OPTIONS_STYLE = [
+  { bg: 'bg-[#E21B3C] hover:bg-[#c81533]', shape: '▲', label: 'A' },
+  { bg: 'bg-[#1368CE] hover:bg-[#0f57b0]', shape: '◆', label: 'B' },
+  { bg: 'bg-[#D89E00] hover:bg-[#bd8a00]', shape: '●', label: 'C' },
+  { bg: 'bg-[#26890C] hover:bg-[#1f7309]', shape: '■', label: 'D' },
 ];
 
-function playLiteChime(kind: 'tick' | 'start' | 'correct' | 'wrong' | 'win', enabled: boolean) {
+const QUESTION_TYPE_LABELS: Record<QuizQuestionType, string> = {
+  multiple_choice: 'Oddiy test (2–4 variant)',
+  true_false: "Ha yoki Yo'q",
+  multi_select: "Bir nechta to'g'ri javob",
+  image_quiz: 'Rasmli savol',
+  sequence: 'Ketma-ketlikni tartiblash',
+};
+
+function playLiteChime(
+  kind: 'tick' | 'start' | 'correct' | 'wrong' | 'win',
+  enabled: boolean
+) {
   if (!enabled) return;
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -146,12 +252,12 @@ function playLiteChime(kind: 'tick' | 'start' | 'correct' | 'wrong' | 'win', ena
       osc.type = kind === 'wrong' ? 'sawtooth' : 'triangle';
       osc.frequency.value = freq;
       const t0 = ac.currentTime + i * 0.09;
-      gain.gain.setValueAtTime(0.11, t0);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.24);
+      gain.gain.setValueAtTime(0.1, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
       osc.connect(gain);
       gain.connect(ac.destination);
       osc.start(t0);
-      osc.stop(t0 + 0.26);
+      osc.stop(t0 + 0.24);
     });
   } catch {}
 }
@@ -163,33 +269,65 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   initialRole = 'portal',
   onExit,
   onRequireLogin,
-  onOpenPremium,
-  onRefreshState,
 }) => {
-  const [roleView, setRoleView] = useState<'portal' | 'teacher' | 'student'>(
-    initialPin ? 'student' : initialRole
-  );
+  const [screen, setScreen] = useState<QuizScreen>(() => {
+    if (initialPin || initialRole === 'student') return 'join_pin';
+    if (initialRole === 'teacher') return 'create';
+    return 'hub';
+  });
   const [soundOn, setSoundOn] = useState(true);
 
   useEffect(() => {
-    if (initialPin) {
-      setRoleView('student');
-    } else if (initialRole) {
-      setRoleView(initialRole);
+    if (initialPin || initialRole === 'student') {
+      setScreen('join_pin');
+    } else if (initialRole === 'teacher') {
+      setScreen('create');
     }
   }, [initialPin, initialRole]);
 
-  // Room & Participation state
-  const [activeRoom, setActiveRoom] = useState<LiteRoomState | null>(null);
-  const [participantKey, setParticipantKey] = useState<string>(() => {
-    try {
-      return sessionStorage.getItem('kitest_lite_pkey') || '';
-    } catch {
-      return '';
-    }
-  });
+  // Catalog, Tournaments, Leaderboard, Stats
+  const [quizzes, setQuizzes] = useState<QuizGameRecord[]>([]);
+  const [loadingQuizzes, setLoadingQuizzes] = useState(false);
+  const [tournaments, setTournaments] = useState<TournamentItem[]>([]);
+  const [tournamentFilter, setTournamentFilter] = useState<string>('all');
+  const [globalBoard, setGlobalBoard] = useState<any[]>([]);
+  const [userStats, setUserStats] = useState<any | null>(null);
 
-  // Student 2-Step Join (1: PIN kiritish -> 2: Ism va Avatar to'g'irlash)
+  // Create/Edit Quiz State
+  const [editingQuizKey, setEditingQuizKey] = useState<string>('');
+  const [qTitle, setQTitle] = useState('');
+  const [qDesc, setQDesc] = useState('');
+  const [qSubject, setQSubject] = useState('Matematika');
+  const [qTopic, setQTopic] = useState('');
+  const [qCoverUrl, setQCoverUrl] = useState('');
+  const [qIsPublic, setQIsPublic] = useState(true);
+  const [qItems, setQItems] = useState<LiteQuestion[]>([
+    {
+      id: 'nq_1',
+      questionType: 'multiple_choice',
+      text: '',
+      imageUrl: '',
+      videoUrl: '',
+      options: ['', '', '', ''],
+      correctOptionIndex: 0,
+      correctOptionIndices: [0],
+      sequenceItems: ['1-bosqich', '2-bosqich', '3-bosqich'],
+      timeLimitSec: 20,
+      points: 1000,
+    },
+  ]);
+  const [savingQuiz, setSavingQuiz] = useState(false);
+  const [quizFormMsg, setQuizFormMsg] = useState('');
+  const [quizFormErr, setQuizFormErr] = useState('');
+
+  // Create Tournament Modal
+  const [newTourOpen, setNewTourOpen] = useState(false);
+  const [tourTitle, setTourTitle] = useState('');
+  const [tourCategory, setTourCategory] = useState('friends');
+  const [tourQuizKey, setTourQuizKey] = useState('quiz_demo_kitest_iq');
+
+  // Student PIN + Avatar Join State
+  const [joinPin, setJoinPin] = useState(initialPin || '');
   const [studentStep, setStudentStep] = useState<'pin' | 'avatar'>('pin');
   const [verifiedRoomMeta, setVerifiedRoomMeta] = useState<{
     pin: string;
@@ -198,323 +336,230 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     teacherName: string;
     questionsCount: number;
   } | null>(null);
-  const [checkingPin, setCheckingPin] = useState(false);
-  const [joinPin, setJoinPin] = useState(initialPin || '');
   const [studentName, setStudentName] = useState(currentUser?.name || '');
   const [studentAvatar, setStudentAvatar] = useState<LiteAvatar>({
     emoji: AVATAR_EMOJIS[0],
     bg: AVATAR_COLORS[0],
     accessory: '⚡',
   });
-  const [joining, setJoining] = useState(false);
+  const [joinBusy, setJoinBusy] = useState(false);
   const [joinError, setJoinError] = useState('');
-  const [editingAvatarOpen, setEditingAvatarOpen] = useState(false);
 
-  // Live Gameplay timers & feedback
+  // Active Live Multiplayer Room State
+  const [activeRoom, setActiveRoom] = useState<LiteRoomState | null>(null);
+  const [participantKey, setParticipantKey] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('kitest_lite_pkey') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [roomRole, setRoomRole] = useState<'host' | 'student'>('student');
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [copiedPin, setCopiedPin] = useState(false);
   const [countdownNum, setCountdownNum] = useState(3);
-  const [timeLeft, setTimeLeft] = useState(25);
+  const [timeLeft, setTimeLeft] = useState(20);
+  const [selectedMultiIndices, setSelectedMultiIndices] = useState<number[]>([]);
+  const [sequenceOrder, setSequenceOrder] = useState<string[]>([]);
   const [answerFeedback, setAnswerFeedback] = useState<{
     questionIndex: number;
-    optionIndex: number;
-    isCorrect?: boolean;
-    pointsEarned?: number;
-    correctOptionIndex?: number;
+    isCorrect: boolean;
+    pointsEarned: number;
     explanation?: string;
   } | null>(null);
 
-  // Mini-game round state (fast math sprint)
-  const [miniQuestion, setMiniQuestion] = useState<{ a: number; b: number; ans: number; choices: number[] } | null>(null);
-  const [miniSolved, setMiniSolved] = useState(0);
-  const [miniClaimed, setMiniClaimed] = useState(false);
+  // Solo / Bot Mode State
+  const [soloQuiz, setSoloQuiz] = useState<QuizGameRecord | null>(null);
+  const [soloMode, setSoloMode] = useState<'solo' | 'bots'>('solo');
+  const [soloTournamentId, setSoloTournamentId] = useState<number | undefined>(undefined);
+  const [soloQIdx, setSoloQIdx] = useState(0);
+  const [soloAnswers, setSoloAnswers] = useState<any[]>([]);
+  const [soloQStartedAt, setSoloQStartedAt] = useState(Date.now());
+  const [soloStartedAt, setSoloStartedAt] = useState(Date.now());
+  const [soloMultiSel, setSoloMultiSel] = useState<number[]>([]);
+  const [soloSeqSel, setSoloSeqSel] = useState<string[]>([]);
+  const [soloResult, setSoloResult] = useState<any | null>(null);
+  const [soloSubmitting, setSoloSubmitting] = useState(false);
 
-  // Teacher Studio State
-  const [teacherMode, setTeacherMode] = useState<'existing' | 'custom'>('existing');
-  const [selectedTestId, setSelectedTestId] = useState(tests[0]?.id || '');
-  const [roomPlayMode, setRoomPlayMode] = useState<'live' | 'homework'>('live');
-  const [customTitle, setCustomTitle] = useState('Rasmli Kahoot Bellashuv');
-  const [customSubject, setCustomSubject] = useState('Matematika');
-  const [saveToLibrary, setSaveToLibrary] = useState(true);
-  const [customQuestions, setCustomQuestions] = useState<
-    {
-      id: string;
-      text: string;
-      imageUrl?: string;
-      options: string[];
-      correctOptionIndex: number;
-      timeLimitSec: number;
-      points: number;
-    }[]
-  >([
-    {
-      id: 'q1',
-      text: 'Rasmdagi kubning nechta yoqlari bor?',
-      imageUrl: quizMathImg,
-      options: ['4 ta', '6 ta', '8 ta', '12 ta'],
-      correctOptionIndex: 1,
-      timeLimitSec: 20,
-      points: 1000,
-    },
-    {
-      id: 'q2',
-      text: 'Yorug‘lik prizmadan o‘tganda necha xil rangga ajraladi?',
-      imageUrl: quizScienceImg,
-      options: ['5 xil', '6 xil', '7 xil', '9 xil'],
-      correctOptionIndex: 2,
-      timeLimitSec: 20,
-      points: 1000,
-    },
-  ]);
-  const [myRooms, setMyRooms] = useState<any[]>([]);
-  const [teacherBusy, setTeacherBusy] = useState(false);
-  const [teacherError, setTeacherError] = useState('');
-  const [copiedShareUrl, setCopiedShareUrl] = useState(false);
+  // Report Modal
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reportTarget, setReportTarget] = useState<{ quizKey?: string; roomPin?: string }>({});
+  const [reportStatus, setReportStatus] = useState('');
 
-  const confettiFiredRef = useRef<string>('');
-
-  const isTeacherPremium = Boolean(
-    currentUser &&
-      (currentUser.isPremium || currentUser.role === 'admin' || currentUser.role === 'creator')
-  );
-
-  // Fetch teacher saved rooms when entering teacher view
-  const fetchMyRooms = useCallback(async () => {
-    if (!currentUser) return;
+  // Load Quizzes, Tournaments, Leaderboard, Stats
+  const loadQuizzes = useCallback(async () => {
+    setLoadingQuizzes(true);
     try {
       const headers = await getKitestAuthHeaders();
-      const res = await fetch('/api/kitest-lite/rooms', { headers });
+      const res = await fetch('/api/kitest-lite/quizzes', { headers });
       const data = await res.json();
-      if (res.ok && Array.isArray(data.rooms)) {
-        setMyRooms(data.rooms);
+      if (res.ok && Array.isArray(data.quizzes)) {
+        setQuizzes(data.quizzes);
+      }
+    } catch {}
+    setLoadingQuizzes(false);
+  }, []);
+
+  const loadTournaments = useCallback(async () => {
+    try {
+      const res = await fetch('/api/kitest-lite/tournaments');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.tournaments)) {
+        setTournaments(data.tournaments);
+      }
+    } catch {}
+  }, []);
+
+  const loadLeaderboard = useCallback(async () => {
+    try {
+      const res = await fetch('/api/kitest-lite/leaderboard');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.leaderboard)) {
+        setGlobalBoard(data.leaderboard);
+      }
+    } catch {}
+  }, []);
+
+  const loadUserStats = useCallback(async () => {
+    if (!currentUser?.id) return;
+    try {
+      const res = await fetch(`/api/kitest-lite/stats/${encodeURIComponent(currentUser.id)}`);
+      const data = await res.json();
+      if (res.ok && data.stats) {
+        setUserStats(data.stats);
       }
     } catch {}
   }, [currentUser]);
 
   useEffect(() => {
-    if (roleView === 'teacher' && currentUser) {
-      void fetchMyRooms();
-    }
-  }, [roleView, currentUser, fetchMyRooms]);
+    void loadQuizzes();
+    void loadTournaments();
+    void loadLeaderboard();
+    void loadUserStats();
+  }, [loadQuizzes, loadTournaments, loadLeaderboard, loadUserStats]);
 
-  // Real-time WebSocket + polling sync for activeRoom
+  // Generate QR code when live room PIN changes
   useEffect(() => {
-    if (!activeRoom?.pin) return;
-    const pin = activeRoom.pin;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    let ws: WebSocket | null = null;
-    let pollTimer: any = null;
+    if (!activeRoom?.pin) {
+      setQrDataUrl('');
+      return;
+    }
+    const joinUrl = `${window.location.origin}/?pin=${encodeURIComponent(activeRoom.pin)}`;
+    QRCode.toDataURL(joinUrl, { width: 180, margin: 1 })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => setQrDataUrl(''));
+  }, [activeRoom?.pin]);
 
-    const refreshRoom = async () => {
+  // WebSocket + Polling sync for Live Room
+  const refreshRoomState = useCallback(
+    async (pin: string) => {
       try {
         const headers = await getKitestAuthHeaders();
-        const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(pin)}`, { headers });
+        const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(pin)}`, {
+          headers,
+        });
+        if (!res.ok) return;
         const data = await res.json();
-        if (res.ok && data.room) {
-          setActiveRoom(data.room);
-        }
+        if (data.room) setActiveRoom(data.room);
       } catch {}
-    };
+    },
+    []
+  );
 
+  useEffect(() => {
+    if (!activeRoom?.pin || screen !== 'live_room') return;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let ws: WebSocket | null = null;
     try {
       ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat`);
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === 'kitest_lite:room_update' && msg.pin === pin && msg.room) {
+          if (msg.type === 'kitest_lite:room_update' && msg.pin === activeRoom.pin && msg.room) {
             setActiveRoom((prev) => {
-              // Preserve teacher correctOptionIndex visibility if already owned
-              if (roleView === 'teacher' && prev?.questions) {
-                const mergedQuestions = msg.room.questions.map((q: LiteQuestion, idx: number) => ({
-                  ...q,
-                  correctOptionIndex:
-                    q.correctOptionIndex !== undefined
-                      ? q.correctOptionIndex
-                      : prev.questions[idx]?.correctOptionIndex,
-                }));
-                return { ...msg.room, questions: mergedQuestions };
+              // Keep host secret correctOptionIndex if already loaded
+              if (prev && roomRole === 'host' && prev.questions?.[0]?.correctOptionIndex !== undefined) {
+                return { ...msg.room, questions: prev.questions };
               }
               return msg.room;
             });
-          } else if (msg.type === 'kitest_lite:room_closed' && msg.pin === pin) {
-            setActiveRoom(null);
-            setJoinError('Xona admin yoki o‘qituvchi tomonidan yopildi.');
           }
         } catch {}
       };
     } catch {}
 
-    pollTimer = setInterval(refreshRoom, 2500);
-    return () => {
-      if (ws) ws.close();
-      if (pollTimer) clearInterval(pollTimer);
-    };
-  }, [activeRoom?.pin, roleView]);
+    const poll = setInterval(() => {
+      void refreshRoomState(activeRoom.pin);
+    }, 2500);
 
-  // Synchronized 3-2-1 Countdown effect
+    return () => {
+      clearInterval(poll);
+      ws?.close();
+    };
+  }, [activeRoom?.pin, screen, roomRole, refreshRoomState]);
+
+  // Reset per-question interaction state when live question index changes
+  const currentLiveQ = activeRoom?.questions?.[activeRoom.currentQuestionIndex];
   useEffect(() => {
-    if (!activeRoom || activeRoom.status !== 'countdown') return;
+    if (!activeRoom || !currentLiveQ) return;
+    setSelectedMultiIndices([]);
     setAnswerFeedback(null);
-    setCountdownNum(3);
-    playLiteChime('tick', soundOn);
-    const t1 = setTimeout(() => {
-      setCountdownNum(2);
-      playLiteChime('tick', soundOn);
-    }, 1000);
-    const t2 = setTimeout(() => {
-      setCountdownNum(1);
-      playLiteChime('tick', soundOn);
-    }, 2000);
-    const t3 = setTimeout(() => {
-      playLiteChime('start', soundOn);
-    }, 3000);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-    };
-  }, [activeRoom?.status, activeRoom?.pin, soundOn]);
-
-  // Question Timer countdown & reset feedback on question change
-  useEffect(() => {
-    if (!activeRoom || activeRoom.status !== 'question') return;
-    const q = activeRoom.questions[activeRoom.currentQuestionIndex];
-    if (!q) return;
-    const limit = q.timeLimitSec || 25;
-    const startedMs = activeRoom.questionStartedAt
-      ? new Date(activeRoom.questionStartedAt).getTime()
-      : Date.now();
-    const updateTimer = () => {
-      const elapsed = Math.floor((Date.now() - startedMs) / 1000);
-      setTimeLeft(Math.max(0, limit - elapsed));
-    };
-    updateTimer();
-    const iv = setInterval(updateTimer, 500);
-    return () => clearInterval(iv);
-  }, [activeRoom?.status, activeRoom?.currentQuestionIndex, activeRoom?.questionStartedAt]);
-
-  useEffect(() => {
-    setAnswerFeedback((prev) =>
-      prev && prev.questionIndex === activeRoom?.currentQuestionIndex ? prev : null
-    );
-  }, [activeRoom?.currentQuestionIndex]);
-
-  // Generate mini-game question when entering minigame phase
-  const generateMiniMath = () => {
-    const a = Math.floor(Math.random() * 14) + 3;
-    const b = Math.floor(Math.random() * 14) + 3;
-    const ans = a + b;
-    const set = new Set<number>([ans]);
-    while (set.size < 4) {
-      set.add(ans + Math.floor(Math.random() * 9) - 4);
+    if (currentLiveQ.questionType === 'sequence') {
+      const shuffled = [...(currentLiveQ.options || [])].sort(() => Math.random() - 0.5);
+      setSequenceOrder(shuffled);
+    } else {
+      setSequenceOrder([]);
     }
-    setMiniQuestion({ a, b, ans, choices: Array.from(set).sort(() => Math.random() - 0.5) });
-  };
+  }, [activeRoom?.currentQuestionIndex, activeRoom?.status]);
 
+  // Live countdown (3-2-1) and Question Timer
   useEffect(() => {
-    if (activeRoom?.status === 'minigame') {
-      setMiniSolved(0);
-      setMiniClaimed(false);
-      generateMiniMath();
-    }
-  }, [activeRoom?.status]);
-
-  // Victory Confetti on finished screen
-  useEffect(() => {
-    if (activeRoom?.status === 'finished') {
-      const key = `${activeRoom.pin}_${activeRoom.currentQuestionIndex}`;
-      if (confettiFiredRef.current !== key) {
-        confettiFiredRef.current = key;
-        playLiteChime('win', soundOn);
-        confetti({ particleCount: 90, spread: 85, origin: { y: 0.6 } });
-      }
-    }
-  }, [activeRoom?.status, activeRoom?.pin, activeRoom?.currentQuestionIndex, soundOn]);
-
-  // Teacher Actions
-  const handleCreateRoom = async () => {
-    setTeacherError('');
-    setTeacherBusy(true);
-    try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const bodyPayload =
-        teacherMode === 'existing'
-          ? {
-              sourceTestId: selectedTestId,
-              mode: roomPlayMode,
-              enableMiniGames: true,
-              enableMusic: true,
-            }
-          : {
-              title: customTitle,
-              subject: customSubject,
-              mode: roomPlayMode,
-              saveToLibrary,
-              questions: customQuestions,
-              enableMiniGames: true,
-              enableMusic: true,
-            };
-
-      const res = await fetch('/api/kitest-lite/rooms', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(bodyPayload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setTeacherError(data.error || 'Xona yaratishda xatolik yuz berdi.');
-      } else if (data.room) {
-        setActiveRoom(data.room);
-        playLiteChime('start', soundOn);
-        if (saveToLibrary && teacherMode === 'custom') {
-          onRefreshState?.();
-        }
-        void fetchMyRooms();
-      }
-    } catch {
-      setTeacherError("Server bilan bog'lanishda xatolik.");
-    } finally {
-      setTeacherBusy(false);
-    }
-  };
-
-  const handleTeacherControl = async (action: string, extra?: Record<string, any>) => {
     if (!activeRoom) return;
-    setTeacherBusy(true);
-    try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/control`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ action, ...extra }),
-      });
-      const data = await res.json();
-      if (res.ok && data.room) {
-        setActiveRoom(data.room);
-      }
-    } catch {}
-    setTeacherBusy(false);
-  };
+    if (activeRoom.status === 'countdown') {
+      setCountdownNum(3);
+      playLiteChime('start', soundOn);
+      const t1 = setTimeout(() => setCountdownNum(2), 1000);
+      const t2 = setTimeout(() => setCountdownNum(1), 2000);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
+    }
+    if (activeRoom.status === 'question' && currentLiveQ) {
+      const limit = currentLiveQ.timeLimitSec || 20;
+      const calcLeft = () => {
+        const started = activeRoom.questionStartedAt
+          ? new Date(activeRoom.questionStartedAt).getTime()
+          : Date.now();
+        return Math.max(0, Math.ceil(limit - (Date.now() - started) / 1000));
+      };
+      setTimeLeft(calcLeft());
+      const iv = setInterval(() => setTimeLeft(calcLeft()), 500);
+      return () => clearInterval(iv);
+    }
+    if (activeRoom.status === 'finished') {
+      playLiteChime('win', soundOn);
+      confetti({ particleCount: 70, spread: 80, origin: { y: 0.6 } });
+    }
+  }, [activeRoom?.status, activeRoom?.currentQuestionIndex, currentLiveQ, soundOn]);
 
-  // Student Actions: Step 1 -> Verify PIN, Step 2 -> Customize Avatar & Join
-  const verifyPinAndProceed = useCallback(
-    async (rawPin: string) => {
-      const cleanPin = rawPin.replace(/\s/g, '');
-      setJoinError('');
-      if (!cleanPin || cleanPin.length < 4) {
-        setJoinError('Ustoz bergan 6 xonali PIN kodni kiriting!');
-        return;
-      }
-      setCheckingPin(true);
-      try {
-        const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(cleanPin)}`);
-        const data = await res.json();
-        if (!res.ok || !data.room) {
-          setJoinError(data.error || `"${cleanPin}" PIN kodli jonli o‘yin topilmadi!`);
-          return;
-        }
-        if (data.room.isLocked) {
-          setJoinError('Ustoz bu xonaga yangi kirishni vaqtincha yopgan.');
-          return;
-        }
+  // Handlers
+  const handleVerifyPin = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const clean = joinPin.replace(/\D/g, '').slice(0, 6);
+    if (clean.length < 4) {
+      setJoinError('Kamida 4–6 xonali PIN-kod kiriting!');
+      return;
+    }
+    setJoinBusy(true);
+    setJoinError('');
+    try {
+      const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(clean)}`);
+      const data = await res.json();
+      if (!res.ok || !data.room) {
+        setJoinError(data.error || 'Bunday PIN-kodli xona topilmadi.');
+      } else {
         setVerifiedRoomMeta({
           pin: data.room.pin,
           title: data.room.title,
@@ -522,44 +567,32 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           teacherName: data.room.teacherName,
           questionsCount: data.room.questionsCount,
         });
-        setJoinPin(data.room.pin);
         setStudentStep('avatar');
-        playLiteChime('correct', soundOn);
-      } catch {
-        setJoinError("Xonani tekshirishda server bilan bog'lanib bo'lmadi.");
-      } finally {
-        setCheckingPin(false);
       }
-    },
-    [soundOn]
-  );
-
-  useEffect(() => {
-    if (initialPin && roleView === 'student' && studentStep === 'pin' && !activeRoom) {
-      void verifyPinAndProceed(initialPin);
+    } catch {
+      setJoinError("Server bilan bog'lanishda xatolik.");
+    } finally {
+      setJoinBusy(false);
     }
-  }, [initialPin, roleView, studentStep, activeRoom, verifyPinAndProceed]);
-
-  const handleCheckPinSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await verifyPinAndProceed(joinPin);
   };
 
-  const handleStudentJoin = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (initialPin && screen === 'join_pin' && studentStep === 'pin' && !verifiedRoomMeta) {
+      void handleVerifyPin();
+    }
+  }, [initialPin]);
+
+  const handleJoinLiveRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!studentName.trim()) {
+      setJoinError('Iltimos, ismingizni yozing!');
+      return;
+    }
+    setJoinBusy(true);
     setJoinError('');
-    if (!joinPin.trim() || joinPin.trim().length < 4) {
-      setJoinError('Avval PIN kodni kiriting!');
-      setStudentStep('pin');
-      return;
-    }
-    if (!studentName.trim() || studentName.trim().length < 2) {
-      setJoinError('Ismingizni kiriting (kamida 2 ta harf)!');
-      return;
-    }
-    setJoining(true);
     try {
-      const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(joinPin.trim())}/join`, {
+      const pin = verifiedRoomMeta?.pin || joinPin.trim();
+      const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(pin)}/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -569,215 +602,383 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setJoinError(data.error || "Xonaga qo'shilishda xatolik!");
-      } else if (data.room) {
+      if (!res.ok || !data.room) {
+        setJoinError(data.error || "Xonaga qo'shilishda xatolik.");
+      } else {
         setParticipantKey(data.participantKey);
         try {
           sessionStorage.setItem('kitest_lite_pkey', data.participantKey);
         } catch {}
         setActiveRoom(data.room);
+        setRoomRole('student');
+        setScreen('live_room');
         playLiteChime('start', soundOn);
       }
     } catch {
       setJoinError("Server bilan bog'lanishda xatolik.");
     } finally {
-      setJoining(false);
+      setJoinBusy(false);
     }
   };
 
-  const handleUpdateStudentAvatar = async () => {
-    if (!activeRoom || !participantKey) return;
+  const handleRoomControl = async (action: string, extra?: Record<string, any>) => {
+    if (!activeRoom) return;
     try {
-      const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/avatar`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          participantKey,
-          name: studentName.trim() || undefined,
-          avatar: studentAvatar,
-        }),
-      });
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(
+        `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/control`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action, ...extra }),
+        }
+      );
       const data = await res.json();
       if (res.ok && data.room) {
         setActiveRoom(data.room);
-        setEditingAvatarOpen(false);
-        playLiteChime('correct', soundOn);
       }
     } catch {}
   };
 
-  const handleSubmitStudentAnswer = async (optionIndex: number) => {
-    if (!activeRoom || !participantKey) return;
-    const qIdx = activeRoom.currentQuestionIndex;
-    if (answerFeedback && answerFeedback.questionIndex === qIdx) return;
-
-    setAnswerFeedback({ questionIndex: qIdx, optionIndex });
+  const handleStudentSubmitAnswer = async (payload: {
+    optionIndex?: number;
+    selectedIndices?: number[];
+    orderedItems?: string[];
+  }) => {
+    if (!activeRoom || !participantKey || answerFeedback) return;
     try {
-      const res = await fetch(`/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/answer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          participantKey,
-          questionIndex: qIdx,
-          optionIndex,
-        }),
-      });
+      const res = await fetch(
+        `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/answer`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            participantKey,
+            questionIndex: activeRoom.currentQuestionIndex,
+            ...payload,
+          }),
+        }
+      );
       const data = await res.json();
       if (res.ok) {
-        playLiteChime(data.isCorrect ? 'correct' : 'wrong', soundOn);
         setAnswerFeedback({
-          questionIndex: qIdx,
-          optionIndex,
-          isCorrect: data.isCorrect,
-          pointsEarned: data.pointsEarned,
-          correctOptionIndex: data.correctOptionIndex,
+          questionIndex: activeRoom.currentQuestionIndex,
+          isCorrect: Boolean(data.isCorrect),
+          pointsEarned: Number(data.pointsEarned || 0),
           explanation: data.explanation,
         });
+        playLiteChime(data.isCorrect ? 'correct' : 'wrong', soundOn);
         if (data.room) setActiveRoom(data.room);
       }
     } catch {}
   };
 
-  const handleMiniChoice = async (choice: number) => {
-    if (!miniQuestion || miniClaimed) return;
-    if (choice === miniQuestion.ans) {
-      const nextSolved = miniSolved + 1;
-      setMiniSolved(nextSolved);
-      playLiteChime('correct', soundOn);
-      if (nextSolved >= 3 && activeRoom && participantKey) {
-        setMiniClaimed(true);
-        try {
-          const res = await fetch(
-            `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/minigame-score`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ participantKey, bonusPoints: 250 }),
-            }
-          );
-          const data = await res.json();
-          if (res.ok && data.room) setActiveRoom(data.room);
-        } catch {}
+  const handleLaunchQuizRoom = async (quizKey: string) => {
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`/api/kitest-lite/quizzes/${encodeURIComponent(quizKey)}/launch-room`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ mode: 'live' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.room) {
+        setActiveRoom(data.room);
+        setRoomRole('host');
+        setScreen('live_room');
+        playLiteChime('start', soundOn);
       } else {
-        generateMiniMath();
+        setQuizFormErr(data.error || 'Xona ochib bo‘lmadi.');
       }
-    } else {
-      playLiteChime('wrong', soundOn);
+    } catch {}
+  };
+
+  const startSoloQuiz = (quiz: QuizGameRecord, mode: 'solo' | 'bots', tournamentId?: number) => {
+    setSoloQuiz(quiz);
+    setSoloMode(mode);
+    setSoloTournamentId(tournamentId);
+    setSoloQIdx(0);
+    setSoloAnswers([]);
+    setSoloResult(null);
+    setSoloStartedAt(Date.now());
+    setSoloQStartedAt(Date.now());
+    const firstQ = quiz.questions[0];
+    setSoloMultiSel([]);
+    setSoloSeqSel(
+      firstQ?.questionType === 'sequence'
+        ? [...(firstQ.options || [])].sort(() => Math.random() - 0.5)
+        : []
+    );
+    setScreen('solo_play');
+  };
+
+  const advanceSoloQuestion = async (answerPayload: {
+    optionIndex?: number;
+    selectedIndices?: number[];
+    orderedItems?: string[];
+  }) => {
+    if (!soloQuiz || soloSubmitting) return;
+    const nextAnswers = [
+      ...soloAnswers,
+      {
+        questionIndex: soloQIdx,
+        timeTakenMs: Math.max(400, Date.now() - soloQStartedAt),
+        ...answerPayload,
+      },
+    ];
+    setSoloAnswers(nextAnswers);
+
+    const nextIdx = soloQIdx + 1;
+    if (nextIdx < soloQuiz.questions.length) {
+      const nextQ = soloQuiz.questions[nextIdx];
+      setSoloQIdx(nextIdx);
+      setSoloQStartedAt(Date.now());
+      setSoloMultiSel([]);
+      setSoloSeqSel(
+        nextQ?.questionType === 'sequence'
+          ? [...(nextQ.options || [])].sort(() => Math.random() - 0.5)
+          : []
+      );
+      return;
+    }
+
+    // Complete solo session
+    setSoloSubmitting(true);
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/kitest-lite/solo/complete', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          quizKey: soloQuiz.quizKey,
+          playerName: currentUser?.name || "Mehmon O'yinchi",
+          avatarEmoji: studentAvatar.emoji,
+          answers: nextAnswers,
+          durationSec: Math.max(2, Math.round((Date.now() - soloStartedAt) / 1000)),
+          mode: soloMode,
+          tournamentId: soloTournamentId,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSoloResult(data);
+        playLiteChime('win', soundOn);
+        confetti({ particleCount: 55, spread: 70, origin: { y: 0.6 } });
+        void loadLeaderboard();
+        void loadUserStats();
+        void loadTournaments();
+      }
+    } catch {}
+    setSoloSubmitting(false);
+  };
+
+  const handleSaveQuizGame = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
+    setSavingQuiz(true);
+    setQuizFormErr('');
+    setQuizFormMsg('');
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/kitest-lite/quizzes', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          quizKey: editingQuizKey || undefined,
+          title: qTitle.trim(),
+          description: qDesc.trim(),
+          subject: qSubject.trim(),
+          topic: qTopic.trim(),
+          coverImageUrl: qCoverUrl.trim(),
+          isPublic: qIsPublic,
+          questions: qItems,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQuizFormErr(data.error || 'Saqlashda xatolik.');
+      } else {
+        setQuizFormMsg('Viktorina doimiy bazaga muvaffaqiyatli saqlandi!');
+        setEditingQuizKey(data.quizKey);
+        await loadQuizzes();
+      }
+    } catch {
+      setQuizFormErr("Server bilan bog'lanishda xatolik.");
+    } finally {
+      setSavingQuiz(false);
     }
   };
 
-  const myParticipant = activeRoom?.participants.find((p) => p.participantKey === participantKey);
-  const currentQ =
-    activeRoom && activeRoom.currentQuestionIndex >= 0
-      ? activeRoom.questions[activeRoom.currentQuestionIndex]
-      : null;
-
-  const renderPodium = (top5: LiteParticipant[]) => {
-    const podiumColors = [
-      'from-amber-400 to-yellow-500 text-slate-950 border-amber-300',
-      'from-slate-300 to-slate-400 text-slate-950 border-slate-200',
-      'from-orange-400 to-amber-600 text-white border-orange-300',
-      'from-indigo-500 to-violet-600 text-white border-indigo-400',
-      'from-emerald-500 to-teal-600 text-white border-emerald-400',
-    ];
-    const medals = ['🥇 1-o‘rin', '🥈 2-o‘rin', '🥉 3-o‘rin', '🏅 4-o‘rin', '⭐ 5-o‘rin'];
-    return (
-      <div className="max-w-3xl mx-auto space-y-4">
-        <div className="text-center space-y-1">
-          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-100 text-amber-800 text-xs font-extrabold">
-            <Trophy className="w-4 h-4 text-amber-600" />
-            <span>O‘YIN YAKUNI · TOP 5 G‘OLIBLAR</span>
-          </div>
-          <h2 className="text-2xl sm:text-3xl font-black text-slate-900">
-            Tabriklaymiz, Chempionlar!
-          </h2>
-        </div>
-
-        <div className="space-y-2.5">
-          {top5.slice(0, 5).map((p, idx) => (
-            <motion.div
-              key={p.participantKey}
-              initial={{ opacity: 0, y: 20, scale: 0.94 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ delay: idx * 0.14, type: 'spring', stiffness: 220 }}
-              className={`p-4 rounded-2xl border-2 bg-gradient-to-r ${
-                podiumColors[idx] || podiumColors[4]
-              } shadow-md flex items-center justify-between gap-3`}
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="text-sm sm:text-base font-black whitespace-nowrap">
-                  {medals[idx]}
-                </div>
-                <div
-                  className="w-11 h-11 rounded-2xl flex items-center justify-center text-2xl shadow-inner border-2 border-white/60 shrink-0 relative"
-                  style={{ backgroundColor: p.avatar?.bg || '#4F46E5' }}
-                >
-                  <span>{p.avatar?.emoji || '🦊'}</span>
-                  {p.avatar?.accessory && (
-                    <span className="absolute -top-2 -right-2 text-sm">{p.avatar.accessory}</span>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="font-black text-base truncate">{p.name}</div>
-                  <div className="text-xs font-semibold opacity-85">
-                    {p.correctCount} ta to‘g‘ri javob
-                  </div>
-                </div>
-              </div>
-              <div className="text-right font-mono font-black text-lg sm:text-xl shrink-0">
-                {p.score.toLocaleString()} <span className="text-xs font-bold">ball</span>
-              </div>
-            </motion.div>
-          ))}
-        </div>
-      </div>
-    );
+  const handleUploadImageAsset = async (
+    file: File,
+    onDone: (url: string) => void
+  ) => {
+    if (!file || file.size > 8 * 1024 * 1024) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      if (currentUser) {
+        try {
+          const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+          const res = await fetch('/api/ai/studio/files', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              fileName: file.name,
+              mimeType: file.type,
+              dataUrl,
+            }),
+          });
+          const d = await res.json();
+          if (res.ok && d.file?.url) {
+            onDone(d.file.url);
+            return;
+          }
+        } catch {}
+      }
+      onDone(dataUrl);
+    };
+    reader.readAsDataURL(file);
   };
 
+  const myQuizzes = useMemo(
+    () =>
+      quizzes.filter(
+        (q) =>
+          currentUser &&
+          (q.creatorAppUserId === currentUser.id || currentUser.role === 'admin')
+      ),
+    [quizzes, currentUser]
+  );
+
+  const filteredTournaments = useMemo(
+    () =>
+      tournamentFilter === 'all'
+        ? tournaments
+        : tournaments.filter((t) => t.category === tournamentFilter),
+    [tournaments, tournamentFilter]
+  );
+
+  const HOME_CARDS: Array<{
+    id: QuizScreen;
+    title: string;
+    desc: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accent: string;
+    onClick?: () => void;
+  }> = [
+    {
+      id: 'browse',
+      title: "O'ynash",
+      desc: "Tayyor viktorinalarni tanlang va darhol boshlang",
+      icon: Play,
+      accent: 'from-indigo-600 to-blue-600',
+    },
+    {
+      id: 'create',
+      title: "O'yin yaratish",
+      desc: "5 xil savol turi, rasm, video va taymer bilan test tuzing",
+      icon: Plus,
+      accent: 'from-violet-600 to-purple-600',
+      onClick: () => {
+        if (!currentUser) {
+          onRequireLogin();
+          return;
+        }
+        setEditingQuizKey('');
+        setQTitle('');
+        setQDesc('');
+        setQuizFormMsg('');
+        setQuizFormErr('');
+        setScreen('create');
+      },
+    },
+    {
+      id: 'join_pin',
+      title: 'PIN-kod orqali kirish',
+      desc: "Ustoz bergan 6 xonali kod yoki QR bilan qo'shiling",
+      icon: QrCode,
+      accent: 'from-blue-600 to-cyan-600',
+    },
+    {
+      id: 'browse',
+      title: "Do'stlar bilan o'ynash",
+      desc: "Jonli xona oching va sinf bilan real vaqtda bellashing",
+      icon: Users,
+      accent: 'from-purple-600 to-pink-600',
+    },
+    {
+      id: 'browse',
+      title: "Yakka tartibda o'ynash",
+      desc: "O'zingiz yoki AI botlarga qarshi mashq qiling",
+      icon: Bot,
+      accent: 'from-emerald-600 to-teal-600',
+    },
+    {
+      id: 'tournaments',
+      title: 'Turnirlar',
+      desc: "Kunlik, haftalik va do'stlar chempionatlari",
+      icon: Swords,
+      accent: 'from-amber-500 to-orange-600',
+    },
+    {
+      id: 'leaderboard',
+      title: 'Reyting jadvali',
+      desc: "Eng kuchli o'yinchilar va g'oliblar ro'yxati",
+      icon: Trophy,
+      accent: 'from-yellow-500 to-amber-600',
+    },
+    {
+      id: 'my_games',
+      title: "Mening o'yinlarim",
+      desc: "Siz yaratgan viktorinalarni tahrirlang va boshqaring",
+      icon: Layers,
+      accent: 'from-sky-600 to-indigo-600',
+    },
+    {
+      id: 'stats',
+      title: 'Profil va statistika',
+      desc: "O'yinlar soni, aniqlik foizi va 5 ta maxsus nishon",
+      icon: BarChart3,
+      accent: 'from-fuchsia-600 to-purple-700',
+    },
+  ];
+
   return (
-    <motion.div
-      initial={{ opacity: 0, clipPath: 'circle(5% at 0% 10%)' }}
-      animate={{ opacity: 1, clipPath: 'circle(150% at 50% 50%)' }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.45, ease: 'easeOut' }}
-      className="fixed inset-0 z-50 bg-white text-slate-900 overflow-y-auto flex flex-col"
-    >
-      {/* Top White Kahoot-style Studio Bar */}
-      <header className="sticky top-0 z-20 h-16 px-4 sm:px-8 bg-white/95 backdrop-blur border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
+    <div className="min-h-screen bg-[#070a14] text-white flex flex-col">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-[#0d1224]/95 backdrop-blur-md border-b border-indigo-500/25 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => {
-              if (activeRoom) {
-                setActiveRoom(null);
-              } else if (roleView !== 'portal') {
-                setRoleView('portal');
+              if (screen !== 'hub' && screen !== 'live_room') {
+                setScreen('hub');
               } else {
                 onExit();
               }
             }}
-            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
+            <span>{screen === 'hub' ? 'KITESTga qaytish' : 'Bosh sahifa'}</span>
           </button>
-
           <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white flex items-center justify-center shadow-sm">
-              <Gamepad2 className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 to-blue-600 flex items-center justify-center">
+              <Gamepad2 className="w-5 h-5 text-white" />
             </div>
             <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-base font-black tracking-tight text-slate-900">
-                  KITEST LITE
-                </span>
-                <span className="px-1.5 py-0.5 rounded bg-violet-600 text-white text-[10px] font-black">
-                  NEW
-                </span>
+              <div className="text-sm font-black tracking-tight">KITEST QUIZ</div>
+              <div className="text-[11px] text-indigo-300 hidden sm:block">
+                Interaktiv jonli viktorinalar va turnirlar
               </div>
-              <p className="text-[11px] text-slate-500 hidden sm:block">
-                Jonli Kahoot-uslubidagi testlar, o‘yinlar va musobaqa maydoni
-              </p>
             </div>
           </div>
         </div>
@@ -786,1164 +987,1830 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           <button
             type="button"
             onClick={() => setSoundOn((s) => !s)}
-            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-            title={soundOn ? 'Ovozni o‘chirish' : 'Ovozni yoqish'}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 cursor-pointer"
+            title="Ovoz"
           >
-            {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            {soundOn ? <Volume2 className="w-4 h-4 text-sky-400" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
           </button>
-
           <button
             type="button"
             onClick={onExit}
-            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold cursor-pointer"
           >
-            Asosiy Saytga Qaytish
+            Chiqish
           </button>
         </div>
       </header>
 
-      <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto">
-        {/* ============================================================ */}
-        {/* 1. PORTAL SELECTION (O'QITUVCHIMAN vs O'QUVCHIMAN)           */}
-        {/* ============================================================ */}
-        {roleView === 'portal' && !activeRoom && (
-          <motion.div
-            initial={{ opacity: 0, y: 24, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            transition={{ duration: 0.35, ease: 'easeOut' }}
-            className="max-w-4xl mx-auto py-8 space-y-8 relative"
-          >
-            {/* Subtle Animated Geometric Accents on Pure White Stage */}
-            <div className="flex items-center justify-center gap-3">
-              {KAHOOT_SHAPES.map((s, idx) => (
-                <motion.span
-                  key={s.label}
-                  initial={{ opacity: 0, y: -12, rotate: -15 }}
-                  animate={{ opacity: 1, y: 0, rotate: 0 }}
-                  transition={{ delay: 0.08 * idx, type: 'spring', stiffness: 260 }}
-                  className={`w-9 h-9 rounded-xl ${s.bg} text-white font-black text-base flex items-center justify-center shadow-sm`}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        {/* 1. 9-CARD HOME HUB */}
+        {screen === 'hub' && (
+          <div className="space-y-6">
+            <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-[#1b1145] via-[#131d47] to-[#0c142c] border border-indigo-500/30 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+              <div className="space-y-2 max-w-2xl">
+                <div className="text-xs font-bold uppercase tracking-widest text-violet-300">
+                  KITEST INTERAKTIV VIKTORINA PLATFORMASI
+                </div>
+                <h1 className="text-2xl sm:text-4xl font-black tracking-tight">
+                  Bilimingizni jonli bellashuvda sinang
+                </h1>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  6 xonali PIN-kod yoki QR orqali bir soniyada qo&apos;shiling, 5 xil savol turida
+                  o&apos;yinlar yarating yoki do&apos;stlar va AI botlar bilan turnirlarda g&apos;olib bo&apos;ling.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setScreen('join_pin')}
+                  className="px-5 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-black inline-flex items-center gap-2 shadow-lg cursor-pointer"
                 >
-                  {s.shape}
-                </motion.span>
+                  <QrCode className="w-4 h-4" />
+                  <span>PIN-kod bilan kirish</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!currentUser) {
+                      onRequireLogin();
+                      return;
+                    }
+                    setScreen('create');
+                  }}
+                  className="px-5 py-3.5 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-black inline-flex items-center gap-2 shadow-lg cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>O&apos;yin yaratish</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 9 Feature Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {HOME_CARDS.map((card, i) => {
+                const Icon = card.icon;
+                return (
+                  <button
+                    key={`${card.title}_${i}`}
+                    type="button"
+                    onClick={() => (card.onClick ? card.onClick() : setScreen(card.id))}
+                    className="group text-left p-5 rounded-2xl bg-[#0e1429] hover:bg-[#131b36] border border-slate-800 hover:border-indigo-500/50 transition-all flex items-start gap-4 cursor-pointer"
+                  >
+                    <div
+                      className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${card.accent} flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform`}
+                    >
+                      <Icon className="w-6 h-6" />
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-base font-extrabold text-white">{card.title}</h2>
+                      <p className="text-xs text-slate-400 leading-relaxed">{card.desc}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 2. BROWSE QUIZZES (O'YNASH / DO'STLAR / YAKKA / BOTLAR) */}
+        {screen === 'browse' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-black">Mavjud Viktorinalar ({quizzes.length})</h2>
+                <p className="text-xs text-slate-400">
+                  Har bir o&apos;yinni do&apos;stlar bilan jonli xonada, yakka tartibda yoki AI botlarga qarshi o&apos;ynang.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadQuizzes()}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingQuizzes ? 'animate-spin' : ''}`} />
+                <span>Yangilash</span>
+              </button>
+            </div>
+
+            {quizFormErr && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 font-bold">
+                {quizFormErr}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {quizzes.map((q) => (
+                <div
+                  key={q.quizKey}
+                  className="rounded-2xl bg-[#0e1429] border border-slate-800 overflow-hidden flex flex-col"
+                >
+                  <div className="h-32 bg-gradient-to-r from-violet-900/60 to-blue-900/60 relative overflow-hidden">
+                    <img
+                      src={q.coverImageUrl || resolveQuestionVisual(q.questions[0] || {}, q.subject, 0)}
+                      alt={q.title}
+                      className="w-full h-full object-cover opacity-70"
+                    />
+                    <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between text-xs font-bold">
+                      <span className="bg-black/60 px-2.5 py-1 rounded-lg">{q.subject}</span>
+                      <span className="bg-black/60 px-2.5 py-1 rounded-lg font-mono">
+                        {q.questionsCount || q.questions.length} savol
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-extrabold text-white">{q.title}</h3>
+                      <p className="text-xs text-slate-400 mt-1 line-clamp-2">
+                        {q.description || 'Interaktiv viktorina'}
+                      </p>
+                      <div className="text-[11px] text-slate-500 mt-2">
+                        Muallif: {q.creatorName} · {q.playsCount} marta o&apos;ynalgan
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchQuizRoom(q.quizKey)}
+                        className="py-2 px-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Jonli Xona
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startSoloQuiz(q, 'solo')}
+                        className="py-2 px-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Yakka
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startSoloQuiz(q, 'bots')}
+                        className="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        AI Botlar
+                      </button>
+                    </div>
+                  </div>
+                </div>
               ))}
             </div>
 
-            <div className="text-center space-y-2">
-              <h1 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
-                Kim sifatida qatnashasiz?
-              </h1>
-              <p className="text-sm text-slate-500 max-w-xl mx-auto">
-                O‘qituvchi o‘z accountiga kirib rasmli jonli o‘yin ochadi va Start bosadi. O‘quvchi esa account ochmasdan PIN kod va avatar bilan darhol o‘yinga qo‘shiladi.
-              </p>
+            {/* Existing Platform Tests Quick Launch */}
+            {tests.length > 0 && (
+              <div className="pt-4 border-t border-slate-800 space-y-3">
+                <h3 className="text-sm font-bold text-slate-300">
+                  Platformadagi Mavjud Testlardan Jonli Xona Ochish
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {tests.slice(0, 6).map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-3.5 rounded-xl bg-[#0e1429] border border-slate-800 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate">{t.title}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {t.subject} · {t.questions.length} savol
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!currentUser) {
+                            onRequireLogin();
+                            return;
+                          }
+                          const headers = await getKitestAuthHeaders({
+                            'Content-Type': 'application/json',
+                          });
+                          const res = await fetch('/api/kitest-lite/rooms', {
+                            method: 'POST',
+                            headers,
+                            body: JSON.stringify({ sourceTestId: t.id, mode: 'live' }),
+                          });
+                          const d = await res.json();
+                          if (res.ok && d.room) {
+                            setActiveRoom(d.room);
+                            setRoomRole('host');
+                            setScreen('live_room');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold shrink-0 cursor-pointer"
+                      >
+                        Ochish
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 3. QUIZ CREATOR (5 QUESTION TYPES, TIMERS, IMAGES/VIDEO, PUBLIC/PRIVATE) */}
+        {screen === 'create' && (
+          <form onSubmit={handleSaveQuizGame} className="space-y-6 max-w-4xl mx-auto">
+            <div className="p-6 rounded-3xl bg-[#0e1429] border border-indigo-500/30 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-black">
+                  {editingQuizKey ? "Viktorinani Tahrirlash" : "Yangi Viktorina Yaratish"}
+                </h2>
+                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={qIsPublic}
+                    onChange={(e) => setQIsPublic(e.target.checked)}
+                    className="w-4 h-4 accent-violet-500"
+                  />
+                  <span>{qIsPublic ? 'Hammaga ochiq' : 'Maxfiy (faqat men)'}</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <input
+                  type="text"
+                  required
+                  value={qTitle}
+                  onChange={(e) => setQTitle(e.target.value)}
+                  placeholder="O'yin nomi *"
+                  className="px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  value={qSubject}
+                  onChange={(e) => setQSubject(e.target.value)}
+                  placeholder="Fan (masalan: Matematika)"
+                  className="px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  value={qTopic}
+                  onChange={(e) => setQTopic(e.target.value)}
+                  placeholder="Mavzu"
+                  className="px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={qCoverUrl}
+                    onChange={(e) => setQCoverUrl(e.target.value)}
+                    placeholder="Muqova rasm URL (ixtiyoriy)"
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
+                  />
+                  <label className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer">
+                    <Upload className="w-4 h-4" />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleUploadImageAsset(f, (url) => setQCoverUrl(url));
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <textarea
+                rows={2}
+                value={qDesc}
+                onChange={(e) => setQDesc(e.target.value)}
+                placeholder="O'yin tavsifi..."
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white resize-none"
+              />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* TEACHER CARD */}
-              <motion.button
+            {/* Questions List */}
+            <div className="space-y-4">
+              {qItems.map((item, qIdx) => {
+                const qType = item.questionType || 'multiple_choice';
+                return (
+                  <div
+                    key={item.id}
+                    className="p-5 rounded-3xl bg-[#0e1429] border border-slate-800 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-black text-violet-300">
+                        Savol #{qIdx + 1}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={qType}
+                          onChange={(e) => {
+                            const nextType = e.target.value as QuizQuestionType;
+                            setQItems((prev) =>
+                              prev.map((q, idx) =>
+                                idx === qIdx
+                                  ? {
+                                      ...q,
+                                      questionType: nextType,
+                                      options:
+                                        nextType === 'true_false'
+                                          ? ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"]
+                                          : q.options.length < 4
+                                          ? ['', '', '', '']
+                                          : q.options,
+                                    }
+                                  : q
+                              )
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                        >
+                          {Object.entries(QUESTION_TYPE_LABELS).map(([k, lbl]) => (
+                            <option key={k} value={k}>
+                              {lbl}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          value={item.timeLimitSec}
+                          onChange={(e) =>
+                            setQItems((p) =>
+                              p.map((q, i) =>
+                                i === qIdx ? { ...q, timeLimitSec: Number(e.target.value) } : q
+                              )
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                        >
+                          {[10, 20, 30, 60].map((s) => (
+                            <option key={s} value={s}>
+                              {s} soniya
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          value={item.points}
+                          onChange={(e) =>
+                            setQItems((p) =>
+                              p.map((q, i) =>
+                                i === qIdx ? { ...q, points: Number(e.target.value) } : q
+                              )
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                        >
+                          {[500, 1000, 1500, 2000].map((pt) => (
+                            <option key={pt} value={pt}>
+                              {pt} ball
+                            </option>
+                          ))}
+                        </select>
+
+                        {qItems.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setQItems((p) => p.filter((_, i) => i !== qIdx))}
+                            className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      required
+                      value={item.text}
+                      onChange={(e) =>
+                        setQItems((p) =>
+                          p.map((q, i) => (i === qIdx ? { ...q, text: e.target.value } : q))
+                        )
+                      }
+                      placeholder="Savol matnini yozing *"
+                      className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
+                    />
+
+                    {/* Media Attachments */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={item.imageUrl || ''}
+                          onChange={(e) =>
+                            setQItems((p) =>
+                              p.map((q, i) => (i === qIdx ? { ...q, imageUrl: e.target.value } : q))
+                            )
+                          }
+                          placeholder="Rasm URL (ixtiyoriy)"
+                          className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                        />
+                        <label className="px-3 py-2 rounded-xl bg-slate-800 text-xs font-bold inline-flex items-center cursor-pointer">
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) {
+                                void handleUploadImageAsset(f, (url) =>
+                                  setQItems((p) =>
+                                    p.map((q, i) => (i === qIdx ? { ...q, imageUrl: url } : q))
+                                  )
+                                );
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={item.videoUrl || ''}
+                        onChange={(e) =>
+                          setQItems((p) =>
+                            p.map((q, i) => (i === qIdx ? { ...q, videoUrl: e.target.value } : q))
+                          )
+                        }
+                        placeholder="Video URL (YouTube / MP4, ixtiyoriy)"
+                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                      />
+                    </div>
+
+                    {/* Options / Sequence Editor */}
+                    {qType === 'sequence' ? (
+                      <div className="space-y-2">
+                        <div className="text-xs text-slate-400">
+                          To&apos;g&apos;ri ketma-ketlikda yozing (o&apos;yinda aralashtirib beriladi):
+                        </div>
+                        {(item.sequenceItems || item.options).map((seqVal, sIdx) => (
+                          <input
+                            key={sIdx}
+                            type="text"
+                            required
+                            value={seqVal}
+                            onChange={(e) =>
+                              setQItems((p) =>
+                                p.map((q, i) => {
+                                  if (i !== qIdx) return q;
+                                  const next = [...(q.sequenceItems || q.options)];
+                                  next[sIdx] = e.target.value;
+                                  return { ...q, sequenceItems: next, options: next };
+                                })
+                              )
+                            }
+                            placeholder={`${sIdx + 1}-element`}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {item.options.slice(0, qType === 'true_false' ? 2 : 4).map((opt, oIdx) => {
+                          const isChecked =
+                            qType === 'multi_select'
+                              ? (item.correctOptionIndices || []).includes(oIdx)
+                              : item.correctOptionIndex === oIdx;
+                          return (
+                            <div
+                              key={oIdx}
+                              className={`flex items-center gap-2 p-2.5 rounded-xl border ${
+                                isChecked
+                                  ? 'border-emerald-500 bg-emerald-500/10'
+                                  : 'border-slate-800 bg-slate-950'
+                              }`}
+                            >
+                              <input
+                                type={qType === 'multi_select' ? 'checkbox' : 'radio'}
+                                name={`corr_${item.id}`}
+                                checked={isChecked}
+                                onChange={() =>
+                                  setQItems((p) =>
+                                    p.map((q, i) => {
+                                      if (i !== qIdx) return q;
+                                      if (qType === 'multi_select') {
+                                        const cur = new Set(q.correctOptionIndices || []);
+                                        if (cur.has(oIdx)) cur.delete(oIdx);
+                                        else cur.add(oIdx);
+                                        return {
+                                          ...q,
+                                          correctOptionIndices: Array.from(cur),
+                                        };
+                                      }
+                                      return { ...q, correctOptionIndex: oIdx };
+                                    })
+                                  )
+                                }
+                                className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                              />
+                              <input
+                                type="text"
+                                required={oIdx < 2}
+                                value={opt}
+                                onChange={(e) =>
+                                  setQItems((p) =>
+                                    p.map((q, i) => {
+                                      if (i !== qIdx) return q;
+                                      const nextOpts = [...q.options];
+                                      nextOpts[oIdx] = e.target.value;
+                                      return { ...q, options: nextOpts };
+                                    })
+                                  )
+                                }
+                                placeholder={`Variant ${oIdx + 1}${oIdx >= 2 ? ' (ixtiyoriy)' : ' *'}`}
+                                className="flex-1 bg-transparent text-xs text-white focus:outline-none"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {quizFormErr && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 font-bold">
+                {quizFormErr}
+              </div>
+            )}
+            {quizFormMsg && (
+              <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 font-bold flex items-center justify-between gap-3">
+                <span>{quizFormMsg}</span>
+                {editingQuizKey && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLaunchQuizRoom(editingQuizKey)}
+                    className="px-4 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Jonli Xona Ochish
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
                 type="button"
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: 0.15 }}
-                whileHover={{ y: -4 }}
-                whileTap={{ scale: 0.98 }}
+                onClick={() =>
+                  setQItems((p) => [
+                    ...p,
+                    {
+                      id: `nq_${Date.now()}`,
+                      questionType: 'multiple_choice',
+                      text: '',
+                      options: ['', '', '', ''],
+                      correctOptionIndex: 0,
+                      correctOptionIndices: [0],
+                      sequenceItems: ['1-qadam', '2-qadam', '3-qadam'],
+                      timeLimitSec: 20,
+                      points: 1000,
+                    },
+                  ])
+                }
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Yangi Savol Qo&apos;shish</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={savingQuiz}
+                className="px-6 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-black cursor-pointer disabled:opacity-50"
+              >
+                {savingQuiz ? 'Saqlanmoqda...' : 'Viktorinani Saqlash'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* 4. STUDENT JOIN BY PIN + EDITABLE AVATAR */}
+        {screen === 'join_pin' && (
+          <div className="max-w-lg mx-auto py-8 space-y-6">
+            {studentStep === 'pin' ? (
+              <form
+                onSubmit={handleVerifyPin}
+                className="p-6 sm:p-8 rounded-3xl bg-[#0e1429] border border-blue-500/35 space-y-5 text-center shadow-2xl"
+              >
+                <div className="w-16 h-16 rounded-2xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center mx-auto text-blue-400">
+                  <QrCode className="w-8 h-8" />
+                </div>
+                <div>
+                  <h2 className="text-2xl font-black">Xonaga Kirish</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Account shart emas! Ustoz bergan PIN-kodni kiriting.
+                  </p>
+                </div>
+
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={joinPin}
+                  onChange={(e) => setJoinPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Masalan: 482910"
+                  className="w-full py-4 px-4 rounded-2xl bg-slate-950 border border-slate-700 text-center text-2xl font-black font-mono tracking-[0.25em] text-white"
+                />
+
+                {joinError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 text-rose-300 text-xs font-bold">
+                    {joinError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={joinBusy}
+                  className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-black cursor-pointer"
+                >
+                  {joinBusy ? 'Tekshirilmoqda...' : 'Keyingi Qadam'}
+                </button>
+              </form>
+            ) : (
+              <form
+                onSubmit={handleJoinLiveRoom}
+                className="p-6 sm:p-8 rounded-3xl bg-[#0e1429] border border-violet-500/35 space-y-5 shadow-2xl"
+              >
+                <div className="text-center">
+                  <div className="text-xs font-mono text-violet-300">
+                    PIN: {verifiedRoomMeta?.pin} · {verifiedRoomMeta?.questionsCount} savol
+                  </div>
+                  <h2 className="text-xl font-black mt-1">{verifiedRoomMeta?.title}</h2>
+                </div>
+
+                {/* Live Avatar Preview */}
+                <div className="flex flex-col items-center gap-3">
+                  <div
+                    className="w-24 h-24 rounded-3xl flex items-center justify-center text-5xl relative shadow-xl"
+                    style={{ backgroundColor: studentAvatar.bg }}
+                  >
+                    <span>{studentAvatar.emoji}</span>
+                    {studentAvatar.accessory && (
+                      <span className="absolute -top-3 -right-2 text-2xl">
+                        {studentAvatar.accessory}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  required
+                  value={studentName}
+                  onChange={(e) => setStudentName(e.target.value)}
+                  placeholder="Ismingiz yoki taxallusingiz *"
+                  className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-bold text-center"
+                />
+
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-slate-400">Avatar tanlang:</div>
+                  <div className="grid grid-cols-8 gap-1.5">
+                    {AVATAR_EMOJIS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => setStudentAvatar((a) => ({ ...a, emoji: em }))}
+                        className={`py-2 rounded-xl text-xl cursor-pointer ${
+                          studentAvatar.emoji === em
+                            ? 'bg-violet-600 ring-2 ring-white'
+                            : 'bg-slate-900 hover:bg-slate-800'
+                        }`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-2">
+                    <div className="flex gap-1.5">
+                      {AVATAR_COLORS.map((col) => (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() => setStudentAvatar((a) => ({ ...a, bg: col }))}
+                          className={`w-7 h-7 rounded-full cursor-pointer ${
+                            studentAvatar.bg === col ? 'ring-2 ring-white scale-110' : ''
+                          }`}
+                          style={{ backgroundColor: col }}
+                        />
+                      ))}
+                    </div>
+                    <div className="flex gap-1">
+                      {AVATAR_ACCESSORIES.map((acc, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => setStudentAvatar((a) => ({ ...a, accessory: acc }))}
+                          className={`px-2 py-1 rounded-lg text-sm cursor-pointer ${
+                            studentAvatar.accessory === acc ? 'bg-violet-600' : 'bg-slate-900'
+                          }`}
+                        >
+                          {acc || '—'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {joinError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 text-rose-300 text-xs font-bold">
+                    {joinError}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStudentStep('pin')}
+                    className="px-4 py-3 rounded-xl bg-slate-800 text-xs font-bold cursor-pointer"
+                  >
+                    Orqaga
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={joinBusy}
+                    className="flex-1 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-black cursor-pointer"
+                  >
+                    {joinBusy ? "Qo'shilmoqda..." : "O'yinga Qo'shilish"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* 5. LIVE MULTIPLAYER ROOM (HOST & STUDENT) */}
+        {screen === 'live_room' && activeRoom && (
+          <div className="space-y-6">
+            {/* Room Top Header */}
+            <div className="p-5 rounded-3xl bg-[#0e1429] border border-indigo-500/30 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                {qrDataUrl && roomRole === 'host' && activeRoom.status === 'lobby' && (
+                  <img
+                    src={qrDataUrl}
+                    alt="QR Code"
+                    className="w-20 h-20 rounded-xl bg-white p-1 shrink-0"
+                  />
+                )}
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-mono text-indigo-300">
+                    <span>PIN: {activeRoom.pin}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(activeRoom.pin);
+                        setCopiedPin(true);
+                        setTimeout(() => setCopiedPin(false), 1500);
+                      }}
+                      className="text-sky-400 cursor-pointer"
+                    >
+                      {copiedPin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                    <span>·</span>
+                    <span>{activeRoom.participants.length} ishtirokchi</span>
+                  </div>
+                  <h2 className="text-xl font-black">{activeRoom.title}</h2>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {roomRole === 'host' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleRoomControl(activeRoom.isLocked ? 'unlock' : 'lock')
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {activeRoom.isLocked ? (
+                        <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      )}
+                      <span>{activeRoom.isLocked ? 'Ochish' : 'Qulflash'}</span>
+                    </button>
+
+                    {activeRoom.status === 'lobby' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRoomControl('start')}
+                        className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Play className="w-4 h-4" />
+                        <span>Boshlash</span>
+                      </button>
+                    )}
+
+                    {activeRoom.status === 'question' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRoomControl('reveal')}
+                        className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-black cursor-pointer"
+                      >
+                        Natijani Ko&apos;rsatish
+                      </button>
+                    )}
+
+                    {(activeRoom.status === 'reveal' || activeRoom.status === 'question') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRoomControl('next')}
+                        className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black cursor-pointer"
+                      >
+                        Keyingi Savol
+                      </button>
+                    )}
+
+                    {activeRoom.status === 'finished' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRoomControl('restart')}
+                        className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-black cursor-pointer"
+                      >
+                        Qayta Boshlash
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReportTarget({ roomPin: activeRoom.pin });
+                    setReportModalOpen(true);
+                  }}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  title="Shikoyat yuborish"
+                >
+                  <Flag className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Lobby Roster */}
+            {activeRoom.status === 'lobby' && (
+              <div className="p-6 rounded-3xl bg-[#0e1429] border border-slate-800 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-extrabold">
+                    Kutish Xonasi ({activeRoom.participants.length} o&apos;quvchi)
+                  </h3>
+                  {roomRole === 'student' && participantKey && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextEmoji =
+                          AVATAR_EMOJIS[Math.floor(Math.random() * AVATAR_EMOJIS.length)];
+                        const nextBg =
+                          AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+                        const nextAv = { ...studentAvatar, emoji: nextEmoji, bg: nextBg };
+                        setStudentAvatar(nextAv);
+                        await fetch(
+                          `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/avatar`,
+                          {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ participantKey, avatar: nextAv }),
+                          }
+                        );
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-violet-600 text-xs font-bold cursor-pointer"
+                    >
+                      Avatarni Almashtirish
+                    </button>
+                  )}
+                </div>
+
+                {activeRoom.participants.length === 0 ? (
+                  <p className="text-sm text-slate-400 py-8 text-center">
+                    Ishtirokchilar PIN-kod ({activeRoom.pin}) orqali qo&apos;shilishini kuting...
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
+                    {activeRoom.participants.map((p) => (
+                      <div
+                        key={p.participantKey}
+                        className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col items-center gap-2 relative"
+                      >
+                        {roomRole === 'host' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleRoomControl('kick', { participantKey: p.participantKey })
+                            }
+                            className="absolute top-1.5 right-1.5 text-slate-500 hover:text-rose-400 text-xs cursor-pointer"
+                            title="Chiqarib yuborish"
+                          >
+                            ×
+                          </button>
+                        )}
+                        <div
+                          className="w-12 h-12 rounded-2xl flex items-center justify-center text-2xl relative"
+                          style={{ backgroundColor: p.avatar?.bg || '#4F46E5' }}
+                        >
+                          <span>{p.avatar?.emoji || '🦊'}</span>
+                          {p.avatar?.accessory && (
+                            <span className="absolute -top-2 -right-1 text-sm">
+                              {p.avatar.accessory}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-bold truncate max-w-full">{p.name}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 3-2-1 Countdown */}
+            {activeRoom.status === 'countdown' && (
+              <div className="py-20 text-center space-y-4">
+                <div className="text-sm font-bold uppercase tracking-widest text-violet-300">
+                  O&apos;yin boshlanmoqda
+                </div>
+                <motion.div
+                  key={countdownNum}
+                  initial={{ scale: 0.5, opacity: 0 }}
+                  animate={{ scale: 1.15, opacity: 1 }}
+                  className="text-8xl font-black text-amber-400 font-mono"
+                >
+                  {countdownNum}
+                </motion.div>
+              </div>
+            )}
+
+            {/* Active Question or Reveal */}
+            {(activeRoom.status === 'question' || activeRoom.status === 'reveal') && currentLiveQ && (
+              <div className="space-y-5">
+                <div className="p-6 rounded-3xl bg-[#0e1429] border border-indigo-500/30 space-y-4">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-indigo-300">
+                      Savol {activeRoom.currentQuestionIndex + 1} / {activeRoom.questionsCount} ·{' '}
+                      {QUESTION_TYPE_LABELS[currentLiveQ.questionType || 'multiple_choice']}
+                    </span>
+                    <span className="px-3 py-1 rounded-xl bg-amber-500/20 text-amber-300 font-black text-base tabular-nums">
+                      {timeLeft}s
+                    </span>
+                  </div>
+
+                  <h3 className="text-xl sm:text-2xl font-black text-center">
+                    {currentLiveQ.text}
+                  </h3>
+
+                  {(currentLiveQ.imageUrl || currentLiveQ.questionType === 'image_quiz') && (
+                    <img
+                      src={resolveQuestionVisual(
+                        currentLiveQ,
+                        activeRoom.subject,
+                        activeRoom.currentQuestionIndex
+                      )}
+                      alt="Savol rasmi"
+                      className="max-h-60 mx-auto rounded-2xl object-cover border border-slate-700"
+                    />
+                  )}
+                </div>
+
+                {/* Interaction Controls */}
+                {activeRoom.status === 'question' && (
+                  <>
+                    {currentLiveQ.questionType === 'sequence' ? (
+                      <div className="space-y-3 max-w-2xl mx-auto">
+                        {sequenceOrder.map((val, idx) => (
+                          <div
+                            key={`${val}_${idx}`}
+                            className="p-3.5 rounded-2xl bg-[#0e1429] border border-slate-700 flex items-center justify-between gap-3"
+                          >
+                            <span className="text-sm font-bold">
+                              {idx + 1}. {val}
+                            </span>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                disabled={idx === 0 || Boolean(answerFeedback)}
+                                onClick={() => {
+                                  const next = [...sequenceOrder];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  setSequenceOrder(next);
+                                }}
+                                className="p-1.5 rounded-lg bg-slate-800 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === sequenceOrder.length - 1 || Boolean(answerFeedback)}
+                                onClick={() => {
+                                  const next = [...sequenceOrder];
+                                  [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                  setSequenceOrder(next);
+                                }}
+                                className="p-1.5 rounded-lg bg-slate-800 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        {roomRole === 'student' && !answerFeedback && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleStudentSubmitAnswer({ orderedItems: sequenceOrder })
+                            }
+                            className="w-full py-3.5 rounded-2xl bg-violet-600 hover:bg-violet-500 font-black cursor-pointer"
+                          >
+                            Ketma-ketlikni Tasdiqlash
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {currentLiveQ.options.map((opt, idx) => {
+                            const style = KAHOOT_OPTIONS_STYLE[idx % 4];
+                            const isMulti = currentLiveQ.questionType === 'multi_select';
+                            const selected = selectedMultiIndices.includes(idx);
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                disabled={roomRole === 'host' || Boolean(answerFeedback)}
+                                onClick={() => {
+                                  if (isMulti) {
+                                    setSelectedMultiIndices((prev) =>
+                                      prev.includes(idx)
+                                        ? prev.filter((x) => x !== idx)
+                                        : [...prev, idx]
+                                    );
+                                  } else {
+                                    void handleStudentSubmitAnswer({ optionIndex: idx });
+                                  }
+                                }}
+                                className={`p-5 rounded-2xl ${style.bg} text-white font-black text-left flex items-center justify-between gap-3 shadow-lg transition-transform active:scale-98 cursor-pointer disabled:opacity-80 ${
+                                  selected ? 'ring-4 ring-white' : ''
+                                }`}
+                              >
+                                <span className="flex items-center gap-3 text-base sm:text-lg">
+                                  <span className="text-2xl opacity-90">{style.shape}</span>
+                                  <span>{opt}</span>
+                                </span>
+                                {isMulti && selected && <CheckCircle2 className="w-6 h-6 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {currentLiveQ.questionType === 'multi_select' &&
+                          roomRole === 'student' &&
+                          !answerFeedback && (
+                            <button
+                              type="button"
+                              disabled={selectedMultiIndices.length === 0}
+                              onClick={() =>
+                                void handleStudentSubmitAnswer({
+                                  selectedIndices: selectedMultiIndices,
+                                })
+                              }
+                              className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 font-black cursor-pointer disabled:opacity-40"
+                            >
+                              Tanlangan Javoblarni Yuborish
+                            </button>
+                          )}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {answerFeedback && (
+                  <div
+                    className={`p-5 rounded-2xl border text-center space-y-1 ${
+                      answerFeedback.isCorrect
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-rose-500/20 border-rose-400 text-rose-200'
+                    }`}
+                  >
+                    <div className="text-xl font-black">
+                      {answerFeedback.isCorrect
+                        ? `To'g'ri! +${answerFeedback.pointsEarned} ball`
+                        : "Noto'g'ri javob"}
+                    </div>
+                    {answerFeedback.explanation && (
+                      <p className="text-xs opacity-90">{answerFeedback.explanation}</p>
+                    )}
+                  </div>
+                )}
+
+                {/* Top 5 Live Standings */}
+                {activeRoom.top5 && activeRoom.top5.length > 0 && (
+                  <div className="p-4 rounded-2xl bg-[#0e1429] border border-slate-800 space-y-2">
+                    <div className="text-xs font-bold text-amber-300 uppercase">
+                      Top-5 Reyting ({activeRoom.answeredCount} / {activeRoom.participants.length} javob berdi)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                      {activeRoom.top5.map((p, i) => (
+                        <div
+                          key={p.participantKey}
+                          className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
+                        >
+                          <span className="truncate font-bold">
+                            #{i + 1} {p.avatar?.emoji} {p.name}
+                          </span>
+                          <span className="font-mono font-black text-amber-400 tabular-nums">
+                            {p.score}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Finished Animated Podium (1st - 5th) */}
+            {activeRoom.status === 'finished' && (
+              <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-b from-[#1a1345] to-[#0b1024] border border-amber-500/40 space-y-6 text-center">
+                <Trophy className="w-12 h-12 text-amber-400 mx-auto" />
+                <h2 className="text-2xl sm:text-3xl font-black">G&apos;oliblar Podiumi</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto">
+                  {activeRoom.participants.slice(0, 3).map((p, i) => (
+                    <motion.div
+                      key={p.participantKey}
+                      initial={{ y: 20, opacity: 0 }}
+                      animate={{ y: 0, opacity: 1 }}
+                      transition={{ delay: i * 0.15 }}
+                      className={`p-5 rounded-2xl border ${
+                        i === 0
+                          ? 'bg-amber-500/20 border-amber-400'
+                          : i === 1
+                          ? 'bg-slate-400/15 border-slate-300'
+                          : 'bg-orange-600/20 border-orange-400'
+                      }`}
+                    >
+                      <div className="text-3xl mb-1">{i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}</div>
+                      <div className="text-3xl mb-1">{p.avatar?.emoji || '🦊'}</div>
+                      <div className="text-base font-black">{p.name}</div>
+                      <div className="text-lg font-mono font-black text-amber-300 tabular-nums mt-1">
+                        {p.score} ball
+                      </div>
+                    </motion.div>
+                  ))}
+                </div>
+                {activeRoom.participants.slice(3, 5).length > 0 && (
+                  <div className="max-w-md mx-auto space-y-2 text-xs">
+                    {activeRoom.participants.slice(3, 5).map((p, idx) => (
+                      <div
+                        key={p.participantKey}
+                        className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex justify-between"
+                      >
+                        <span className="font-bold">
+                          #{idx + 4} {p.avatar?.emoji} {p.name}
+                        </span>
+                        <span className="font-mono text-amber-300">{p.score} ball</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 6. SOLO & BOTS ARENA */}
+        {screen === 'solo_play' && soloQuiz && (
+          <div className="max-w-3xl mx-auto space-y-6">
+            {soloResult ? (
+              <div className="p-6 sm:p-8 rounded-3xl bg-[#0e1429] border border-emerald-500/35 space-y-6">
+                <div className="text-center space-y-2">
+                  <Trophy className="w-12 h-12 text-amber-400 mx-auto" />
+                  <h2 className="text-2xl font-black">O&apos;yin Yakunlandi!</h2>
+                  <p className="text-sm text-slate-300">
+                    Ball: <strong className="text-amber-400 font-mono">{soloResult.score}</strong> · To&apos;g&apos;ri:{' '}
+                    <strong className="text-emerald-400 font-mono">
+                      {soloResult.correctCount}/{soloResult.totalQuestions}
+                    </strong>{' '}
+                    ({soloResult.accuracyPct}%) · Vaqt: {soloResult.durationSec}s
+                  </p>
+                </div>
+
+                {Array.isArray(soloResult.standings) && soloResult.standings.length > 1 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold uppercase text-indigo-300">
+                      Botlar bilan Natijalar
+                    </div>
+                    {soloResult.standings.map((st: any, idx: number) => (
+                      <div
+                        key={idx}
+                        className={`p-3 rounded-xl border flex items-center justify-between text-xs ${
+                          st.isUser
+                            ? 'bg-indigo-600/25 border-indigo-400 font-black'
+                            : 'bg-slate-950 border-slate-800'
+                        }`}
+                      >
+                        <span>
+                          #{idx + 1} {st.avatarEmoji} {st.name}
+                        </span>
+                        <span className="font-mono text-amber-300">{st.score} ball</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="text-xs font-bold uppercase text-slate-400">
+                    Savollar Tahlili
+                  </div>
+                  {(soloResult.breakdown || []).map((b: any, i: number) => (
+                    <div
+                      key={i}
+                      className={`p-3 rounded-xl border text-xs ${
+                        b.isCorrect
+                          ? 'bg-emerald-500/10 border-emerald-500/30'
+                          : 'bg-rose-500/10 border-rose-500/30'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        {i + 1}. {b.text}
+                      </div>
+                      {b.explanation && <div className="text-slate-400 mt-1">{b.explanation}</div>}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => startSoloQuiz(soloQuiz, soloMode, soloTournamentId)}
+                    className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Qayta O&apos;ynash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScreen('hub')}
+                    className="px-5 py-2.5 rounded-xl bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Bosh Sahifa
+                  </button>
+                </div>
+              </div>
+            ) : (
+              (() => {
+                const q = soloQuiz.questions[soloQIdx];
+                if (!q) return null;
+                return (
+                  <div className="space-y-5">
+                    <div className="p-6 rounded-3xl bg-[#0e1429] border border-indigo-500/30 space-y-3">
+                      <div className="flex justify-between text-xs font-mono text-indigo-300">
+                        <span>
+                          {soloQuiz.title} · Savol {soloQIdx + 1}/{soloQuiz.questions.length}
+                        </span>
+                        <span>{q.points} ball</span>
+                      </div>
+                      <h3 className="text-xl font-black">{q.text}</h3>
+                      {(q.imageUrl || q.questionType === 'image_quiz') && (
+                        <img
+                          src={resolveQuestionVisual(q, soloQuiz.subject, soloQIdx)}
+                          alt="Savol"
+                          className="max-h-56 mx-auto rounded-2xl object-cover"
+                        />
+                      )}
+                    </div>
+
+                    {q.questionType === 'sequence' ? (
+                      <div className="space-y-2.5">
+                        {soloSeqSel.map((val, idx) => (
+                          <div
+                            key={`${val}_${idx}`}
+                            className="p-3.5 rounded-2xl bg-[#0e1429] border border-slate-700 flex items-center justify-between"
+                          >
+                            <span className="font-bold text-sm">
+                              {idx + 1}. {val}
+                            </span>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => {
+                                  const next = [...soloSeqSel];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  setSoloSeqSel(next);
+                                }}
+                                className="p-1.5 rounded bg-slate-800 cursor-pointer"
+                              >
+                                <ArrowUp className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === soloSeqSel.length - 1}
+                                onClick={() => {
+                                  const next = [...soloSeqSel];
+                                  [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                  setSoloSeqSel(next);
+                                }}
+                                className="p-1.5 rounded bg-slate-800 cursor-pointer"
+                              >
+                                <ArrowDown className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => void advanceSoloQuestion({ orderedItems: soloSeqSel })}
+                          className="w-full py-3.5 rounded-2xl bg-violet-600 text-white font-black cursor-pointer"
+                        >
+                          Keyingi Savol
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {q.options.map((opt, idx) => {
+                            const st = KAHOOT_OPTIONS_STYLE[idx % 4];
+                            const isMulti = q.questionType === 'multi_select';
+                            const sel = soloMultiSel.includes(idx);
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => {
+                                  if (isMulti) {
+                                    setSoloMultiSel((p) =>
+                                      p.includes(idx) ? p.filter((x) => x !== idx) : [...p, idx]
+                                    );
+                                  } else {
+                                    void advanceSoloQuestion({ optionIndex: idx });
+                                  }
+                                }}
+                                className={`p-5 rounded-2xl ${st.bg} text-white font-black text-left flex items-center justify-between cursor-pointer ${
+                                  sel ? 'ring-4 ring-white' : ''
+                                }`}
+                              >
+                                <span className="flex items-center gap-3">
+                                  <span className="text-xl">{st.shape}</span>
+                                  <span>{opt}</span>
+                                </span>
+                                {isMulti && sel && <CheckCircle2 className="w-5 h-5" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {q.questionType === 'multi_select' && (
+                          <button
+                            type="button"
+                            disabled={soloMultiSel.length === 0}
+                            onClick={() =>
+                              void advanceSoloQuestion({ selectedIndices: soloMultiSel })
+                            }
+                            className="w-full py-3.5 rounded-2xl bg-emerald-600 text-white font-black cursor-pointer disabled:opacity-40"
+                          >
+                            Tasdiqlash
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        )}
+
+        {/* 7. TOURNAMENTS */}
+        {screen === 'tournaments' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-black">Turnirlar va Chempionatlar</h2>
+                <p className="text-xs text-slate-400">
+                  Kunlik, haftalik, fan bo&apos;yicha yoki do&apos;stlar turnirida qatnashing.
+                </p>
+              </div>
+              <button
+                type="button"
                 onClick={() => {
                   if (!currentUser) {
                     onRequireLogin();
                     return;
                   }
-                  setRoleView('teacher');
+                  setNewTourOpen(true);
                 }}
-                className="group text-left p-7 rounded-3xl bg-white border-2 border-slate-200 hover:border-violet-600 shadow-sm hover:shadow-xl transition-all cursor-pointer space-y-4"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer"
               >
-                <div className="w-14 h-14 rounded-2xl bg-violet-100 text-violet-700 flex items-center justify-center group-hover:scale-105 transition-transform">
-                  <Crown className="w-7 h-7" />
-                </div>
-                <div>
-                  <h2 className="text-2xl font-black text-slate-900">O‘qituvchiman</h2>
-                  <p className="text-sm text-slate-500 mt-1 leading-relaxed">
-                    KITEST hisobingizga kiring, rasmli test tuzing yoki tanlang, PIN kod bering va «Boshlash» tugmasi bilan o‘yinni oching.
-                  </p>
-                </div>
-                <div className="pt-2 flex items-center justify-between text-xs font-bold text-violet-700">
-                  <span>{currentUser ? 'Studiyani ochish →' : 'Accountga kirish →'}</span>
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800">Premium</span>
-                </div>
-              </motion.button>
-
-              {/* STUDENT CARD */}
-              <motion.button
-                type="button"
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: 0.2 }}
-                whileHover={{ y: -4 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => {
-                  setStudentStep('pin');
-                  setJoinError('');
-                  setRoleView('student');
-                }}
-                className="group text-left p-7 rounded-3xl bg-gradient-to-br from-indigo-600 to-violet-700 text-white shadow-lg hover:shadow-2xl transition-all cursor-pointer space-y-4"
-              >
-                <div className="w-14 h-14 rounded-2xl bg-white/20 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
-                  <Zap className="w-7 h-7" />
-                </div>
-                <div>
-                  <h2 className="text-2xl font-black">O‘quvchiman</h2>
-                  <p className="text-sm text-indigo-100 mt-1 leading-relaxed">
-                    Avval ustoz bergan 6 xonali PIN kodni kiriting, keyin ism va avataringizni to‘g‘irlab rasmli o‘yinga qo‘shiling!
-                  </p>
-                </div>
-                <div className="pt-2 flex items-center justify-between text-xs font-bold text-white">
-                  <span>PIN kod kiritish →</span>
-                  <span className="px-2.5 py-1 rounded-lg bg-white/20">Account shart emas</span>
-                </div>
-              </motion.button>
+                + Yangi Turnir
+              </button>
             </div>
-          </motion.div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'all', label: 'Barchasi' },
+                { id: 'daily', label: 'Kunlik' },
+                { id: 'weekly', label: 'Haftalik' },
+                { id: 'subject', label: "Fan bo'yicha" },
+                { id: 'friends', label: "Do'stlar" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setTournamentFilter(tab.id)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    tournamentFilter === tab.id ? 'bg-violet-600 text-white' : 'bg-slate-900 text-slate-300'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredTournaments.map((t) => {
+                const linkedQuiz =
+                  quizzes.find((q) => q.quizKey === t.quizKey) || quizzes[0];
+                return (
+                  <div
+                    key={t.id}
+                    className="p-5 rounded-2xl bg-[#0e1429] border border-amber-500/30 space-y-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-mono text-amber-400 uppercase">
+                          {t.category} · {t.subject}
+                        </div>
+                        <h3 className="text-base font-black">{t.title}</h3>
+                        <p className="text-xs text-slate-400 mt-1">{t.description}</p>
+                      </div>
+                      <span className="text-xs font-bold text-amber-300 shrink-0">
+                        {t.prizeBadge}
+                      </span>
+                    </div>
+
+                    {t.entries.length > 0 && (
+                      <div className="space-y-1 text-xs">
+                        <div className="text-slate-400 font-bold">Turnir Peshqadamlari:</div>
+                        {t.entries.slice(0, 3).map((e, idx) => (
+                          <div key={e.id} className="flex justify-between font-mono">
+                            <span>
+                              #{idx + 1} {e.avatarEmoji} {e.userName}
+                            </span>
+                            <span className="text-amber-300">{e.score} ball</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {linkedQuiz && (
+                      <button
+                        type="button"
+                        onClick={() => startSoloQuiz(linkedQuiz, 'bots', t.id)}
+                        className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer"
+                      >
+                        Turnirda Qatnashish
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         )}
 
-        {/* ============================================================ */}
-        {/* 2. TEACHER STUDIO & PREMIUM CHECK                            */}
-        {/* ============================================================ */}
-        {roleView === 'teacher' && !activeRoom && (
+        {/* 8. GLOBAL LEADERBOARD */}
+        {screen === 'leaderboard' && (
+          <div className="space-y-4 max-w-4xl mx-auto">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-black">KITEST QUIZ Umumiy Reyting Jadvali</h2>
+              <button
+                type="button"
+                onClick={() => void loadLeaderboard()}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Yangilash
+              </button>
+            </div>
+            <div className="rounded-2xl bg-[#0e1429] border border-slate-800 divide-y divide-slate-800">
+              {globalBoard.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  Hali reyting natijalari yo&apos;q. Birinchi bo&apos;lib o&apos;ynang!
+                </div>
+              ) : (
+                globalBoard.map((row, idx) => (
+                  <div
+                    key={row.appUserId}
+                    className="p-4 flex items-center justify-between gap-3 text-sm"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-7 text-center font-mono font-black text-amber-400">
+                        #{idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">{row.name}</div>
+                        <div className="text-xs text-slate-400 font-mono">
+                          {row.gamesPlayed} o&apos;yin · {row.winsCount} g&apos;alaba · {row.accuracyPct}% aniqlik
+                        </div>
+                      </div>
+                    </div>
+                    <div className="font-mono font-black text-amber-300 tabular-nums shrink-0">
+                      {row.totalScore} ball
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 9. MY GAMES */}
+        {screen === 'my_games' && (
+          <div className="space-y-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-black">Mening O&apos;yinlarim ({myQuizzes.length})</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentUser) {
+                    onRequireLogin();
+                    return;
+                  }
+                  setEditingQuizKey('');
+                  setScreen('create');
+                }}
+                className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold cursor-pointer"
+              >
+                + Yangi Yaratish
+              </button>
+            </div>
+            {myQuizzes.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-[#0e1429] border border-slate-800 text-center text-xs text-slate-400">
+                Siz hali viktorina yaratmagansiz.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {myQuizzes.map((q) => (
+                  <div
+                    key={q.quizKey}
+                    className="p-4 rounded-2xl bg-[#0e1429] border border-slate-800 space-y-3"
+                  >
+                    <div>
+                      <div className="text-[11px] font-mono text-indigo-300">
+                        {q.subject} · {q.isPublic ? 'Ommaviy' : 'Maxfiy'}
+                      </div>
+                      <h3 className="text-base font-extrabold truncate">{q.title}</h3>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchQuizRoom(q.quizKey)}
+                        className="flex-1 py-2 rounded-xl bg-violet-600 text-xs font-bold cursor-pointer"
+                      >
+                        Jonli Boshlash
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingQuizKey(q.quizKey);
+                          setQTitle(q.title);
+                          setQDesc(q.description);
+                          setQSubject(q.subject);
+                          setQTopic(q.topic || '');
+                          setQCoverUrl(q.coverImageUrl || '');
+                          setQIsPublic(q.isPublic);
+                          setQItems(q.questions);
+                          setScreen('create');
+                        }}
+                        className="p-2 rounded-xl bg-slate-800 cursor-pointer"
+                        title="Tahrirlash"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const headers = await getKitestAuthHeaders();
+                          await fetch(
+                            `/api/kitest-lite/quizzes/${encodeURIComponent(q.quizKey)}`,
+                            { method: 'DELETE', headers }
+                          );
+                          void loadQuizzes();
+                        }}
+                        className="p-2 rounded-xl bg-rose-500/15 text-rose-400 cursor-pointer"
+                        title="O'chirish"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 10. PROFILE & BADGES */}
+        {screen === 'stats' && (
           <div className="max-w-4xl mx-auto space-y-6">
-            {!isTeacherPremium ? (
-              <div className="p-8 rounded-3xl bg-amber-50 border-2 border-amber-200 text-center space-y-4">
-                <Crown className="w-12 h-12 text-amber-600 mx-auto" />
-                <h2 className="text-2xl font-black text-slate-900">
-                  KITEST LITE O‘qituvchi Studiyasi — Premium Obuna
-                </h2>
-                <p className="text-sm text-slate-600 max-w-lg mx-auto">
-                  O‘qituvchi sifatida jonli xonalar yaratish va Kahoot-uslubidagi testlarni boshqarish uchun KITEST Premium a&apos;zoligini faollashtiring.
+            {!currentUser ? (
+              <div className="p-8 rounded-3xl bg-[#0e1429] border border-slate-800 text-center space-y-4">
+                <p className="text-sm text-slate-300">
+                  Shaxsiy statistikani ko&apos;rish uchun hisobingizga kiring.
                 </p>
                 <button
                   type="button"
-                  onClick={onOpenPremium}
-                  className="px-6 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm inline-flex items-center gap-2 shadow-md cursor-pointer"
+                  onClick={onRequireLogin}
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4" />
-                  <span>Premiumga A&apos;zo Bo‘lish</span>
+                  Kirish
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                <div className="lg:col-span-2 p-6 rounded-3xl bg-white border border-slate-200 shadow-sm space-y-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <h2 className="text-lg font-black text-slate-900">
-                      Yangi Jonli O‘yin Ochish
-                    </h2>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setTeacherMode('existing')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                          teacherMode === 'existing'
-                            ? 'bg-violet-600 text-white'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        Mavjud Testdan
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setTeacherMode('custom')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                          teacherMode === 'custom'
-                            ? 'bg-violet-600 text-white'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        Yangi Savollar Tuzish
-                      </button>
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-2xl bg-[#0e1429] border border-slate-800">
+                    <div className="text-xs text-slate-400">O&apos;ynalgan</div>
+                    <div className="text-2xl font-black font-mono tabular-nums mt-1">
+                      {userStats?.gamesPlayed ?? 0}
                     </div>
                   </div>
-
-                  {/* Live vs Homework */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setRoomPlayMode('live')}
-                      className={`p-3 rounded-2xl border-2 text-left cursor-pointer ${
-                        roomPlayMode === 'live'
-                          ? 'border-violet-600 bg-violet-50'
-                          : 'border-slate-200 bg-white'
-                      }`}
-                    >
-                      <div className="text-xs font-black text-slate-900">Jonli Dars (Live)</div>
-                      <div className="text-[11px] text-slate-500">Hamma bir vaqtda 3-2-1 sanoq bilan</div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRoomPlayMode('homework')}
-                      className={`p-3 rounded-2xl border-2 text-left cursor-pointer ${
-                        roomPlayMode === 'homework'
-                          ? 'border-violet-600 bg-violet-50'
-                          : 'border-slate-200 bg-white'
-                      }`}
-                    >
-                      <div className="text-xs font-black text-slate-900">Mustaqil Mashq (Homework)</div>
-                      <div className="text-[11px] text-slate-500">O‘quvchi o‘z tezligida yechadi</div>
-                    </button>
+                  <div className="p-4 rounded-2xl bg-[#0e1429] border border-slate-800">
+                    <div className="text-xs text-slate-400">G&apos;alabalar</div>
+                    <div className="text-2xl font-black font-mono text-emerald-400 tabular-nums mt-1">
+                      {userStats?.winsCount ?? 0}
+                    </div>
                   </div>
-
-                  {teacherMode === 'existing' ? (
-                    <div className="space-y-2">
-                      <label className="block text-xs font-bold text-slate-700">
-                        Platformadagi testlardan birini tanlang:
-                      </label>
-                      <select
-                        value={selectedTestId}
-                        onChange={(e) => setSelectedTestId(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold text-slate-900"
-                      >
-                        {tests.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.title} ({t.subject} · {t.questions?.length || 0} savol)
-                          </option>
-                        ))}
-                      </select>
+                  <div className="p-4 rounded-2xl bg-[#0e1429] border border-slate-800">
+                    <div className="text-xs text-slate-400">Aniqlik</div>
+                    <div className="text-2xl font-black font-mono text-sky-400 tabular-nums mt-1">
+                      {userStats?.accuracyPct ?? 0}%
                     </div>
-                  ) : (
-                    <div className="space-y-4">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <input
-                          type="text"
-                          value={customTitle}
-                          onChange={(e) => setCustomTitle(e.target.value)}
-                          placeholder="O‘yin sarlavhasi"
-                          className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold"
-                        />
-                        <input
-                          type="text"
-                          value={customSubject}
-                          onChange={(e) => setCustomSubject(e.target.value)}
-                          placeholder="Fan nomi"
-                          className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold"
-                        />
-                      </div>
-
-                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={saveToLibrary}
-                          onChange={(e) => setSaveToLibrary(e.target.checked)}
-                          className="w-4 h-4 accent-violet-600"
-                        />
-                        <span>Bu testni platformaning umumiy bazasiga ham doimiy saqlash</span>
-                      </label>
-
-                      <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-                        {customQuestions.map((cq, qIdx) => (
-                          <div key={cq.id} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-black text-violet-700">Savol #{qIdx + 1}</span>
-                              {customQuestions.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCustomQuestions((prev) => prev.filter((_, idx) => idx !== qIdx))
-                                  }
-                                  className="text-rose-600 p-1 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                            <input
-                              type="text"
-                              value={cq.text}
-                              onChange={(e) =>
-                                setCustomQuestions((prev) =>
-                                  prev.map((item, idx) =>
-                                    idx === qIdx ? { ...item, text: e.target.value } : item
-                                  )
-                                )
-                              }
-                              placeholder="Savol matnini yozing..."
-                              className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold"
-                            />
-
-                            {/* Picture Picker for Kahoot-style visual questions */}
-                            <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
-                                  <ImageIcon className="w-3.5 h-3.5 text-violet-600" />
-                                  <span>Savol Rasmi (Rasmli O‘yin)</span>
-                                </span>
-                                <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-700 text-[11px] font-bold cursor-pointer">
-                                  <Upload className="w-3 h-3" />
-                                  <span>Rasm yuklash</span>
-                                  <input
-                                    type="file"
-                                    accept="image/*"
-                                    className="hidden"
-                                    onChange={(ev) => {
-                                      const file = ev.target.files?.[0];
-                                      if (!file) return;
-                                      const reader = new FileReader();
-                                      reader.onload = () => {
-                                        if (typeof reader.result === 'string') {
-                                          setCustomQuestions((prev) =>
-                                            prev.map((item, idx) =>
-                                              idx === qIdx ? { ...item, imageUrl: reader.result as string } : item
-                                            )
-                                          );
-                                        }
-                                      };
-                                      reader.readAsDataURL(file);
-                                    }}
-                                  />
-                                </label>
-                              </div>
-                              <div className="grid grid-cols-4 gap-2">
-                                {QUIZ_VISUAL_PRESETS.map((preset) => {
-                                  const selected =
-                                    (cq.imageUrl || resolveQuestionVisual(cq, customSubject, qIdx)) === preset.url;
-                                  return (
-                                    <button
-                                      key={preset.id}
-                                      type="button"
-                                      onClick={() =>
-                                        setCustomQuestions((prev) =>
-                                          prev.map((item, idx) =>
-                                            idx === qIdx ? { ...item, imageUrl: preset.url } : item
-                                          )
-                                        )
-                                      }
-                                      className={`rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
-                                        selected ? 'border-violet-600 ring-2 ring-violet-200' : 'border-slate-200 opacity-75 hover:opacity-100'
-                                      }`}
-                                      title={preset.label}
-                                    >
-                                      <img
-                                        src={preset.url}
-                                        alt={preset.label}
-                                        referrerPolicy="no-referrer"
-                                        className="w-full h-11 object-cover"
-                                      />
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {cq.options.map((opt, oIdx) => (
-                                <div key={oIdx} className="flex items-center gap-1.5">
-                                  <input
-                                    type="radio"
-                                    name={`correct_${cq.id}`}
-                                    checked={cq.correctOptionIndex === oIdx}
-                                    onChange={() =>
-                                      setCustomQuestions((prev) =>
-                                        prev.map((item, idx) =>
-                                          idx === qIdx ? { ...item, correctOptionIndex: oIdx } : item
-                                        )
-                                      )
-                                    }
-                                    className="accent-emerald-600"
-                                  />
-                                  <input
-                                    type="text"
-                                    value={opt}
-                                    onChange={(e) =>
-                                      setCustomQuestions((prev) =>
-                                        prev.map((item, idx) =>
-                                          idx === qIdx
-                                            ? {
-                                                ...item,
-                                                options: item.options.map((o, oi) =>
-                                                  oi === oIdx ? e.target.value : o
-                                                ),
-                                              }
-                                            : item
-                                        )
-                                      )
-                                    }
-                                    placeholder={`Variant ${oIdx + 1}`}
-                                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs"
-                                  />
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCustomQuestions((prev) => [
-                            ...prev,
-                            {
-                              id: `q_${Date.now()}`,
-                              text: '',
-                              imageUrl: QUIZ_VISUAL_PRESETS[prev.length % QUIZ_VISUAL_PRESETS.length].url,
-                              options: ['', '', '', ''],
-                              correctOptionIndex: 0,
-                              timeLimitSec: 25,
-                              points: 1000,
-                            },
-                          ])
-                        }
-                        className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Savol qo‘shish</span>
-                      </button>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#0e1429] border border-slate-800">
+                    <div className="text-xs text-slate-400">Umumiy Ball</div>
+                    <div className="text-2xl font-black font-mono text-amber-400 tabular-nums mt-1">
+                      {userStats?.totalScore ?? 0}
                     </div>
-                  )}
-
-                  {teacherError && (
-                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
-                      {teacherError}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={teacherBusy}
-                    onClick={handleCreateRoom}
-                    className="w-full py-3.5 px-6 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-50"
-                  >
-                    <Play className="w-4 h-4" />
-                    <span>{teacherBusy ? 'Xona ochilmoqda...' : 'PIN Kod Olish va Xonani Ochish'}</span>
-                  </button>
+                  </div>
                 </div>
 
-                {/* Recent Teacher Rooms */}
-                <div className="p-5 rounded-3xl bg-slate-50 border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-black text-slate-900">Mening Xonalarim</h3>
-                    <button
-                      type="button"
-                      onClick={fetchMyRooms}
-                      className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {myRooms.length === 0 ? (
-                      <p className="text-xs text-slate-500">Hali ochilgan xonalar yo‘q.</p>
-                    ) : (
-                      myRooms.map((r) => (
-                        <button
-                          key={r.pin}
-                          type="button"
-                          onClick={async () => {
-                            const hdrs = await getKitestAuthHeaders();
-                            const res = await fetch(`/api/kitest-lite/rooms/${r.pin}`, { headers: hdrs });
-                            const d = await res.json();
-                            if (res.ok && d.room) setActiveRoom(d.room);
-                          }}
-                          className="w-full text-left p-3 rounded-2xl bg-white border border-slate-200 hover:border-violet-500 transition-colors cursor-pointer"
-                        >
-                          <div className="flex items-center justify-between text-xs font-mono font-black text-violet-700">
-                            <span>PIN: {r.pin}</span>
-                            <span className="uppercase text-[10px] text-emerald-600">{r.status}</span>
-                          </div>
-                          <div className="text-xs font-bold text-slate-900 truncate mt-1">{r.title}</div>
-                          <div className="text-[11px] text-slate-500">{r.questionsCount} savol</div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ============================================================ */}
-        {/* 3. STUDENT 2-STEP FLOW: STEP 1 PIN -> STEP 2 AVATAR & NAME   */}
-        {/* ============================================================ */}
-        {roleView === 'student' && !activeRoom && (
-          <div className="max-w-lg mx-auto py-4">
-            <AnimatePresence mode="wait">
-              {studentStep === 'pin' ? (
-                <motion.form
-                  key="step_pin"
-                  initial={{ opacity: 0, y: 18 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, x: -24 }}
-                  onSubmit={handleCheckPinSubmit}
-                  className="p-7 sm:p-9 rounded-3xl bg-white border-2 border-slate-200 shadow-xl space-y-6 text-center"
-                >
-                  <div className="w-14 h-14 mx-auto rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
-                    <ShieldCheck className="w-7 h-7" />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-indigo-600 uppercase tracking-wider">
-                      1-qadam · Account shart emas
-                    </p>
-                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900">
-                      O‘yin PIN Kodini Kiriting
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Ustoz ekranidagi 6 xonali kodni kiriting va keyingi bosqichda avataringizni yarating.
-                    </p>
-                  </div>
-
-                  <div>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={8}
-                      autoFocus
-                      value={joinPin}
-                      onChange={(e) => {
-                        setJoinPin(e.target.value.replace(/\s/g, ''));
-                        if (joinError) setJoinError('');
-                      }}
-                      placeholder="Game PIN (masalan: 482910)"
-                      className="w-full px-4 py-4 rounded-2xl bg-slate-50 border-2 border-slate-200 focus:border-indigo-600 text-center text-3xl font-mono font-black tracking-[0.2em] text-slate-900 focus:outline-none"
-                    />
-                  </div>
-
-                  {joinError && (
-                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
-                      {joinError}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={checkingPin}
-                    className="w-full py-4 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-base shadow-lg cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
-                  >
-                    <span>{checkingPin ? 'Tekshirilmoqda...' : 'Davom etish'}</span>
-                    <ArrowRight className="w-5 h-5" />
-                  </button>
-                </motion.form>
-              ) : (
-                <motion.form
-                  key="step_avatar"
-                  initial={{ opacity: 0, x: 24 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -24 }}
-                  onSubmit={handleStudentJoin}
-                  className="p-6 sm:p-8 rounded-3xl bg-white border-2 border-slate-200 shadow-xl space-y-5"
-                >
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                    <div>
-                      <p className="text-[11px] font-bold text-emerald-600 uppercase tracking-wider">
-                        2-qadam · PIN tasdiqlandi ({joinPin})
-                      </p>
-                      <h2 className="text-xl font-black text-slate-900">
-                        {verifiedRoomMeta?.title || 'Ism va Avatar To‘g‘irlash'}
-                      </h2>
-                      {verifiedRoomMeta?.teacherName && (
-                        <p className="text-xs text-slate-500">
-                          Ustoz: {verifiedRoomMeta.teacherName} · {verifiedRoomMeta.questionsCount} ta rasmli savol
-                        </p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStudentStep('pin');
-                        setJoinError('');
-                      }}
-                      className="text-xs font-bold text-indigo-600 hover:underline shrink-0 cursor-pointer"
-                    >
-                      PIN o‘zgartirish
-                    </button>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Ismingiz / Taxallusingiz *
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={28}
-                      autoFocus
-                      value={studentName}
-                      onChange={(e) => setStudentName(e.target.value)}
-                      placeholder="Masalan: Sardorbek"
-                      className="w-full px-4 py-3 rounded-2xl bg-slate-50 border-2 border-slate-200 focus:border-indigo-600 text-sm font-bold focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Interactive Avatar Builder */}
-                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                    <div className="flex items-center gap-3.5">
-                      <motion.div
-                        key={`${studentAvatar.emoji}_${studentAvatar.bg}_${studentAvatar.accessory}`}
-                        initial={{ scale: 0.8, rotate: -6 }}
-                        animate={{ scale: 1, rotate: 0 }}
-                        className="w-16 h-16 rounded-2xl flex items-center justify-center text-3xl shadow-md relative border-2 border-white shrink-0"
-                        style={{ backgroundColor: studentAvatar.bg }}
-                      >
-                        <span>{studentAvatar.emoji}</span>
-                        {studentAvatar.accessory && (
-                          <span className="absolute -top-2 -right-2 text-lg">{studentAvatar.accessory}</span>
-                        )}
-                      </motion.div>
-                      <div>
-                        <div className="text-xs font-black text-slate-900">Avataringizni yarating</div>
-                        <div className="text-[11px] text-slate-500">
-                          Rang, qahramon va belgini tanlang — o‘yin ichida ham tahrirlanadi
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-1.5">
-                      {AVATAR_EMOJIS.map((em) => (
-                        <button
-                          key={em}
-                          type="button"
-                          onClick={() => setStudentAvatar((a) => ({ ...a, emoji: em }))}
-                          className={`w-9 h-9 rounded-lg text-lg flex items-center justify-center cursor-pointer ${
-                            studentAvatar.emoji === em ? 'bg-indigo-600 ring-2 ring-indigo-300' : 'bg-white border border-slate-200'
-                          }`}
-                        >
-                          {em}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex gap-1.5">
-                        {AVATAR_COLORS.map((c) => (
-                          <button
-                            key={c}
-                            type="button"
-                            onClick={() => setStudentAvatar((a) => ({ ...a, bg: c }))}
-                            className={`w-6 h-6 rounded-full cursor-pointer border-2 ${
-                              studentAvatar.bg === c ? 'border-slate-900 scale-110' : 'border-white'
-                            }`}
-                            style={{ backgroundColor: c }}
-                          />
-                        ))}
-                      </div>
-                      <div className="flex gap-1">
-                        {AVATAR_ACCESSORIES.map((acc, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => setStudentAvatar((a) => ({ ...a, accessory: acc }))}
-                            className={`px-2 py-1 rounded-lg text-xs font-bold cursor-pointer ${
-                              studentAvatar.accessory === acc
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-white border border-slate-200 text-slate-600'
-                            }`}
-                          >
-                            {acc || 'Yo‘q'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {joinError && (
-                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
-                      {joinError}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={joining}
-                    className="w-full py-3.5 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-base shadow-lg cursor-pointer disabled:opacity-50"
-                  >
-                    {joining ? 'Kirilmoqda...' : 'O‘yinga Qo‘shilish!'}
-                  </button>
-                </motion.form>
-              )}
-            </AnimatePresence>
-          </div>
-        )}
-
-        {/* ============================================================ */}
-        {/* 4. ACTIVE ROOM: TEACHER LIVE HOST CONSOLE                    */}
-        {/* ============================================================ */}
-        {activeRoom && roleView === 'teacher' && (
-          <div className="space-y-6">
-            {/* PIN Banner */}
-            <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-violet-700 to-indigo-700 text-white flex flex-wrap items-center justify-between gap-4 shadow-lg">
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-indigo-200">
-                  {activeRoom.subject} · {activeRoom.title}
-                </div>
-                <div className="flex items-baseline gap-3 mt-1">
-                  <span className="text-xs font-semibold text-indigo-200">O‘YIN PIN KODI:</span>
-                  <span className="text-4xl sm:text-5xl font-mono font-black tracking-widest">
-                    {activeRoom.pin}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const url = `${window.location.origin}/?pin=${activeRoom.pin}`;
-                    navigator.clipboard?.writeText(url);
-                    setCopiedShareUrl(true);
-                    setTimeout(() => setCopiedShareUrl(false), 2000);
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {copiedShareUrl ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                  <span>{copiedShareUrl ? 'Havola nusxalandi' : 'O‘quvchilar havolasi'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleTeacherControl(activeRoom.isLocked ? 'unlock' : 'lock')}
-                  className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {activeRoom.isLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-                  <span>{activeRoom.isLocked ? 'Xona Yopiq' : 'Xona Ochiq'}</span>
-                </button>
-              </div>
-            </div>
-
-            {activeRoom.status === 'lobby' && (
-              <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Users className="w-5 h-5 text-violet-600" />
-                    <h3 className="text-lg font-black text-slate-900">
-                      Kutish Zali ({activeRoom.participants.length} o‘quvchi)
-                    </h3>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={teacherBusy}
-                    onClick={() => handleTeacherControl('start')}
-                    className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm inline-flex items-center gap-2 shadow-md cursor-pointer"
-                  >
-                    <Play className="w-4 h-4" />
-                    <span>Boshlash (3-2-1 Sanoq)</span>
-                  </button>
-                </div>
-
-                {activeRoom.participants.length === 0 ? (
-                  <p className="text-sm text-slate-500 py-8 text-center">
-                    O‘quvchilar PIN kod ({activeRoom.pin}) orqali qo‘shilishini kuting...
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                    {activeRoom.participants.map((p) => (
-                      <div
-                        key={p.participantKey}
-                        className="p-3 rounded-2xl bg-white border border-slate-200 flex items-center justify-between gap-2 shadow-xs"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div
-                            className="w-9 h-9 rounded-xl flex items-center justify-center text-lg relative shrink-0"
-                            style={{ backgroundColor: p.avatar?.bg || '#4F46E5' }}
-                          >
-                            <span>{p.avatar?.emoji || '🦊'}</span>
-                            {p.avatar?.accessory && (
-                              <span className="absolute -top-1.5 -right-1.5 text-xs">{p.avatar.accessory}</span>
-                            )}
-                          </div>
-                          <span className="text-xs font-bold text-slate-900 truncate">{p.name}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleTeacherControl('kick', { participantKey: p.participantKey })}
-                          className="text-xs text-rose-500 hover:text-rose-700 font-bold px-1.5 cursor-pointer"
-                          title="Chiqarib yuborish"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeRoom.status === 'countdown' && (
-              <div className="py-20 text-center space-y-3">
-                <motion.div
-                  key={countdownNum}
-                  initial={{ scale: 0.4, opacity: 0 }}
-                  animate={{ scale: 1.15, opacity: 1 }}
-                  className="text-8xl font-black text-violet-600"
-                >
-                  {countdownNum}
-                </motion.div>
-                <p className="text-lg font-extrabold text-slate-700">Tayyorlaning! O‘yin boshlanmoqda...</p>
-              </div>
-            )}
-
-            {(activeRoom.status === 'question' || activeRoom.status === 'reveal' || activeRoom.status === 'minigame') && currentQ && (
-              <div className="space-y-5">
-                <div className="p-6 rounded-3xl bg-white border-2 border-slate-200 shadow-sm space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="px-3 py-1 rounded-xl bg-violet-100 text-violet-800 text-xs font-black">
-                      Savol {activeRoom.currentQuestionIndex + 1} / {activeRoom.questionsCount}
-                    </span>
-                    <div className="flex items-center gap-3 text-xs font-mono font-black">
-                      <span className="text-slate-600">
-                        Javob berganlar: {activeRoom.answeredCount} / {activeRoom.participants.length}
-                      </span>
-                      {activeRoom.status === 'question' && (
-                        <span className="px-3 py-1 rounded-xl bg-amber-100 text-amber-800 inline-flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5" /> {timeLeft}s
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <h2 className="text-xl sm:text-2xl font-black text-slate-900">{currentQ.text}</h2>
-
-                  {/* Picture Frame for Teacher Live Stage */}
-                  <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 max-h-72 flex items-center justify-center">
-                    <img
-                      src={resolveQuestionVisual(currentQ, activeRoom.subject, activeRoom.currentQuestionIndex)}
-                      alt={currentQ.text}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-56 sm:h-64 object-cover"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {currentQ.options.map((opt, idx) => {
-                      const shape = KAHOOT_SHAPES[idx] || KAHOOT_SHAPES[0];
-                      const isCorrect = currentQ.correctOptionIndex === idx;
-                      const count = activeRoom.optionCounts?.[idx] || 0;
+                <div className="p-5 rounded-2xl bg-[#0e1429] border border-slate-800 space-y-3">
+                  <h3 className="text-sm font-black">Yutuq Nishonlari (Badges)</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                    {[
+                      { id: 'first_win', label: "Birinchi G'alaba" },
+                      { id: 'streak_3', label: '3x Seriya' },
+                      { id: 'perfect_100', label: '100% Aniqlik' },
+                      { id: 'lightning_answer', label: 'Chaqmoq Javob' },
+                      { id: 'veteran_10', label: '10+ O‘yin' },
+                    ].map((b) => {
+                      const earned = (userStats?.badges || []).some((x: any) => x.id === b.id);
                       return (
                         <div
-                          key={idx}
-                          className={`p-4 rounded-2xl text-white font-bold flex items-center justify-between gap-3 ${shape.bg} ${
-                            activeRoom.status === 'reveal' && isCorrect ? 'ring-4 ring-emerald-300' : ''
+                          key={b.id}
+                          className={`p-3 rounded-xl border text-center text-xs ${
+                            earned
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
+                              : 'bg-slate-950 border-slate-800 text-slate-500'
                           }`}
                         >
-                          <div className="flex items-center gap-2.5">
-                            <span className="text-xl font-black">{shape.shape}</span>
-                            <span className="text-sm sm:text-base">{opt}</span>
-                          </div>
-                          <span className="px-2.5 py-1 rounded-lg bg-black/25 font-mono text-xs">
-                            {count} ta
-                          </span>
+                          <Award className="w-6 h-6 mx-auto mb-1" />
+                          <div>{b.label}</div>
                         </div>
                       );
                     })}
                   </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                    {activeRoom.status === 'question' && (
-                      <button
-                        type="button"
-                        onClick={() => handleTeacherControl('reveal')}
-                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs cursor-pointer"
-                      >
-                        To‘g‘ri Javobni Ko‘rsatish
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleTeacherControl('minigame')}
-                      className="px-4 py-2 rounded-xl bg-indigo-100 hover:bg-indigo-200 text-indigo-800 font-black text-xs cursor-pointer"
-                    >
-                      Mini-O‘yin Raundi
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleTeacherControl('next')}
-                      className="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-black text-xs cursor-pointer"
-                    >
-                      {activeRoom.currentQuestionIndex + 1 >= activeRoom.questionsCount
-                        ? 'Natijalarni E’lon Qilish'
-                        : 'Keyingi Savol →'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleTeacherControl('finish')}
-                      className="px-4 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-xs cursor-pointer"
-                    >
-                      Yakunlash
-                    </button>
-                  </div>
                 </div>
-
-                {/* Live Leaderboard */}
-                <div className="p-5 rounded-3xl bg-slate-50 border border-slate-200 space-y-2.5">
-                  <h3 className="text-sm font-black text-slate-900">Jonli Reyting</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {activeRoom.participants.slice(0, 10).map((p, i) => (
-                      <div key={p.participantKey} className="p-3 rounded-xl bg-white border border-slate-200 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2 font-bold">
-                          <span className="font-mono text-slate-400">#{i + 1}</span>
-                          <span>{p.avatar?.emoji}</span>
-                          <span>{p.name}</span>
-                        </div>
-                        <span className="font-mono font-black text-violet-700">{p.score} ball</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {activeRoom.status === 'finished' && (
-              <div className="space-y-6 py-4">
-                {renderPodium(activeRoom.top5)}
-                <div className="flex justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleTeacherControl('restart')}
-                    className="px-5 py-2.5 rounded-2xl bg-violet-600 text-white text-xs font-black cursor-pointer"
-                  >
-                    Qayta Boshlash (Lobby)
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ============================================================ */}
-        {/* 5. ACTIVE ROOM: STUDENT LIVE GAMEPLAY                        */}
-        {/* ============================================================ */}
-        {activeRoom && roleView === 'student' && (
-          <div className="max-w-3xl mx-auto space-y-5">
-            {/* Student Top Status Pill */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div
-                  className="w-11 h-11 rounded-2xl flex items-center justify-center text-2xl relative border-2 border-white shadow-sm"
-                  style={{ backgroundColor: myParticipant?.avatar?.bg || studentAvatar.bg }}
-                >
-                  <span>{myParticipant?.avatar?.emoji || studentAvatar.emoji}</span>
-                  {(myParticipant?.avatar?.accessory || studentAvatar.accessory) && (
-                    <span className="absolute -top-2 -right-2 text-sm">
-                      {myParticipant?.avatar?.accessory || studentAvatar.accessory}
-                    </span>
-                  )}
-                </div>
-                <div>
-                  <div className="text-sm font-black text-slate-900">
-                    {myParticipant?.name || studentName}
-                  </div>
-                  <div className="text-xs text-slate-500 font-mono">
-                    PIN: {activeRoom.pin} · {activeRoom.title}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="px-3 py-1.5 rounded-xl bg-violet-100 text-violet-800 font-mono font-black text-sm">
-                  {(myParticipant?.score || 0).toLocaleString()} ball
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setEditingAvatarOpen((o) => !o)}
-                  className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-indigo-600 cursor-pointer"
-                  title="Ism va avatarni tahrirlash"
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {editingAvatarOpen && (
-              <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-black text-indigo-900">Avatar va Ismni Tahrirlash</span>
-                  <button type="button" onClick={handleUpdateStudentAvatar} className="px-3 py-1 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer">
-                    Saqlash
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  value={studentName}
-                  onChange={(e) => setStudentName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-bold"
-                />
-                <div className="flex flex-wrap gap-1.5">
-                  {AVATAR_EMOJIS.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => setStudentAvatar((a) => ({ ...a, emoji: em }))}
-                      className={`w-8 h-8 rounded-lg text-lg cursor-pointer ${
-                        studentAvatar.emoji === em ? 'bg-indigo-600' : 'bg-white'
-                      }`}
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {activeRoom.status === 'lobby' && (
-              <div className="p-8 rounded-3xl bg-gradient-to-br from-indigo-600 to-violet-700 text-white text-center space-y-4 shadow-lg">
-                <Sparkles className="w-10 h-10 mx-auto text-amber-300" />
-                <h2 className="text-2xl font-black">Siz O‘yindasiz!</h2>
-                <p className="text-sm text-indigo-100">
-                  Ustoz «Boshlash» tugmasini bosishini kuting. Hozir xonada{' '}
-                  <strong>{activeRoom.participants.length}</strong> ta o‘quvchi bor.
-                </p>
-              </div>
-            )}
-
-            {activeRoom.status === 'countdown' && (
-              <div className="py-16 text-center space-y-3">
-                <motion.div
-                  key={countdownNum}
-                  initial={{ scale: 0.3, opacity: 0 }}
-                  animate={{ scale: 1.2, opacity: 1 }}
-                  className="text-8xl font-black text-indigo-600"
-                >
-                  {countdownNum}
-                </motion.div>
-                <p className="text-lg font-extrabold text-slate-700">Diqqat! Boshlanmoqda...</p>
-              </div>
-            )}
-
-            {activeRoom.status === 'question' && currentQ && (
-              <div className="space-y-4">
-                <div className="p-5 rounded-3xl bg-white border-2 border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between text-xs font-black">
-                    <span className="text-violet-700">
-                      Savol {activeRoom.currentQuestionIndex + 1} / {activeRoom.questionsCount}
-                    </span>
-                    <span className="px-3 py-1 rounded-xl bg-amber-100 text-amber-800 font-mono">
-                      {timeLeft} soniya
-                    </span>
-                  </div>
-                  <h2 className="text-xl sm:text-2xl font-black text-slate-900">{currentQ.text}</h2>
-
-                  {/* Kahoot-style Picture Card */}
-                  <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
-                    <img
-                      src={resolveQuestionVisual(currentQ, activeRoom.subject, activeRoom.currentQuestionIndex)}
-                      alt={currentQ.text}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-48 sm:h-60 object-cover"
-                    />
-                  </div>
-                </div>
-
-                {answerFeedback && answerFeedback.questionIndex === activeRoom.currentQuestionIndex ? (
-                  <div
-                    className={`p-6 rounded-3xl text-center text-white space-y-2 shadow-lg ${
-                      answerFeedback.isCorrect ? 'bg-emerald-600' : 'bg-rose-600'
-                    }`}
-                  >
-                    <h3 className="text-2xl font-black">
-                      {answerFeedback.isCorrect
-                        ? `To‘g‘ri! +${answerFeedback.pointsEarned || 0} ball`
-                        : "Noto‘g‘ri javob!"}
-                    </h3>
-                    {answerFeedback.explanation && (
-                      <p className="text-xs text-white/90">{answerFeedback.explanation}</p>
-                    )}
-                    <p className="text-xs opacity-80">Keyingi savolni kuting...</p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {currentQ.options.map((opt, idx) => {
-                      const shape = KAHOOT_SHAPES[idx] || KAHOOT_SHAPES[0];
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => handleSubmitStudentAnswer(idx)}
-                          className={`p-5 rounded-2xl text-white font-black text-left flex items-center gap-3.5 shadow-md border-b-4 transition-transform active:scale-95 cursor-pointer ${shape.bg} ${shape.border}`}
-                        >
-                          <span className="text-2xl shrink-0">{shape.shape}</span>
-                          <span className="text-base">{opt}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeRoom.status === 'reveal' && currentQ && (
-              <div className="p-6 rounded-3xl bg-white border-2 border-slate-200 space-y-4">
-                <h3 className="text-lg font-black text-slate-900">To‘g‘ri Javob Natijasi</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {currentQ.options.map((opt, idx) => {
-                    const isRight = currentQ.correctOptionIndex === idx;
-                    const shape = KAHOOT_SHAPES[idx] || KAHOOT_SHAPES[0];
-                    return (
-                      <div
-                        key={idx}
-                        className={`p-4 rounded-2xl text-white font-bold flex items-center justify-between ${
-                          isRight ? 'bg-emerald-600 ring-4 ring-emerald-200' : `${shape.bg} opacity-45`
-                        }`}
-                      >
-                        <span>
-                          {shape.shape} {opt}
-                        </span>
-                        {isRight && <Check className="w-5 h-5" />}
-                      </div>
-                    );
-                  })}
-                </div>
-                {currentQ.explanation && (
-                  <p className="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                    {currentQ.explanation}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {activeRoom.status === 'minigame' && miniQuestion && (
-              <div className="p-6 rounded-3xl bg-gradient-to-br from-amber-50 to-orange-50 border-2 border-amber-300 text-center space-y-4">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-200 text-amber-900 text-xs font-black">
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>BONUS MINI-O‘YIN (+250 BALL)</span>
-                </div>
-                {miniClaimed ? (
-                  <div className="space-y-2 py-4">
-                    <h3 className="text-2xl font-black text-emerald-700">
-                      +250 Bonus Ball Qo‘shildi!
-                    </h3>
-                    <p className="text-xs text-slate-600">Ustoz keyingi savolga o‘tishini kuting.</p>
-                  </div>
-                ) : (
-                  <>
-                    <h3 className="text-2xl font-black text-slate-900">
-                      {miniQuestion.a} + {miniQuestion.b} = ? ({miniSolved}/3)
-                    </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-md mx-auto">
-                      {miniQuestion.choices.map((ch) => (
-                        <button
-                          key={ch}
-                          type="button"
-                          onClick={() => handleMiniChoice(ch)}
-                          className="py-4 rounded-2xl bg-white hover:bg-amber-400 border-2 border-amber-300 text-xl font-black text-slate-900 cursor-pointer"
-                        >
-                          {ch}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
-            {activeRoom.status === 'finished' && (
-              <div className="space-y-6 py-4">
-                {renderPodium(activeRoom.top5)}
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => setActiveRoom(null)}
-                    className="px-6 py-3 rounded-2xl bg-indigo-600 text-white font-black text-xs cursor-pointer"
-                  >
-                    Boshqa Xonaga Kirish
-                  </button>
-                </div>
-              </div>
+              </>
             )}
           </div>
         )}
       </main>
-    </motion.div>
+
+      {/* CREATE TOURNAMENT MODAL */}
+      {newTourOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+              const res = await fetch('/api/kitest-lite/tournaments', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  title: tourTitle.trim(),
+                  category: tourCategory,
+                  quizKey: tourQuizKey,
+                }),
+              });
+              if (res.ok) {
+                setNewTourOpen(false);
+                setTourTitle('');
+                void loadTournaments();
+              }
+            }}
+            className="w-full max-w-md rounded-2xl bg-[#0e1429] border border-slate-700 p-5 space-y-4"
+          >
+            <h3 className="text-base font-black">Yangi Turnir Yaratish</h3>
+            <input
+              type="text"
+              required
+              value={tourTitle}
+              onChange={(e) => setTourTitle(e.target.value)}
+              placeholder="Turnir nomi..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+            />
+            <select
+              value={tourCategory}
+              onChange={(e) => setTourCategory(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+            >
+              <option value="daily">Kunlik turnir</option>
+              <option value="weekly">Haftalik turnir</option>
+              <option value="subject">Fan bo&apos;yicha</option>
+              <option value="friends">Do&apos;stlar o&apos;rtasida</option>
+            </select>
+            <select
+              value={tourQuizKey}
+              onChange={(e) => setTourQuizKey(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+            >
+              {quizzes.map((q) => (
+                <option key={q.quizKey} value={q.quizKey}>
+                  {q.title}
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setNewTourOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Bekor
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-black cursor-pointer"
+              >
+                Yaratish
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* REPORT MODAL */}
+      {reportModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const res = await fetch('/api/kitest-lite/reports', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  ...reportTarget,
+                  reporterAppUserId: currentUser?.id || '',
+                  reporterName: currentUser?.name || studentName || 'Foydalanuvchi',
+                  reason: reportReason,
+                }),
+              });
+              if (res.ok) {
+                setReportStatus('Shikoyatingiz Admin moderatsiyasiga yuborildi.');
+                setReportReason('');
+                setTimeout(() => {
+                  setReportModalOpen(false);
+                  setReportStatus('');
+                }, 1400);
+              }
+            }}
+            className="w-full max-w-md rounded-2xl bg-[#0e1429] border border-slate-700 p-5 space-y-4"
+          >
+            <h3 className="text-base font-black flex items-center gap-2">
+              <ShieldAlert className="w-5 h-5 text-rose-400" />
+              <span>Moderatsiyaga Xabar Berish</span>
+            </h3>
+            <textarea
+              rows={3}
+              required
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              placeholder="Savol yoki xona bo'yicha muammo sababini yozing..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+            />
+            {reportStatus && <div className="text-xs text-emerald-400 font-bold">{reportStatus}</div>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReportModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Yopish
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Yuborish
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
   );
 };

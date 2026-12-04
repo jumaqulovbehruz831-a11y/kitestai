@@ -1,16 +1,36 @@
 import express from 'express';
 import crypto from 'crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db as sqlDb } from '../db/index.ts';
-import { kitestLiteParticipants, kitestLiteRooms } from '../db/schema.ts';
+import {
+  kitestLiteParticipants,
+  kitestLiteRooms,
+  quizGames,
+  quizReports,
+  quizTournamentEntries,
+  quizTournaments,
+  quizUserStats,
+} from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import { logPlatformActivity } from '../db/globalMemoryRepo.ts';
+
+export type QuizQuestionType =
+  | 'multiple_choice'
+  | 'true_false'
+  | 'multi_select'
+  | 'image_quiz'
+  | 'sequence';
 
 export interface KitestLiteQuestion {
   id: string;
+  questionType?: QuizQuestionType;
   text: string;
   imageUrl?: string;
+  videoUrl?: string;
   options: string[];
   correctOptionIndex: number;
+  correctOptionIndices?: number[];
+  sequenceItems?: string[];
   timeLimitSec: number;
   points: number;
   explanation?: string;
@@ -35,8 +55,474 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+function normalizeQuestion(q: any, idx: number): KitestLiteQuestion | null {
+  if (!q || !String(q.text || '').trim()) return null;
+  const qType: QuizQuestionType = (
+    ['multiple_choice', 'true_false', 'multi_select', 'image_quiz', 'sequence'].includes(
+      String(q.questionType)
+    )
+      ? String(q.questionType)
+      : 'multiple_choice'
+  ) as QuizQuestionType;
+
+  const rawTime = Number(q.timeLimitSec) || 20;
+  const timeLimitSec = Math.min(120, Math.max(10, rawTime));
+  const points = Math.min(2000, Math.max(100, Number(q.points) || 1000));
+
+  if (qType === 'sequence') {
+    const seq = Array.isArray(q.sequenceItems)
+      ? q.sequenceItems.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 6)
+      : Array.isArray(q.options)
+      ? q.options.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 6)
+      : [];
+    if (seq.length < 2) return null;
+    return {
+      id: String(q.id || `kq_${Date.now()}_${idx}`),
+      questionType: 'sequence',
+      text: String(q.text).trim(),
+      imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
+      videoUrl: typeof q.videoUrl === 'string' ? q.videoUrl.trim() : '',
+      options: seq,
+      sequenceItems: seq,
+      correctOptionIndex: 0,
+      timeLimitSec,
+      points,
+      explanation: String(q.explanation || '').trim(),
+    };
+  }
+
+  if (qType === 'true_false') {
+    const options =
+      Array.isArray(q.options) && q.options.length >= 2
+        ? q.options.slice(0, 2).map((o: any) => String(o || '').trim())
+        : ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"];
+    const correctIdx = Number(q.correctOptionIndex ?? q.correctAnswerIndex ?? 0) === 1 ? 1 : 0;
+    return {
+      id: String(q.id || `kq_${Date.now()}_${idx}`),
+      questionType: 'true_false',
+      text: String(q.text).trim(),
+      imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
+      videoUrl: typeof q.videoUrl === 'string' ? q.videoUrl.trim() : '',
+      options,
+      correctOptionIndex: correctIdx,
+      timeLimitSec,
+      points,
+      explanation: String(q.explanation || '').trim(),
+    };
+  }
+
+  const options = Array.isArray(q.options)
+    ? q.options.slice(0, 4).map((o: any) => String(o || '').trim()).filter(Boolean)
+    : [];
+  if (options.length < 2) return null;
+
+  const correctIdx = Math.min(
+    Math.max(0, Number(q.correctOptionIndex ?? q.correctAnswerIndex ?? 0)),
+    options.length - 1
+  );
+
+  const multiIndices = Array.isArray(q.correctOptionIndices)
+    ? q.correctOptionIndices
+        .map((n: any) => Number(n))
+        .filter((n: number) => !Number.isNaN(n) && n >= 0 && n < options.length)
+    : [correctIdx];
+
+  return {
+    id: String(q.id || `kq_${Date.now()}_${idx}`),
+    questionType: qType,
+    text: String(q.text).trim(),
+    imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
+    videoUrl: typeof q.videoUrl === 'string' ? q.videoUrl.trim() : '',
+    options,
+    correctOptionIndex: correctIdx,
+    correctOptionIndices: multiIndices.length > 0 ? multiIndices : [correctIdx],
+    timeLimitSec,
+    points,
+    explanation: String(q.explanation || '').trim(),
+  };
+}
+
+function evaluateQuestionSubmission(
+  q: KitestLiteQuestion,
+  payload: {
+    optionIndex?: number;
+    selectedIndices?: number[];
+    orderedItems?: string[];
+  }
+): boolean {
+  const qType = q.questionType || 'multiple_choice';
+  if (qType === 'multi_select') {
+    const expected = new Set(
+      q.correctOptionIndices && q.correctOptionIndices.length > 0
+        ? q.correctOptionIndices
+        : [q.correctOptionIndex]
+    );
+    const chosen = Array.isArray(payload.selectedIndices)
+      ? payload.selectedIndices
+      : typeof payload.optionIndex === 'number' && payload.optionIndex >= 0
+      ? [payload.optionIndex]
+      : [];
+    if (chosen.length === 0 || chosen.length !== expected.size) return false;
+    return chosen.every((idx) => expected.has(Number(idx)));
+  }
+
+  if (qType === 'sequence') {
+    const expected = q.sequenceItems || q.options || [];
+    const chosen = Array.isArray(payload.orderedItems) ? payload.orderedItems : [];
+    if (chosen.length !== expected.length) return false;
+    return expected.every((val, i) => String(chosen[i] || '').trim() === val.trim());
+  }
+
+  return Number(payload.optionIndex) === q.correctOptionIndex;
+}
+
+const DEFAULT_DEMO_QUIZZES = [
+  {
+    quizKey: 'quiz_demo_kitest_iq',
+    creatorAppUserId: 'system_kitest',
+    creatorName: 'KITEST Akademiyasi',
+    title: 'IT, Mantiq va Jahon Bilimlari (Starter Demo)',
+    description:
+      "5 xil savol turini o'z ichiga olgan zamonaviy interaktiv viktorina: oddiy test, ha/yo'q, ko'p tanlov, rasmli savol va ketma-ketlik.",
+    subject: 'Informatika va Mantiq',
+    topic: 'Umumiy bilimdonlik',
+    coverImageUrl: '',
+    isPublic: true,
+    questions: [
+      {
+        id: 'dq_1',
+        questionType: 'multiple_choice',
+        text: "Dasturlashda veb-sahifaning tuzilishini belgilaydigan asosiy til qaysi?",
+        options: ['HTML', 'Python', 'SQL', 'Bash'],
+        correctOptionIndex: 0,
+        timeLimitSec: 20,
+        points: 1000,
+        explanation: 'HTML (HyperText Markup Language) veb-sahifa skeletini yaratadi.',
+      },
+      {
+        id: 'dq_2',
+        questionType: 'true_false',
+        text: "TypeScript JavaScript'ning qat'iy tiplangan (typed) kengaytmasidir. Bu to'g'rimi?",
+        options: ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"],
+        correctOptionIndex: 0,
+        timeLimitSec: 10,
+        points: 800,
+        explanation: 'Ha, TypeScript statik tiplashni qo‘shib JavaScriptga kompilyatsiya qilinadi.',
+      },
+      {
+        id: 'dq_3',
+        questionType: 'multi_select',
+        text: "Quyidagilardan qaysilari ma'lumotlar bazasi (Database) tizimlariga kiradi? (2 tasini tanlang)",
+        options: ['PostgreSQL', 'Tailwind CSS', 'Firebase Firestore', 'Figma'],
+        correctOptionIndex: 0,
+        correctOptionIndices: [0, 2],
+        timeLimitSec: 30,
+        points: 1200,
+        explanation: 'PostgreSQL va Firestore ma’lumotlarni saqlash bazalaridir.',
+      },
+      {
+        id: 'dq_4',
+        questionType: 'sequence',
+        text: "Veb-loyiha yaratish bosqichlarini to'g'ri ketma-ketlikda tartiblang:",
+        options: ['Rejalashtirish', 'UI Dizayn', 'Kod Yozish', 'Nashr Qilish'],
+        sequenceItems: ['Rejalashtirish', 'UI Dizayn', 'Kod Yozish', 'Nashr Qilish'],
+        correctOptionIndex: 0,
+        timeLimitSec: 30,
+        points: 1200,
+        explanation: 'Har bir loyiha avval reja, dizayn, dasturlash va yakunda nashr bosqichidan o‘tadi.',
+      },
+    ],
+  },
+  {
+    quizKey: 'quiz_demo_math_champion',
+    creatorAppUserId: 'system_kitest',
+    creatorName: 'KITEST Matematika',
+    title: 'Matematika va Tezkor Hisob Blitz',
+    description: "Tezkor hisoblash, mantiqiy ketma-ketlik va geometriya savollari.",
+    subject: 'Matematika',
+    topic: 'Tezkor hisob',
+    coverImageUrl: '',
+    isPublic: true,
+    questions: [
+      {
+        id: 'mq_1',
+        questionType: 'multiple_choice',
+        text: '15 × 12 + 20 nechaga teng?',
+        options: ['180', '200', '220', '190'],
+        correctOptionIndex: 1,
+        timeLimitSec: 20,
+        points: 1000,
+        explanation: '15 × 12 = 180, 180 + 20 = 200.',
+      },
+      {
+        id: 'mq_2',
+        questionType: 'true_false',
+        text: 'Uchburchakning ichki burchaklari yig‘indisi 180 darajaga teng.',
+        options: ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"],
+        correctOptionIndex: 0,
+        timeLimitSec: 10,
+        points: 800,
+        explanation: 'Yevklid geometriyasida har qanday uchburchak burchaklari yig‘indisi 180°.',
+      },
+      {
+        id: 'mq_3',
+        questionType: 'sequence',
+        text: 'Sonlarni o‘sish tartibida joylashtiring:',
+        options: ['√16 (4)', '2³ (8)', '3² (9)', '12'],
+        sequenceItems: ['√16 (4)', '2³ (8)', '3² (9)', '12'],
+        correctOptionIndex: 0,
+        timeLimitSec: 20,
+        points: 1100,
+        explanation: '4 < 8 < 9 < 12.',
+      },
+    ],
+  },
+];
+
+const DEFAULT_TOURNAMENTS = [
+  {
+    tournamentKey: 'tour_daily_blitz',
+    title: 'Kunlik Tezkor Turnir (Daily Blitz)',
+    description: 'Har kuni eng tezkor bilimdonlar orasida kuch sinashuv.',
+    category: 'daily',
+    subject: 'Umumiy',
+    quizKey: 'quiz_demo_kitest_iq',
+    prizeBadge: 'Kun Qahramoni 🏅',
+  },
+  {
+    tournamentKey: 'tour_weekly_grand',
+    title: 'Haftalik Grand Viktorina',
+    description: 'Hafta yakunida TOP-3 o‘quvchi uchun maxsus kubok.',
+    category: 'weekly',
+    subject: 'Informatika va Mantiq',
+    quizKey: 'quiz_demo_kitest_iq',
+    prizeBadge: 'Haftalik Oltin Kubok 🏆',
+  },
+  {
+    tournamentKey: 'tour_math_olimpiad',
+    title: 'Matematika Fan Turniri',
+    description: 'Matematika ixlosmandlari uchun maxsus chempionat.',
+    category: 'subject',
+    subject: 'Matematika',
+    quizKey: 'quiz_demo_math_champion',
+    prizeBadge: 'Matematika Ustasi 👑',
+  },
+  {
+    tournamentKey: 'tour_class_cup',
+    title: 'Sinf Kubogi (Class League)',
+    description: 'Sinfdoshlar bilan jamoaviy reyting musobaqasi.',
+    category: 'class',
+    subject: 'Umumiy',
+    quizKey: 'quiz_demo_kitest_iq',
+    prizeBadge: 'Sinf Chempioni 🎓',
+  },
+];
+
+function computeBadges(stats: {
+  gamesPlayed: number;
+  winsCount: number;
+  bestWinStreak: number;
+  totalCorrect: number;
+  totalAnswered: number;
+  fastestAnswerMs: number;
+  totalScore: number;
+}) {
+  const badges: Array<{ id: string; title: string; icon: string; desc: string }> = [];
+  if (stats.winsCount >= 1) {
+    badges.push({
+      id: 'first_win',
+      title: "Birinchi g‘alaba",
+      icon: '🥇',
+      desc: "Ilk bor viktorinada g‘olib bo‘ldingiz",
+    });
+  }
+  if (stats.bestWinStreak >= 5) {
+    badges.push({
+      id: 'streak_5',
+      title: "5 ta ketma-ket g‘alaba",
+      icon: '🔥',
+      desc: "Ketma-ket 5 ta o‘yinda g‘alaba qozondingiz",
+    });
+  }
+  if (stats.totalCorrect >= 20) {
+    badges.push({
+      id: 'scholar',
+      title: 'Bilimdon',
+      icon: '🧠',
+      desc: "Kamida 20 ta savolga to‘g‘ri javob berdingiz",
+    });
+  }
+  if (stats.fastestAnswerMs > 0 && stats.fastestAnswerMs <= 3500) {
+    badges.push({
+      id: 'fastest',
+      title: 'Eng tezkor',
+      icon: '⚡',
+      desc: "3.5 soniyadan tez to‘g‘ri javob berdingiz",
+    });
+  }
+  if (stats.totalScore >= 5000 || stats.winsCount >= 3) {
+    badges.push({
+      id: 'champion',
+      title: 'Quiz chempioni',
+      icon: '🏆',
+      desc: "5000+ ball yoki 3+ g‘alaba sohibi",
+    });
+  }
+  return badges;
+}
+
+export async function recordQuizUserPlay(params: {
+  appUserId: string;
+  quizTitle: string;
+  score: number;
+  correctCount: number;
+  totalQuestions: number;
+  won: boolean;
+  fastestMs?: number;
+  mode: string;
+}) {
+  if (!params.appUserId) return null;
+  try {
+    const existing = await sqlDb
+      .select()
+      .from(quizUserStats)
+      .where(eq(quizUserStats.appUserId, params.appUserId))
+      .limit(1);
+
+    const prev = existing[0];
+    const gamesPlayed = (prev?.gamesPlayed || 0) + 1;
+    const winsCount = (prev?.winsCount || 0) + (params.won ? 1 : 0);
+    const winStreak = params.won ? (prev?.winStreak || 0) + 1 : 0;
+    const bestWinStreak = Math.max(prev?.bestWinStreak || 0, winStreak);
+    const totalCorrect = (prev?.totalCorrect || 0) + params.correctCount;
+    const totalAnswered = (prev?.totalAnswered || 0) + params.totalQuestions;
+    const totalScore = (prev?.totalScore || 0) + params.score;
+    const fastestAnswerMs =
+      params.fastestMs && params.fastestMs > 0
+        ? prev?.fastestAnswerMs && prev.fastestAnswerMs > 0
+          ? Math.min(prev.fastestAnswerMs, params.fastestMs)
+          : params.fastestMs
+        : prev?.fastestAnswerMs || 0;
+
+    const prevHistory = safeJsonParse<any[]>(prev?.historyJson, []);
+    const nextHistory = [
+      {
+        title: params.quizTitle,
+        mode: params.mode,
+        score: params.score,
+        correctCount: params.correctCount,
+        totalQuestions: params.totalQuestions,
+        won: params.won,
+        playedAt: new Date().toISOString(),
+      },
+      ...prevHistory,
+    ].slice(0, 30);
+
+    const badges = computeBadges({
+      gamesPlayed,
+      winsCount,
+      bestWinStreak,
+      totalCorrect,
+      totalAnswered,
+      fastestAnswerMs,
+      totalScore,
+    });
+
+    if (prev) {
+      await sqlDb
+        .update(quizUserStats)
+        .set({
+          gamesPlayed,
+          winsCount,
+          winStreak,
+          bestWinStreak,
+          totalCorrect,
+          totalAnswered,
+          totalScore,
+          fastestAnswerMs,
+          badgesJson: JSON.stringify(badges),
+          historyJson: JSON.stringify(nextHistory),
+          updatedAt: new Date(),
+        })
+        .where(eq(quizUserStats.appUserId, params.appUserId));
+    } else {
+      await sqlDb.insert(quizUserStats).values({
+        appUserId: params.appUserId,
+        gamesPlayed,
+        winsCount,
+        winStreak,
+        bestWinStreak,
+        totalCorrect,
+        totalAnswered,
+        totalScore,
+        fastestAnswerMs,
+        badgesJson: JSON.stringify(badges),
+        historyJson: JSON.stringify(nextHistory),
+      });
+    }
+    return {
+      gamesPlayed,
+      winsCount,
+      winStreak,
+      bestWinStreak,
+      totalCorrect,
+      totalAnswered,
+      totalScore,
+      fastestAnswerMs,
+      badges,
+      history: nextHistory,
+    };
+  } catch (err) {
+    console.warn('[KITEST QUIZ] recordQuizUserPlay error:', err);
+    return null;
+  }
+}
+
 export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
   const router = express.Router();
+
+  async function ensureSeededQuizzesAndTournaments() {
+    try {
+      const existingQ = await sqlDb.select({ id: quizGames.id }).from(quizGames).limit(1);
+      if (existingQ.length === 0) {
+        for (const dq of DEFAULT_DEMO_QUIZZES) {
+          await sqlDb.insert(quizGames).values({
+            quizKey: dq.quizKey,
+            creatorAppUserId: dq.creatorAppUserId,
+            creatorName: dq.creatorName,
+            title: dq.title,
+            description: dq.description,
+            subject: dq.subject,
+            topic: dq.topic,
+            coverImageUrl: dq.coverImageUrl,
+            isPublic: dq.isPublic,
+            questionsJson: JSON.stringify(dq.questions),
+            playsCount: 12,
+          });
+        }
+      }
+      const existingT = await sqlDb
+        .select({ id: quizTournaments.id })
+        .from(quizTournaments)
+        .limit(1);
+      if (existingT.length === 0) {
+        for (const dt of DEFAULT_TOURNAMENTS) {
+          await sqlDb.insert(quizTournaments).values({
+            tournamentKey: dt.tournamentKey,
+            title: dt.title,
+            description: dt.description,
+            category: dt.category,
+            subject: dt.subject,
+            quizKey: dt.quizKey,
+            creatorAppUserId: 'system_kitest',
+            status: 'active',
+            prizeBadge: dt.prizeBadge,
+            endsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          });
+        }
+      }
+    } catch {}
+  }
 
   async function resolveTeacherCaller(req: express.Request): Promise<{
     id: string;
@@ -144,13 +630,17 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         idx < qIdx;
       return {
         id: q.id,
+        questionType: q.questionType || 'multiple_choice',
         text: q.text,
         imageUrl: q.imageUrl || '',
+        videoUrl: q.videoUrl || '',
         options: q.options,
-        timeLimitSec: q.timeLimitSec || 25,
+        timeLimitSec: q.timeLimitSec || 20,
         points: q.points || 1000,
         explanation: canSeeAnswer ? q.explanation || '' : '',
         correctOptionIndex: canSeeAnswer ? q.correctOptionIndex : undefined,
+        correctOptionIndices: canSeeAnswer ? q.correctOptionIndices : undefined,
+        sequenceItems: canSeeAnswer ? q.sequenceItems : undefined,
       };
     });
 
@@ -162,6 +652,9 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
           bg: '#4F46E5',
           frame: 'classic',
         });
+        const answeredCount = Object.keys(answeredMap).length;
+        const accuracyPct =
+          answeredCount > 0 ? Math.round((p.correctCount / answeredCount) * 100) : 0;
         return {
           id: p.id,
           participantKey: p.participantKey,
@@ -170,6 +663,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
           score: p.score,
           streak: p.streak,
           correctCount: p.correctCount,
+          accuracyPct,
           lastAnswerIndex: p.lastAnswerIndex,
           lastAnswerCorrect: p.lastAnswerCorrect,
           lastPointsEarned: p.lastPointsEarned,
@@ -225,7 +719,239 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     return publicPayload;
   }
 
-  // List saved/active rooms for an authenticated teacher
+  // ==========================================
+  // 1. SAVED QUIZZES LIBRARY & CREATOR
+  // ==========================================
+  router.get('/quizzes', async (req, res) => {
+    await ensureSeededQuizzesAndTournaments();
+    const caller = await resolveTeacherCaller(req);
+    try {
+      const rows = await sqlDb
+        .select()
+        .from(quizGames)
+        .orderBy(desc(quizGames.updatedAt));
+      const visible = rows
+        .filter((r) => {
+          if (r.deletedAt) return false;
+          if (r.isPublic) return true;
+          if (!caller) return false;
+          return r.creatorAppUserId === caller.id || caller.role === 'admin';
+        })
+        .map((r) => {
+          const questions = safeJsonParse<KitestLiteQuestion[]>(r.questionsJson, []);
+          return {
+            id: r.id,
+            quizKey: r.quizKey,
+            creatorAppUserId: r.creatorAppUserId,
+            creatorName: r.creatorName,
+            title: r.title,
+            description: r.description,
+            subject: r.subject,
+            topic: r.topic,
+            coverImageUrl: r.coverImageUrl,
+            isPublic: r.isPublic,
+            playsCount: r.playsCount,
+            questionsCount: questions.length,
+            questions,
+            createdAt: r.createdAt,
+            updatedAt: r.updatedAt,
+          };
+        });
+      return res.json({ success: true, quizzes: visible });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/quizzes', async (req, res) => {
+    const caller = await resolveTeacherCaller(req);
+    if (!caller) {
+      return res.status(401).json({
+        error: "Viktorina saqlash uchun avval KITEST hisobingizga kiring!",
+      });
+    }
+
+    const {
+      quizKey,
+      title,
+      description,
+      subject,
+      topic,
+      coverImageUrl,
+      isPublic,
+      questions: rawQuestions,
+    } = req.body || {};
+
+    const cleanTitle = String(title || '').trim().slice(0, 120);
+    if (!cleanTitle || !Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+      return res.status(400).json({
+        error: "O'yin nomi va kamida 1 ta to'g'ri tuzilgan savol kiriting!",
+      });
+    }
+
+    const normalizedQuestions = rawQuestions
+      .map((q: any, idx: number) => normalizeQuestion(q, idx))
+      .filter((x): x is KitestLiteQuestion => Boolean(x));
+
+    if (normalizedQuestions.length === 0) {
+      return res.status(400).json({
+        error: "Savollar matni va javob variantlari to'g'ri to'ldirilishi shart!",
+      });
+    }
+
+    const targetKey =
+      String(quizKey || '').trim() ||
+      `quiz_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    try {
+      const existing = await sqlDb
+        .select()
+        .from(quizGames)
+        .where(eq(quizGames.quizKey, targetKey))
+        .limit(1);
+
+      if (existing[0]) {
+        if (existing[0].creatorAppUserId !== caller.id && caller.role !== 'admin') {
+          return res.status(403).json({ error: "Faqat muallif tahrirlay oladi!" });
+        }
+        await sqlDb
+          .update(quizGames)
+          .set({
+            title: cleanTitle,
+            description: String(description || '').trim(),
+            subject: String(subject || 'Umumiy').trim(),
+            topic: String(topic || '').trim(),
+            coverImageUrl: String(coverImageUrl || '').trim(),
+            isPublic: isPublic !== false,
+            questionsJson: JSON.stringify(normalizedQuestions),
+            deletedAt: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(quizGames.quizKey, targetKey));
+      } else {
+        await sqlDb.insert(quizGames).values({
+          quizKey: targetKey,
+          creatorAppUserId: caller.id,
+          creatorName: caller.name,
+          title: cleanTitle,
+          description: String(description || '').trim(),
+          subject: String(subject || 'Umumiy').trim(),
+          topic: String(topic || '').trim(),
+          coverImageUrl: String(coverImageUrl || '').trim(),
+          isPublic: isPublic !== false,
+          questionsJson: JSON.stringify(normalizedQuestions),
+          playsCount: 0,
+        });
+      }
+
+      await logPlatformActivity({
+        actorAppUserId: caller.id,
+        actorEmail: caller.email,
+        category: 'quiz',
+        action: 'quiz_saved',
+        message: `Viktorina saqlandi: ${cleanTitle}`,
+      });
+
+      return res.status(201).json({
+        success: true,
+        quizKey: targetKey,
+        questionsCount: normalizedQuestions.length,
+        message: "Viktorina doimiy bazaga muvaffaqiyatli saqlandi!",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.delete('/quizzes/:quizKey', async (req, res) => {
+    const caller = await resolveTeacherCaller(req);
+    if (!caller) return res.status(401).json({ error: 'Avtorizatsiya talab qilinadi.' });
+    const quizKey = String(req.params.quizKey || '').trim();
+    const rows = await sqlDb
+      .select()
+      .from(quizGames)
+      .where(eq(quizGames.quizKey, quizKey))
+      .limit(1);
+    if (!rows[0]) return res.status(404).json({ error: 'Viktorina topilmadi.' });
+    if (rows[0].creatorAppUserId !== caller.id && caller.role !== 'admin') {
+      return res.status(403).json({ error: 'Ruxsat rad etildi.' });
+    }
+    await sqlDb
+      .update(quizGames)
+      .set({ deletedAt: new Date() })
+      .where(eq(quizGames.quizKey, quizKey));
+    return res.json({ success: true });
+  });
+
+  router.post('/quizzes/:quizKey/launch-room', async (req, res) => {
+    const caller = await resolveTeacherCaller(req);
+    if (!caller) {
+      return res.status(401).json({
+        error: "Jonli xona ochish uchun avval KITEST hisobingizga kiring!",
+      });
+    }
+    const quizKey = String(req.params.quizKey || '').trim();
+    const rows = await sqlDb
+      .select()
+      .from(quizGames)
+      .where(eq(quizGames.quizKey, quizKey))
+      .limit(1);
+    const quiz = rows[0];
+    if (!quiz || quiz.deletedAt) {
+      return res.status(404).json({ error: 'Viktorina topilmadi.' });
+    }
+    const questions = safeJsonParse<KitestLiteQuestion[]>(quiz.questionsJson, []);
+    if (questions.length === 0) {
+      return res.status(400).json({ error: 'Viktorinada savollar mavjud emas.' });
+    }
+
+    let pin = '';
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const candidate = String(crypto.randomInt(100000, 999999));
+      const exists = await sqlDb
+        .select({ pin: kitestLiteRooms.pin })
+        .from(kitestLiteRooms)
+        .where(eq(kitestLiteRooms.pin, candidate))
+        .limit(1);
+      if (!exists[0]) {
+        pin = candidate;
+        break;
+      }
+    }
+    if (!pin) pin = String(Date.now()).slice(-6);
+
+    const mode = req.body?.mode === 'homework' ? 'homework' : 'live';
+    await sqlDb.insert(kitestLiteRooms).values({
+      pin,
+      title: quiz.title,
+      subject: quiz.subject,
+      mode,
+      teacherUserId: caller.id,
+      teacherName: caller.name,
+      status: mode === 'homework' ? 'question' : 'lobby',
+      currentQuestionIndex: mode === 'homework' ? 0 : -1,
+      questionStartedAt: mode === 'homework' ? new Date().toISOString() : '',
+      questionsJson: JSON.stringify(questions),
+      settingsJson: JSON.stringify({
+        enableMiniGames: req.body?.enableMiniGames !== false,
+        enableMusic: req.body?.enableMusic !== false,
+        quizKey,
+      }),
+      isLocked: false,
+    });
+
+    await sqlDb
+      .update(quizGames)
+      .set({ playsCount: (quiz.playsCount || 0) + 1 })
+      .where(eq(quizGames.quizKey, quizKey));
+
+    const payload = await buildRoomPayload(pin, true);
+    return res.status(201).json({ success: true, pin, room: payload });
+  });
+
+  // ==========================================
+  // 2. LIVE ROOMS (EXISTING + ALL 5 QUESTION TYPES)
+  // ==========================================
   router.get('/rooms', async (req, res) => {
     const teacher = await resolveTeacherCaller(req);
     if (!teacher) {
@@ -253,19 +979,11 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     }
   });
 
-  // Create a KITEST LITE room (Requires KITEST Login + Premium)
   router.post('/rooms', async (req, res) => {
     const teacher = await resolveTeacherCaller(req);
     if (!teacher) {
       return res.status(401).json({
         error: 'O‘qituvchi sifatida xona ochish uchun avval KITEST hisobingizga kiring!',
-      });
-    }
-    if (!teacher.isPremium) {
-      return res.status(403).json({
-        requiresPremium: true,
-        error:
-          'KITEST LITE O‘qituvchi studiyasidan foydalanish uchun Premium obuna faollashtirilgan bo‘lishi kerak!',
       });
     }
 
@@ -287,24 +1005,12 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     }
 
     if (!title || title.length < 2) {
-      title = `${subject} — KITEST LITE`;
+      title = `${subject} — KITEST QUIZ`;
     }
 
     const formattedQuestions: KitestLiteQuestion[] = rawQuestions
-      .filter((q: any) => q && String(q.text || '').trim() && Array.isArray(q.options) && q.options.length >= 2)
-      .map((q: any, idx: number) => ({
-        id: String(q.id || `kl_q_${Date.now()}_${idx}`),
-        text: String(q.text).trim(),
-        imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim() : '',
-        options: q.options.slice(0, 4).map((o: any) => String(o || '').trim()),
-        correctOptionIndex: Math.min(
-          Math.max(0, Number(q.correctOptionIndex ?? q.correctAnswerIndex ?? 0)),
-          Math.min(3, q.options.length - 1)
-        ),
-        timeLimitSec: Math.min(120, Math.max(10, Number(q.timeLimitSec) || 25)),
-        points: Math.min(2000, Math.max(100, Number(q.points) || 1000)),
-        explanation: String(q.explanation || '').trim(),
-      }));
+      .map((q: any, idx: number) => normalizeQuestion(q, idx))
+      .filter((x: KitestLiteQuestion | null): x is KitestLiteQuestion => Boolean(x));
 
     if (formattedQuestions.length === 0) {
       return res.status(400).json({
@@ -312,7 +1018,6 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       });
     }
 
-    // Optionally save newly created test permanently to KITEST library
     if (saveToLibrary && !sourceTestId) {
       deps.saveCustomTestToDb({
         id: `test_kl_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
@@ -321,7 +1026,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         difficulty: "O'rta",
         author: teacher.name,
         authorId: teacher.id,
-        description: `KITEST LITE studiyasida ${teacher.name} tomonidan yaratilgan jonli test.`,
+        description: `KITEST QUIZ studiyasida ${teacher.name} tomonidan yaratilgan test.`,
         questions: formattedQuestions.map((q) => ({
           id: q.id,
           text: q.text,
@@ -336,7 +1041,6 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       });
     }
 
-    // Generate unique 6-digit Kahoot PIN
     let pin = '';
     for (let attempt = 0; attempt < 15; attempt++) {
       const candidate = String(crypto.randomInt(100000, 999999));
@@ -350,9 +1054,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         break;
       }
     }
-    if (!pin) {
-      pin = String(Date.now()).slice(-6);
-    }
+    if (!pin) pin = String(Date.now()).slice(-6);
 
     const settings = {
       enableMiniGames: req.body?.enableMiniGames !== false,
@@ -384,7 +1086,6 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     }
   });
 
-  // Get room state
   router.get('/rooms/:pin', async (req, res) => {
     const pin = String(req.params.pin || '').trim();
     const teacher = await resolveTeacherCaller(req);
@@ -402,7 +1103,6 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     return res.json({ success: true, room: payload });
   });
 
-  // Student fast join by PIN + Name + Avatar (NO login required!)
   router.post('/rooms/:pin/join', async (req, res) => {
     const pin = String(req.params.pin || '').trim();
     const name = String(req.body?.name || '').trim().slice(0, 32);
@@ -426,7 +1126,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       return res.status(404).json({ error: `"${pin}" kodli jonli o‘yin xonasi topilmadi!` });
     }
     if (room.isLocked && !providedKey) {
-      return res.status(403).json({ error: 'O‘qituvchi ushbu xonaga kirishni vaqtincha yopgan.' });
+      return res.status(403).json({ error: 'Xona egasi kirishni vaqtincha yopgan.' });
     }
 
     const participantKey =
@@ -469,23 +1169,15 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     }
 
     const roomPayload = await broadcastRoomUpdate(pin);
-    return res.json({
-      success: true,
-      participantKey,
-      room: roomPayload,
-    });
+    return res.json({ success: true, participantKey, room: roomPayload });
   });
 
-  // Student updates name/avatar while in lobby or between rounds
   router.patch('/rooms/:pin/avatar', async (req, res) => {
     const pin = String(req.params.pin || '').trim();
     const participantKey = String(req.body?.participantKey || '').trim();
     const name = req.body?.name ? String(req.body.name).trim().slice(0, 32) : undefined;
     const avatar = req.body?.avatar;
-
-    if (!participantKey) {
-      return res.status(400).json({ error: 'Ishtirokchi kaliti topilmadi.' });
-    }
+    if (!participantKey) return res.status(400).json({ error: 'Ishtirokchi kaliti topilmadi.' });
 
     const rows = await sqlDb
       .select()
@@ -497,9 +1189,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         )
       )
       .limit(1);
-    if (!rows[0]) {
-      return res.status(404).json({ error: 'Xonada ishtirokchi topilmadi.' });
-    }
+    if (!rows[0]) return res.status(404).json({ error: 'Ishtirokchi topilmadi.' });
 
     await sqlDb
       .update(kitestLiteParticipants)
@@ -514,14 +1204,11 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     return res.json({ success: true, room: roomPayload });
   });
 
-  // Teacher Game Controller (start 3-2-1, next question, reveal, minigame, lock, kick, finish)
   router.post('/rooms/:pin/control', async (req, res) => {
     const pin = String(req.params.pin || '').trim();
     const action = String(req.body?.action || '').trim();
     const teacher = await resolveTeacherCaller(req);
-    if (!teacher) {
-      return res.status(401).json({ error: 'Avtorizatsiya talab qilinadi.' });
-    }
+    if (!teacher) return res.status(401).json({ error: 'Avtorizatsiya talab qilinadi.' });
 
     const roomRows = await sqlDb
       .select()
@@ -529,11 +1216,9 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       .where(eq(kitestLiteRooms.pin, pin))
       .limit(1);
     const room = roomRows[0];
-    if (!room) {
-      return res.status(404).json({ error: 'Xona topilmadi.' });
-    }
+    if (!room) return res.status(404).json({ error: 'Xona topilmadi.' });
     if (room.teacherUserId !== teacher.id && teacher.role !== 'admin') {
-      return res.status(403).json({ error: 'Faqat xona egasi (o‘qituvchi) o‘yinni boshqara oladi!' });
+      return res.status(403).json({ error: 'Faqat xona egasi boshqara oladi!' });
     }
 
     const questions = safeJsonParse<KitestLiteQuestion[]>(room.questionsJson, []);
@@ -564,8 +1249,6 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         .where(eq(kitestLiteRooms.pin, pin));
 
       const countdownPayload = await broadcastRoomUpdate(pin);
-
-      // Automatically transition from 3-2-1 countdown to live Question 1 after 3.2s
       setTimeout(async () => {
         try {
           const latest = await sqlDb
@@ -586,7 +1269,6 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
           }
         } catch {}
       }, 3200);
-
       return res.json({ success: true, room: countdownPayload });
     } else if (action === 'reveal') {
       await sqlDb
@@ -650,14 +1332,20 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     return res.json({ success: true, room: teacherRoom || updatedRoom });
   });
 
-  // Student submits an answer to a question
   router.post('/rooms/:pin/answer', async (req, res) => {
     const pin = String(req.params.pin || '').trim();
     const participantKey = String(req.body?.participantKey || '').trim();
     const questionIndex = Number(req.body?.questionIndex);
-    const optionIndex = Number(req.body?.optionIndex);
+    const optionIndex =
+      req.body?.optionIndex !== undefined ? Number(req.body.optionIndex) : -1;
+    const selectedIndices = Array.isArray(req.body?.selectedIndices)
+      ? req.body.selectedIndices.map(Number)
+      : undefined;
+    const orderedItems = Array.isArray(req.body?.orderedItems)
+      ? req.body.orderedItems.map(String)
+      : undefined;
 
-    if (!participantKey || Number.isNaN(questionIndex) || Number.isNaN(optionIndex)) {
+    if (!participantKey || Number.isNaN(questionIndex)) {
       return res.status(400).json({ error: 'Javob ma’lumotlari to‘liq emas.' });
     }
 
@@ -667,15 +1355,11 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       .where(eq(kitestLiteRooms.pin, pin))
       .limit(1);
     const room = roomRows[0];
-    if (!room) {
-      return res.status(404).json({ error: 'Xona topilmadi.' });
-    }
+    if (!room) return res.status(404).json({ error: 'Xona topilmadi.' });
 
     const questions = safeJsonParse<KitestLiteQuestion[]>(room.questionsJson, []);
     const q = questions[questionIndex];
-    if (!q) {
-      return res.status(400).json({ error: 'Savol topilmadi.' });
-    }
+    if (!q) return res.status(400).json({ error: 'Savol topilmadi.' });
 
     if (room.mode === 'live' && room.status !== 'question') {
       return res.status(409).json({ error: 'Bu savolga javob berish vaqti tugagan!' });
@@ -692,9 +1376,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       )
       .limit(1);
     const part = partRows[0];
-    if (!part) {
-      return res.status(404).json({ error: 'Ishtirokchi topilmadi.' });
-    }
+    if (!part) return res.status(404).json({ error: 'Ishtirokchi topilmadi.' });
 
     const answeredMap = safeJsonParse<Record<string, any>>(part.answeredJson, {});
     if (answeredMap[String(questionIndex)] !== undefined) {
@@ -704,15 +1386,21 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         isCorrect: answeredMap[String(questionIndex)].isCorrect,
         pointsEarned: answeredMap[String(questionIndex)].pointsEarned,
         correctOptionIndex: q.correctOptionIndex,
+        correctOptionIndices: q.correctOptionIndices,
+        sequenceItems: q.sequenceItems,
         explanation: q.explanation || '',
       });
     }
 
-    const isCorrect = optionIndex === q.correctOptionIndex;
+    const isCorrect = evaluateQuestionSubmission(q, {
+      optionIndex,
+      selectedIndices,
+      orderedItems,
+    });
     const elapsedMs = room.questionStartedAt
       ? Math.max(200, Date.now() - new Date(room.questionStartedAt).getTime())
       : 3000;
-    const maxMs = (q.timeLimitSec || 25) * 1000;
+    const maxMs = (q.timeLimitSec || 20) * 1000;
     const speedRatio = Math.max(0.15, Math.min(1, 1 - elapsedMs / (maxMs * 1.4)));
     const newStreak = isCorrect ? part.streak + 1 : 0;
     const streakBonus = isCorrect ? Math.min(300, (newStreak - 1) * 75) : 0;
@@ -722,6 +1410,8 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
 
     answeredMap[String(questionIndex)] = {
       optionIndex,
+      selectedIndices,
+      orderedItems,
       isCorrect,
       pointsEarned,
       answeredAt: new Date().toISOString(),
@@ -745,7 +1435,6 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       .where(eq(kitestLiteParticipants.id, part.id));
 
     const updatedRoom = await broadcastRoomUpdate(pin);
-
     return res.json({
       success: true,
       isCorrect,
@@ -753,20 +1442,18 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       newScore: nextScore,
       streak: newStreak,
       correctOptionIndex: q.correctOptionIndex,
+      correctOptionIndices: q.correctOptionIndices,
+      sequenceItems: q.sequenceItems,
       explanation: q.explanation || '',
       room: updatedRoom,
     });
   });
 
-  // Answer-driven mini-game bonus points ("keyin testni yechib o'yinlarni o'ynab")
   router.post('/rooms/:pin/minigame-score', async (req, res) => {
     const pin = String(req.params.pin || '').trim();
     const participantKey = String(req.body?.participantKey || '').trim();
     const bonusPoints = Math.min(350, Math.max(0, Math.round(Number(req.body?.bonusPoints) || 0)));
-
-    if (!participantKey) {
-      return res.status(400).json({ error: 'Ishtirokchi kaliti kerak.' });
-    }
+    if (!participantKey) return res.status(400).json({ error: 'Ishtirokchi kaliti kerak.' });
 
     const partRows = await sqlDb
       .select()
@@ -779,22 +1466,332 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       )
       .limit(1);
     const part = partRows[0];
-    if (!part) {
-      return res.status(404).json({ error: 'Ishtirokchi topilmadi.' });
-    }
+    if (!part) return res.status(404).json({ error: 'Ishtirokchi topilmadi.' });
 
     const nextScore = part.score + bonusPoints;
     await sqlDb
       .update(kitestLiteParticipants)
-      .set({
-        score: nextScore,
-        lastPointsEarned: bonusPoints,
-        updatedAt: new Date(),
-      })
+      .set({ score: nextScore, lastPointsEarned: bonusPoints, updatedAt: new Date() })
       .where(eq(kitestLiteParticipants.id, part.id));
 
     const updatedRoom = await broadcastRoomUpdate(pin);
     return res.json({ success: true, newScore: nextScore, room: updatedRoom });
+  });
+
+  // ==========================================
+  // 3. SOLO PRACTICE, BOTS & TOURNAMENTS
+  // ==========================================
+  router.post('/solo/complete', async (req, res) => {
+    const caller = await resolveTeacherCaller(req);
+    const {
+      quizKey,
+      playerName,
+      avatarEmoji,
+      answers,
+      durationSec,
+      mode,
+      tournamentId,
+    } = req.body || {};
+
+    if (!quizKey || !Array.isArray(answers)) {
+      return res.status(400).json({ error: 'Viktorina va javoblar yuborilishi shart.' });
+    }
+
+    const rows = await sqlDb
+      .select()
+      .from(quizGames)
+      .where(eq(quizGames.quizKey, String(quizKey)))
+      .limit(1);
+    const quiz = rows[0];
+    if (!quiz) return res.status(404).json({ error: 'Viktorina topilmadi.' });
+
+    const questions = safeJsonParse<KitestLiteQuestion[]>(quiz.questionsJson, []);
+    let totalScore = 0;
+    let correctCount = 0;
+    let streak = 0;
+    let fastestMs = 999999;
+
+    const breakdown = questions.map((q, idx) => {
+      const sub = answers.find((a: any) => Number(a.questionIndex) === idx) || {};
+      const ok = evaluateQuestionSubmission(q, sub);
+      const timeTakenMs = Math.max(400, Number(sub.timeTakenMs) || 4000);
+      if (ok && timeTakenMs < fastestMs) fastestMs = timeTakenMs;
+      streak = ok ? streak + 1 : 0;
+      const speedBonus = ok
+        ? Math.max(0.25, 1 - timeTakenMs / ((q.timeLimitSec || 20) * 1200))
+        : 0;
+      const pts = ok
+        ? Math.round((q.points || 1000) * (0.5 + 0.5 * speedBonus)) +
+          Math.min(250, (streak - 1) * 60)
+        : 0;
+      if (ok) correctCount += 1;
+      totalScore += pts;
+      return {
+        questionId: q.id,
+        text: q.text,
+        isCorrect: ok,
+        pointsEarned: pts,
+        explanation: q.explanation || '',
+      };
+    });
+
+    const accuracyPct =
+      questions.length > 0 ? Math.round((correctCount / questions.length) * 100) : 0;
+    const won = accuracyPct >= 60;
+
+    // Deterministic simulated bots when mode === 'bots'
+    const standings: Array<{
+      name: string;
+      avatarEmoji: string;
+      score: number;
+      accuracyPct: number;
+      isUser?: boolean;
+    }> = [
+      {
+        name: caller?.name || String(playerName || 'Siz'),
+        avatarEmoji: String(avatarEmoji || '🦊'),
+        score: totalScore,
+        accuracyPct,
+        isUser: true,
+      },
+    ];
+
+    if (mode === 'bots') {
+      const botNames = [
+        { name: 'Alisher AI Bot', emoji: '🤖' },
+        { name: 'Madina Turbo Bot', emoji: '🦉' },
+        { name: 'Sardor Cyber Bot', emoji: '🦁' },
+        { name: 'Zarina Mantiq Bot', emoji: '🐼' },
+      ];
+      const maxPossible = questions.reduce((acc, q) => acc + (q.points || 1000), 0);
+      botNames.forEach((b, i) => {
+        const factor = [0.82, 0.71, 0.63, 0.52][i] || 0.6;
+        const botScore = Math.round(maxPossible * factor);
+        standings.push({
+          name: b.name,
+          avatarEmoji: b.emoji,
+          score: botScore,
+          accuracyPct: Math.round(factor * 100),
+        });
+      });
+    }
+    standings.sort((a, b) => b.score - a.score);
+
+    let updatedStats = null;
+    if (caller?.id) {
+      updatedStats = await recordQuizUserPlay({
+        appUserId: caller.id,
+        quizTitle: quiz.title,
+        score: totalScore,
+        correctCount,
+        totalQuestions: questions.length,
+        won: standings[0]?.isUser ? true : won,
+        fastestMs: fastestMs < 999999 ? fastestMs : undefined,
+        mode: String(mode || 'solo'),
+      });
+    }
+
+    if (tournamentId && caller?.id) {
+      try {
+        await sqlDb.insert(quizTournamentEntries).values({
+          tournamentId: Number(tournamentId),
+          appUserId: caller.id,
+          userName: caller.name,
+          avatarEmoji: String(avatarEmoji || '🦊'),
+          score: totalScore,
+          accuracyPct,
+          durationSec: Math.max(1, Number(durationSec) || 20),
+        });
+      } catch {}
+    }
+
+    return res.json({
+      success: true,
+      score: totalScore,
+      correctCount,
+      totalQuestions: questions.length,
+      accuracyPct,
+      durationSec: Math.max(1, Number(durationSec) || 15),
+      standings,
+      breakdown,
+      stats: updatedStats,
+    });
+  });
+
+  router.get('/tournaments', async (_req, res) => {
+    await ensureSeededQuizzesAndTournaments();
+    try {
+      const list = await sqlDb
+        .select()
+        .from(quizTournaments)
+        .orderBy(desc(quizTournaments.id));
+      const entries = await sqlDb
+        .select()
+        .from(quizTournamentEntries)
+        .orderBy(desc(quizTournamentEntries.score));
+
+      const enriched = list.map((t) => ({
+        ...t,
+        entries: entries.filter((e) => e.tournamentId === t.id).slice(0, 20),
+      }));
+      return res.json({ success: true, tournaments: enriched });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/tournaments', async (req, res) => {
+    const caller = await resolveTeacherCaller(req);
+    if (!caller) return res.status(401).json({ error: 'Turnir yaratish uchun kiring!' });
+    const { title, description, category, subject, quizKey, prizeBadge } = req.body || {};
+    if (!title) return res.status(400).json({ error: 'Turnir nomi kiritilishi shart!' });
+
+    const [created] = await sqlDb
+      .insert(quizTournaments)
+      .values({
+        tournamentKey: `tour_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        title: String(title).trim(),
+        description: String(description || '').trim(),
+        category: String(category || 'friends'),
+        subject: String(subject || 'Umumiy'),
+        quizKey: String(quizKey || 'quiz_demo_kitest_iq'),
+        creatorAppUserId: caller.id,
+        status: 'active',
+        prizeBadge: String(prizeBadge || 'Turnir Kubogi 🏆'),
+        endsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      })
+      .returning();
+
+    return res.status(201).json({ success: true, tournament: created });
+  });
+
+  router.get('/stats/:appUserId', async (req, res) => {
+    const appUserId = String(req.params.appUserId || '').trim();
+    try {
+      const rows = await sqlDb
+        .select()
+        .from(quizUserStats)
+        .where(eq(quizUserStats.appUserId, appUserId))
+        .limit(1);
+      const r = rows[0];
+      if (!r) {
+        return res.json({
+          success: true,
+          stats: {
+            gamesPlayed: 0,
+            winsCount: 0,
+            winStreak: 0,
+            bestWinStreak: 0,
+            totalCorrect: 0,
+            totalAnswered: 0,
+            accuracyPct: 0,
+            totalScore: 0,
+            badges: [],
+            history: [],
+          },
+        });
+      }
+      const accuracyPct =
+        r.totalAnswered > 0 ? Math.round((r.totalCorrect / r.totalAnswered) * 100) : 0;
+      return res.json({
+        success: true,
+        stats: {
+          gamesPlayed: r.gamesPlayed,
+          winsCount: r.winsCount,
+          winStreak: r.winStreak,
+          bestWinStreak: r.bestWinStreak,
+          totalCorrect: r.totalCorrect,
+          totalAnswered: r.totalAnswered,
+          accuracyPct,
+          totalScore: r.totalScore,
+          fastestAnswerMs: r.fastestAnswerMs,
+          badges: safeJsonParse<any[]>(r.badgesJson, []),
+          history: safeJsonParse<any[]>(r.historyJson, []),
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.get('/leaderboard', async (_req, res) => {
+    try {
+      const statsRows = await sqlDb
+        .select()
+        .from(quizUserStats)
+        .orderBy(desc(quizUserStats.totalScore))
+        .limit(50);
+      const appUsers = deps.getAppUsers();
+      const board = statsRows.map((s) => {
+        const u = appUsers.find((usr) => String(usr.id) === s.appUserId);
+        return {
+          appUserId: s.appUserId,
+          name: u?.name || 'O‘yinchi',
+          username: u?.username || '',
+          avatarUrl: u?.avatarUrl || '',
+          gamesPlayed: s.gamesPlayed,
+          winsCount: s.winsCount,
+          totalScore: s.totalScore,
+          accuracyPct:
+            s.totalAnswered > 0
+              ? Math.round((s.totalCorrect / s.totalAnswered) * 100)
+              : 0,
+          badges: safeJsonParse<any[]>(s.badgesJson, []),
+        };
+      });
+      return res.json({ success: true, leaderboard: board });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ==========================================
+  // 4. MODERATION & ANTI-CHEAT REPORTS
+  // ==========================================
+  router.post('/reports', async (req, res) => {
+    const { quizKey, roomPin, reporterAppUserId, reporterName, reason } = req.body || {};
+    if (!reason || String(reason).trim().length < 3) {
+      return res.status(400).json({ error: 'Shikoyat sababini kiriting.' });
+    }
+    const [created] = await sqlDb
+      .insert(quizReports)
+      .values({
+        quizKey: String(quizKey || ''),
+        roomPin: String(roomPin || ''),
+        reporterAppUserId: String(reporterAppUserId || ''),
+        reporterName: String(reporterName || 'Foydalanuvchi').slice(0, 60),
+        reason: String(reason).trim().slice(0, 500),
+        status: 'open',
+      })
+      .returning();
+    return res.status(201).json({ success: true, report: created });
+  });
+
+  router.get('/reports', async (req, res) => {
+    const adminToken = String(req.headers['x-admin-session'] || '').trim();
+    if (!deps.verifyAdminSession(adminToken).valid) {
+      return res.status(403).json({ error: 'Faqat Admin ko‘ra oladi.' });
+    }
+    const reports = await sqlDb
+      .select()
+      .from(quizReports)
+      .orderBy(desc(quizReports.id))
+      .limit(100);
+    return res.json({ success: true, reports });
+  });
+
+  router.patch('/reports/:id', async (req, res) => {
+    const adminToken = String(req.headers['x-admin-session'] || '').trim();
+    if (!deps.verifyAdminSession(adminToken).valid) {
+      return res.status(403).json({ error: 'Faqat Admin tasdiqlay oladi.' });
+    }
+    const id = Number(req.params.id);
+    const status = String(req.body?.status || 'resolved');
+    await sqlDb
+      .update(quizReports)
+      .set({ status })
+      .where(eq(quizReports.id, id));
+    return res.json({ success: true });
   });
 
   return router;

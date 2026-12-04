@@ -50,7 +50,7 @@ export const PublishedAiAppView: React.FC<PublishedAiAppViewProps> = ({
   }, [slug]);
 
   const handleCopyShareLink = () => {
-    const shareUrl = `${window.location.origin}/?app=${encodeURIComponent(slug)}`;
+    const shareUrl = `${window.location.origin}/app/${encodeURIComponent(slug)}/`;
     navigator.clipboard?.writeText(shareUrl);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);

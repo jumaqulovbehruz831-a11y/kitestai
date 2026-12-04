@@ -193,6 +193,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [generatedBackupCodes, setGeneratedBackupCodes] = useState<string[]>([]);
   const [twoFaBusy, setTwoFaBusy] = useState(false);
   const [twoFaStatus, setTwoFaStatus] = useState('');
+  const [serverProfile, setServerProfile] = useState<{
+    user: User;
+    isSelfOrAdmin: boolean;
+    submissions: Submission[];
+    quizStats?: any;
+    aiProjects?: any[];
+  } | null>(null);
 
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -254,28 +261,55 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setError('');
       setTwoFaStatus('');
       setGeneratedBackupCodes([]);
-      if (isOpen) {
+      setServerProfile(null);
+      if (isOpen && user.id) {
         getKitestAuthHeaders()
-          .then((hdrs) => fetch('/api/auth/2fa/settings', { headers: hdrs }))
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            if (d?.settings) {
-              setTwoFaEmailEnabled(Boolean(d.settings.emailEnabled));
-              setTwoFaSmsEnabled(Boolean(d.settings.smsEnabled));
-              setTwoFaPhone(String(d.settings.phone || ''));
-              setTwoFaHasPin8(Boolean(d.settings.hasPin8));
-              setTwoFaBackupRemaining(Number(d.settings.backupCodesRemaining) || 0);
-            }
+          .then((hdrs) => {
+            fetch(`/api/users/${encodeURIComponent(user.id)}`, { headers: hdrs })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d?.user && d.user.id === user.id) {
+                  setServerProfile({
+                    user: d.user,
+                    isSelfOrAdmin: Boolean(d.isSelfOrAdmin),
+                    submissions: Array.isArray(d.submissions) ? d.submissions : [],
+                    quizStats: d.quizStats || null,
+                    aiProjects: Array.isArray(d.aiProjects) ? d.aiProjects : [],
+                  });
+                }
+              })
+              .catch(() => {});
+
+            fetch('/api/auth/2fa/settings', { headers: hdrs })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d?.settings) {
+                  setTwoFaEmailEnabled(Boolean(d.settings.emailEnabled));
+                  setTwoFaSmsEnabled(Boolean(d.settings.smsEnabled));
+                  setTwoFaPhone(String(d.settings.phone || ''));
+                  setTwoFaHasPin8(Boolean(d.settings.hasPin8));
+                  setTwoFaBackupRemaining(Number(d.settings.backupCodesRemaining) || 0);
+                }
+              })
+              .catch(() => {});
           })
           .catch(() => {});
       }
     }
   }, [user, isOpen]);
 
+  const activeUser =
+    serverProfile?.user && user && serverProfile.user.id === user.id
+      ? serverProfile.user
+      : user;
+
   const mySubmissions = useMemo(() => {
-    if (!user) return [];
-    return submissions.filter((s) => s.userId === user.id);
-  }, [submissions, user]);
+    if (!activeUser) return [];
+    if (serverProfile?.user?.id === activeUser.id && serverProfile.submissions.length > 0) {
+      return serverProfile.submissions;
+    }
+    return submissions.filter((s) => s.userId === activeUser.id);
+  }, [submissions, activeUser, serverProfile]);
 
   // Generate 52 weeks x 7 days Activity Heatmap (KITEST 365 days contribution grid)
   const activityDays = useMemo(() => {
@@ -699,10 +733,52 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <span className="text-xs font-mono text-slate-400">Maksimal seriya (Streak):</span>
                     <div className="text-sm font-bold text-amber-400 flex items-center gap-2">
                       <Flame className="w-4 h-4 text-amber-500 fill-amber-500" />
-                      <span>7 kunlik ketma-ketlik</span>
+                      <span>{serverProfile?.quizStats?.winStreak || 0} g&apos;alaba seriyasi</span>
                     </div>
                   </div>
                 </div>
+
+                {serverProfile?.quizStats && (
+                  <div className="p-4 rounded-2xl bg-[#0f172a]/70 border border-indigo-500/30 space-y-2">
+                    <div className="text-xs font-extrabold text-indigo-300 uppercase tracking-wider">
+                      KITEST QUIZ Statistikasi
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+                      <div>
+                        <span className="text-slate-400 block">O&apos;yinlar</span>
+                        <strong className="text-white text-base">{serverProfile.quizStats.gamesPlayed || 0}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">G&apos;alabalar</span>
+                        <strong className="text-emerald-400 text-base">{serverProfile.quizStats.winsCount || 0}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Aniqlik</span>
+                        <strong className="text-sky-400 text-base">{serverProfile.quizStats.accuracyPct || 0}%</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Quiz Ball</span>
+                        <strong className="text-amber-400 text-base">{serverProfile.quizStats.totalScore || 0}</strong>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {serverProfile?.aiProjects && serverProfile.aiProjects.length > 0 && (
+                  <div className="p-4 rounded-2xl bg-[#0f172a]/70 border border-slate-800 space-y-2">
+                    <div className="text-xs font-extrabold text-cyan-300 uppercase tracking-wider">
+                      AI Studio Loyihalari ({serverProfile.aiProjects.length})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {serverProfile.aiProjects.slice(0, 4).map((p: any) => (
+                        <div key={p.projectKey} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+                          <div className="font-bold text-white truncate">{p.title}</div>
+                          <div className="text-[11px] text-slate-400 font-mono">{p.projectType}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -754,13 +830,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-1 transition-transform" />
                     </a>
 
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center gap-3">
-                      <Mail className="w-4 h-4 text-emerald-400" />
-                      <div>
-                        <div className="text-xs font-bold text-white">Elektron pochta</div>
-                        <div className="text-[11px] text-slate-400 font-mono">{user.email}</div>
+                    {(serverProfile?.isSelfOrAdmin ?? true) && activeUser?.email && (
+                      <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center gap-3">
+                        <Mail className="w-4 h-4 text-emerald-400" />
+                        <div>
+                          <div className="text-xs font-bold text-white">Elektron pochta</div>
+                          <div className="text-[11px] text-slate-400 font-mono">{activeUser.email}</div>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </div>
               </div>

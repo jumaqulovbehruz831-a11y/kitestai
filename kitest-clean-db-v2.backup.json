@@ -403,7 +403,7 @@
       "coverColor": "from-sky-600 via-indigo-700 to-slate-900",
       "coverSubtitle": "CHSB VA OLIMPIADA MAXSUS 3D QO'LLANMA",
       "description": "Algebra, Geometriya, Trigonometriya va Kombinatorika bo'yicha eng muhim formulalar va yechim usullari 3D kitob shaklida.",
-      "viewsCount": 48,
+      "viewsCount": 49,
       "likesUserIds": [],
       "createdAt": "2026-10-01T09:43:46.715Z",
       "pages": [
@@ -431,7 +431,9 @@
           "content": "O'rinlashtirish, o'rin almashtirish va guruhlash (kombinatsiya) formulalari olimpiada masalalarining kalitidir.",
           "formulaOrHighlight": "Pₙ = n!\nC(n, k) = n! / (k! · (n - k)!)\nP(A) = m / n"
         }
-      ]
+      ],
+      "slug": "matematika-va-olimpiada-oltin-formulalari-math1",
+      "isPublic": true
     },
     {
       "id": "book_3d_it_2",
@@ -464,7 +466,9 @@
           "content": "Eng qisqa yo'lni topish: vaznsiz graflarda kenglik bo'yicha qidiruv (BFS), musbat vaznli graflarda esa Dijkstra algoritmi qo'llaniladi.",
           "formulaOrHighlight": "dist[v] = min(dist[v], dist[u] + weight(u, v))\nMurakkablik: O((V + E) log V)"
         }
-      ]
+      ],
+      "slug": "python-c-va-algoritmlar-3d-ensiklopediyasi-3dit2",
+      "isPublic": true
     },
     {
       "id": "book_3d_phys_3",
@@ -491,7 +495,9 @@
           "content": "O'tkazgichdagi tok kuchi, kuchlanish va qarshilik orasidagi bog'lanish hamda Joul-Lens issiqlik miqdori qonuni.",
           "formulaOrHighlight": "I = U / R\nP = I · U = I² · R\nQ = I² · R · t"
         }
-      ]
+      ],
+      "slug": "fizika-qonunlari-va-laboratoriya-siri-phys3",
+      "isPublic": true
     }
   ],
   "wheelConfig": {
@@ -797,6 +803,7 @@
       "createdAt": "2026-11-06T10:43:24.850Z"
     }
   ],
+  "publishedAiApps": [],
   "tradeOffers": [
     {
       "id": "trade_init_1",
@@ -810,7 +817,7 @@
       "requestingAmount": 4,
       "note": "Tezkor ayirboshlash: 200 Tanga bera olaman!",
       "status": "active",
-      "createdAt": "2026-11-09T17:28:00.744Z"
+      "createdAt": "2026-12-05T04:53:12.533Z"
     },
     {
       "id": "trade_init_2",
@@ -824,7 +831,7 @@
       "requestingAmount": 250,
       "note": "Reyting balimdan 300 ball taqdim etaman!",
       "status": "active",
-      "createdAt": "2026-11-09T17:28:00.744Z"
+      "createdAt": "2026-12-05T04:53:12.533Z"
     }
   ]
 }

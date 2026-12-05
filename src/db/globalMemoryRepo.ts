@@ -5,6 +5,8 @@ import {
   activityLogs,
   aiConversations,
   aiProjects,
+  books3d,
+  kitestgramMessages,
   knowledgeDocuments,
   projectFiles,
   projectVersions,
@@ -13,6 +15,7 @@ import {
   systemSettings,
   uploadedFiles,
   users,
+  videoCourses,
 } from './schema.ts';
 
 export interface ProjectFilePayload {
@@ -494,3 +497,388 @@ export async function purgeExpiredTrashRecords() {
     }
   } catch {}
 }
+
+// ==========================================
+// PERMANENT CLOUD SQL MIRRORS FOR MEMBERS, 3D BOOKS, COURSES & KITESTGRAM
+// ==========================================
+export function makeBookSlug(title: string, idHint?: string): string {
+  const base = String(title || 'kitest-kitob')
+    .toLowerCase()
+    .replace(/['‘’`ʻ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'kitest-kitob';
+  const suffix = idHint ? `-${String(idHint).replace(/[^a-z0-9]/gi, '').slice(-5).toLowerCase()}` : '';
+  return `${base}${suffix}`;
+}
+
+export async function upsertUserSnapshotToSql(user: any): Promise<void> {
+  if (!user || !user.id) return;
+  try {
+    const cleanUid = String(user.id).trim();
+    const cleanEmail = String(user.email || `${cleanUid}@kitest.uz`).trim().toLowerCase();
+    const serializedProfile = JSON.stringify(user);
+
+    const existing = await sqlDb
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.uid, cleanUid))
+      .limit(1);
+
+    if (existing.length > 0) {
+      await sqlDb
+        .update(users)
+        .set({
+          email: cleanEmail,
+          username: String(user.username || 'user'),
+          name: String(user.name || 'Foydalanuvchi'),
+          role: String(user.role || 'user'),
+          bio: String(user.bio || ''),
+          region: String(user.region || 'Toshkent shahri'),
+          district: String(user.district || 'Yunusobod tumani'),
+          institution: String(user.institution || 'KITEST Ishtirokchisi'),
+          avatarUrl: String(user.avatarUrl || ''),
+          rating: Number(user.rating) || 0,
+          totalScore: Number(user.totalScore) || 0,
+          coins: Number(user.coins) || 0,
+          stars: Number(user.stars) || 0,
+          profileJson: serializedProfile,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, existing[0].id));
+    } else {
+      await sqlDb.insert(users).values({
+        uid: cleanUid,
+        email: cleanEmail,
+        username: String(user.username || 'user'),
+        name: String(user.name || 'Foydalanuvchi'),
+        role: String(user.role || 'user'),
+        bio: String(user.bio || ''),
+        region: String(user.region || 'Toshkent shahri'),
+        district: String(user.district || 'Yunusobod tumani'),
+        institution: String(user.institution || 'KITEST Ishtirokchisi'),
+        avatarUrl: String(user.avatarUrl || ''),
+        rating: Number(user.rating) || 0,
+        totalScore: Number(user.totalScore) || 0,
+        coins: Number(user.coins) || 0,
+        stars: Number(user.stars) || 0,
+        profileJson: serializedProfile,
+      });
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] upsertUserSnapshotToSql warning:', err);
+  }
+}
+
+export async function deleteSqlUserByUid(uid: string): Promise<void> {
+  if (!uid) return;
+  try {
+    await sqlDb.delete(users).where(eq(users.uid, String(uid)));
+  } catch (err) {
+    console.warn('[GlobalMemory] deleteSqlUserByUid warning:', err);
+  }
+}
+
+export async function loadAllUserSnapshotsFromSql(): Promise<any[]> {
+  try {
+    const rows = await sqlDb.select().from(users);
+    const hydrated: any[] = [];
+    for (const r of rows) {
+      if (r.uid === 'kitest_root_admin' || r.uid.startsWith('incognito_')) continue;
+      let parsed: any = null;
+      try {
+        if (r.profileJson && r.profileJson !== '{}') {
+          parsed = JSON.parse(r.profileJson);
+        }
+      } catch {}
+      if (parsed && parsed.id && parsed.email) {
+        hydrated.push(parsed);
+      } else if (r.email) {
+        hydrated.push({
+          id: r.uid,
+          name: r.name || 'Foydalanuvchi',
+          username: r.username || r.email.split('@')[0],
+          email: r.email,
+          password: 'sql_hydrated_account',
+          role: r.role || 'user',
+          rating: r.rating || 0,
+          ratingTitle: 'Ishtirokchi',
+          rank: 1,
+          solvedCount: 0,
+          submissionsCount: 0,
+          totalScore: r.totalScore || 0,
+          coins: r.coins || 0,
+          stars: r.stars || 0,
+          bio: r.bio || '',
+          region: r.region || 'Toshkent shahri',
+          district: r.district || 'Yunusobod tumani',
+          institution: r.institution || 'KITEST Ishtirokchisi',
+          avatarUrl: r.avatarUrl || '',
+          followersUserIds: [],
+          followingUserIds: [],
+          purchasedCertificates: [],
+          createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
+          isBanned: false,
+        });
+      }
+    }
+    return hydrated;
+  } catch (err) {
+    console.warn('[GlobalMemory] loadAllUserSnapshotsFromSql warning:', err);
+    return [];
+  }
+}
+
+export async function upsertBook3dToSql(book: any): Promise<void> {
+  if (!book || !book.id) return;
+  try {
+    const bookKey = String(book.id);
+    const slug = String(book.slug || makeBookSlug(book.title, bookKey));
+    book.slug = slug;
+    const existing = await sqlDb
+      .select({ id: books3d.id })
+      .from(books3d)
+      .where(eq(books3d.bookKey, bookKey))
+      .limit(1);
+
+    const payload = {
+      bookKey,
+      slug,
+      title: String(book.title || 'KITEST 3D Kitob'),
+      subject: String(book.subject || 'Umumiy fanlar'),
+      authorName: String(book.authorName || 'Behruz Jumaqulov'),
+      authorEmail: String(book.authorEmail || ''),
+      coverColor: String(book.coverColor || 'from-sky-600 via-indigo-700 to-slate-900'),
+      coverSubtitle: String(book.coverSubtitle || 'KITEST 3D DARSLIK'),
+      description: String(book.description || ''),
+      pagesJson: JSON.stringify(Array.isArray(book.pages) ? book.pages : []),
+      viewsCount: Number(book.viewsCount) || 0,
+      likesJson: JSON.stringify(Array.isArray(book.likesUserIds) ? book.likesUserIds : []),
+      isPublic: book.isPublic !== false,
+      updatedAt: new Date(),
+    };
+
+    if (existing.length > 0) {
+      await sqlDb.update(books3d).set(payload).where(eq(books3d.id, existing[0].id));
+    } else {
+      await sqlDb.insert(books3d).values(payload);
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] upsertBook3dToSql warning:', err);
+  }
+}
+
+export async function deleteBook3dFromSql(bookKey: string): Promise<void> {
+  if (!bookKey) return;
+  try {
+    await sqlDb.delete(books3d).where(eq(books3d.bookKey, String(bookKey)));
+  } catch {}
+}
+
+export async function loadAllBooks3dFromSql(): Promise<any[]> {
+  try {
+    const rows = await sqlDb.select().from(books3d).orderBy(desc(books3d.id));
+    return rows.map((r) => ({
+      id: r.bookKey,
+      slug: r.slug,
+      title: r.title,
+      subject: r.subject,
+      authorName: r.authorName,
+      authorEmail: r.authorEmail,
+      coverColor: r.coverColor,
+      coverSubtitle: r.coverSubtitle,
+      description: r.description,
+      pages: (() => {
+        try {
+          return JSON.parse(r.pagesJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      viewsCount: r.viewsCount || 0,
+      likesUserIds: (() => {
+        try {
+          return JSON.parse(r.likesJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      isPublic: r.isPublic !== false,
+      createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
+    }));
+  } catch (err) {
+    console.warn('[GlobalMemory] loadAllBooks3dFromSql warning:', err);
+    return [];
+  }
+}
+
+export async function upsertVideoCourseToSql(course: any): Promise<void> {
+  if (!course || !course.id) return;
+  try {
+    const courseKey = String(course.id);
+    const existing = await sqlDb
+      .select({ id: videoCourses.id })
+      .from(videoCourses)
+      .where(eq(videoCourses.courseKey, courseKey))
+      .limit(1);
+
+    const payload = {
+      courseKey,
+      title: String(course.title || 'KITEST Video Kurs'),
+      subject: String(course.subject || 'Umumiy fanlar'),
+      description: String(course.description || ''),
+      authorId: String(course.authorId || 'admin'),
+      authorName: String(course.authorName || 'KITEST Ustoz'),
+      authorEmail: String(course.authorEmail || ''),
+      authorAvatarUrl: String(course.authorAvatarUrl || ''),
+      lessonsJson: JSON.stringify(Array.isArray(course.lessons) ? course.lessons : []),
+      commentsJson: JSON.stringify(Array.isArray(course.comments) ? course.comments : []),
+      enrolledUserIdsJson: JSON.stringify(Array.isArray(course.enrolledUserIds) ? course.enrolledUserIds : []),
+      pendingUserIdsJson: JSON.stringify(Array.isArray(course.pendingEnrollmentUserIds) ? course.pendingEnrollmentUserIds : []),
+      completedUserIdsJson: JSON.stringify(Array.isArray(course.completedUserIds) ? course.completedUserIds : []),
+      attachedTestId: String(course.attachedTestId || ''),
+      requiresApproval: Boolean(course.requiresApproval),
+      viewsCount: Number(course.viewsCount) || 0,
+      updatedAt: new Date(),
+    };
+
+    if (existing.length > 0) {
+      await sqlDb.update(videoCourses).set(payload).where(eq(videoCourses.id, existing[0].id));
+    } else {
+      await sqlDb.insert(videoCourses).values(payload);
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] upsertVideoCourseToSql warning:', err);
+  }
+}
+
+export async function deleteVideoCourseFromSql(courseKey: string): Promise<void> {
+  if (!courseKey) return;
+  try {
+    await sqlDb.delete(videoCourses).where(eq(videoCourses.courseKey, String(courseKey)));
+  } catch {}
+}
+
+export async function loadAllVideoCoursesFromSql(): Promise<any[]> {
+  try {
+    const rows = await sqlDb.select().from(videoCourses).orderBy(desc(videoCourses.id));
+    return rows.map((r) => ({
+      id: r.courseKey,
+      title: r.title,
+      subject: r.subject,
+      description: r.description,
+      authorId: r.authorId,
+      authorName: r.authorName,
+      authorEmail: r.authorEmail,
+      authorAvatarUrl: r.authorAvatarUrl || undefined,
+      lessons: (() => {
+        try {
+          return JSON.parse(r.lessonsJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      comments: (() => {
+        try {
+          return JSON.parse(r.commentsJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      enrolledUserIds: (() => {
+        try {
+          return JSON.parse(r.enrolledUserIdsJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      pendingEnrollmentUserIds: (() => {
+        try {
+          return JSON.parse(r.pendingUserIdsJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      completedUserIds: (() => {
+        try {
+          return JSON.parse(r.completedUserIdsJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      attachedTestId: r.attachedTestId || undefined,
+      requiresApproval: Boolean(r.requiresApproval),
+      viewsCount: r.viewsCount || 0,
+      createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
+    }));
+  } catch (err) {
+    console.warn('[GlobalMemory] loadAllVideoCoursesFromSql warning:', err);
+    return [];
+  }
+}
+
+export async function upsertKitestgramMessageToSql(msg: any): Promise<void> {
+  if (!msg || !msg.id) return;
+  try {
+    const msgKey = String(msg.id);
+    const existing = await sqlDb
+      .select({ id: kitestgramMessages.id })
+      .from(kitestgramMessages)
+      .where(eq(kitestgramMessages.msgKey, msgKey))
+      .limit(1);
+
+    const payload = {
+      msgKey,
+      roomId: String(msg.roomId || 'global'),
+      senderId: String(msg.senderId || 'user'),
+      senderName: String(msg.senderName || 'Foydalanuvchi'),
+      senderUsername: String(msg.senderUsername || 'user'),
+      senderRole: String(msg.senderRole || 'user'),
+      senderAvatarUrl: String(msg.senderAvatarUrl || ''),
+      recipientId: String(msg.recipientId || ''),
+      text: String(msg.text || ''),
+      payloadJson: JSON.stringify(msg),
+      isPinned: Boolean(msg.isPinned),
+      isAi: Boolean(msg.isAi),
+    };
+
+    if (existing.length > 0) {
+      await sqlDb.update(kitestgramMessages).set(payload).where(eq(kitestgramMessages.id, existing[0].id));
+    } else {
+      await sqlDb.insert(kitestgramMessages).values(payload);
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] upsertKitestgramMessageToSql warning:', err);
+  }
+}
+
+export async function deleteKitestgramMessageFromSql(msgKey: string): Promise<void> {
+  if (!msgKey) return;
+  try {
+    await sqlDb.delete(kitestgramMessages).where(eq(kitestgramMessages.msgKey, String(msgKey)));
+  } catch {}
+}
+
+export async function loadRecentKitestgramMessagesFromSql(limitCount = 300): Promise<any[]> {
+  try {
+    const rows = await sqlDb
+      .select()
+      .from(kitestgramMessages)
+      .orderBy(desc(kitestgramMessages.id))
+      .limit(limitCount);
+    return rows
+      .reverse()
+      .map((r) => {
+        try {
+          return JSON.parse(r.payloadJson || '{}');
+        } catch {
+          return null;
+        }
+      })
+      .filter((m) => m && m.id);
+  } catch (err) {
+    console.warn('[GlobalMemory] loadRecentKitestgramMessagesFromSql warning:', err);
+    return [];
+  }
+}
+

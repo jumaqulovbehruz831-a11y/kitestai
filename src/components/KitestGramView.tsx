@@ -28,6 +28,7 @@ import {
   Crown,
   Play,
   Pause,
+  ArrowLeft,
 } from 'lucide-react';
 import { User, ChatMessage, computeRankClass, RANK_CLASS_META, ADMIN_EMAIL } from '../types';
 import { playKitestSound } from './KitestEmblem';
@@ -133,6 +134,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [mobileShowChat, setMobileShowChat] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -420,21 +422,42 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  const handleDeleteMessage = async (msgId: string) => {
+    if (!currentUser) return;
+    setMessages((prev) => prev.filter((m) => m.id !== msgId));
+    try {
+      await fetch(`/api/chat/messages/${encodeURIComponent(msgId)}`, {
+        method: 'DELETE',
+        headers: {
+          'x-user-email': currentUser.email,
+        },
+      });
+    } catch {}
+  };
+
   return (
-    <div className="flex h-[calc(100vh-4.8rem)] max-w-7xl mx-auto rounded-3xl border border-sky-500/30 bg-[#0E1621] shadow-2xl overflow-hidden text-slate-100 font-sans">
+    <div className="flex h-[calc(100vh-5.2rem)] max-w-7xl mx-auto rounded-3xl border border-slate-800 bg-[#0E1621] shadow-2xl overflow-hidden text-slate-100 font-sans">
       {/* ================= LEFT SIDEBAR (CHATS LIST) ================= */}
-      <aside className="w-80 sm:w-96 flex flex-col border-r border-[#17212B] bg-[#17212B] flex-shrink-0">
+      <aside
+        className={`${
+          mobileShowChat ? 'hidden md:flex' : 'flex'
+        } w-full md:w-80 lg:w-96 flex-col border-r border-[#1F2C3B] bg-[#141D28] flex-shrink-0`}
+      >
         {/* Telegram Top Header & Search */}
-        <div className="p-3.5 border-b border-[#242F3D]/80 bg-[#17212B] space-y-3">
+        <div className="p-3.5 border-b border-[#242F3D]/80 bg-[#141D28] space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-[#2AABEE] to-[#229ED9] flex items-center justify-center text-white shadow-lg shadow-sky-500/30">
+              <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-[#2AABEE] to-[#229ED9] flex items-center justify-center text-white shadow-lg shadow-sky-500/25">
                 <Send className="w-5 h-5 -rotate-12 translate-x-0.5" />
               </div>
-              <h1 className="text-base font-extrabold tracking-tight text-white flex items-center gap-1.5">
-                <span>KitestGram</span>
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              </h1>
+              <div>
+                <h1 className="text-base font-extrabold tracking-tight text-white leading-none">
+                  KitestGram
+                </h1>
+                <span className="text-[10px] font-medium text-emerald-400">
+                  Cloud SQL sinxronizatsiya
+                </span>
+              </div>
             </div>
 
             {currentUser && (
@@ -487,7 +510,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
         </div>
 
         {/* Chats List */}
-        <div className="flex-1 overflow-y-auto divide-y divide-[#242F3D]/40">
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {filteredChats.map((chat, idx) => {
             const isSelected = chat.id === activeChatId;
             return (
@@ -495,12 +518,13 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                 key={`kg_chat_${chat.id}_${idx}`}
                 onClick={() => {
                   setActiveChatId(chat.id);
+                  setMobileShowChat(true);
                   playKitestSound('click', soundEnabled);
                 }}
-                className={`flex items-center gap-3 p-3 transition-colors cursor-pointer select-none ${
+                className={`flex items-center gap-3 p-3 rounded-2xl transition-colors cursor-pointer select-none ${
                   isSelected
-                    ? 'bg-[#242F3D] border-l-4 border-[#2AABEE]'
-                    : 'hover:bg-[#202B36]'
+                    ? 'bg-[#2AABEE]/15 ring-1 ring-[#2AABEE]/45'
+                    : 'hover:bg-[#1E2A38]'
                 }`}
               >
                 {/* Chat Avatar */}
@@ -558,12 +582,24 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
       </aside>
 
       {/* ================= RIGHT MAIN CHAT AREA ================= */}
-      <section className="flex-1 flex flex-col min-w-0 bg-[#0E1621] relative">
+      <section
+        className={`${
+          mobileShowChat ? 'flex' : 'hidden md:flex'
+        } flex-1 flex-col min-w-0 bg-[#0E1621] relative`}
+      >
         {/* Telegram Chat Header */}
-        <div className="flex items-center justify-between px-5 py-3 border-b border-[#17212B] bg-[#17212B]/90 backdrop-blur-md z-10">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-[#1F2C3B] bg-[#141D28]/95 backdrop-blur-md z-10">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileShowChat(false)}
+              className="md:hidden p-2 rounded-xl bg-[#242F3D] text-slate-200 cursor-pointer shrink-0"
+              title="Chatlar ro'yxati"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
             <div
-              className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-bold text-white shadow-md ${
+              className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-bold text-white shadow-md shrink-0 ${
                 activeChat.avatarColor || 'bg-sky-600'
               }`}
             >
@@ -772,6 +808,16 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                     >
                       {copiedId === msg.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                     </button>
+                    {(isMe || currentUser?.role === 'admin') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(msg.id)}
+                        className="p-1 text-slate-300 hover:text-rose-400 cursor-pointer"
+                        title="O'chirish"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </motion.div>
@@ -921,7 +967,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                 onClick={handleToggleVoiceRecord}
                 className={`w-10 h-10 rounded-full flex items-center justify-center transition-all cursor-pointer ${
                   isRecordingVoice
-                    ? 'bg-rose-600 text-white animate-pulse ring-4 ring-rose-500/40'
+                    ? 'bg-rose-600 text-white ring-4 ring-rose-500/40'
                     : 'bg-[#242F3D] text-slate-400 hover:text-sky-400 hover:bg-[#2b3848]'
                 }`}
                 title={isRecordingVoice ? "To'xtatish va yuborish" : "Ovozli xabar yozish"}
@@ -935,8 +981,8 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
           {isRecordingVoice && (
             <div className="mt-2 flex items-center justify-between px-3 py-1.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-300">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
-                <span className="font-bold">Ovoz yozilmoqda... {recordingSeconds}s</span>
+                <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black">REC</span>
+                <span className="font-bold font-mono tabular-nums">Ovoz yozilmoqda... {recordingSeconds}s</span>
               </div>
               <span className="text-[10px] text-rose-400">Yana bir marta bosing</span>
             </div>

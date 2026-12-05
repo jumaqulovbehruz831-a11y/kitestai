@@ -11,6 +11,12 @@ import {
   RotateCcw,
   Maximize2,
   Database,
+  Zap,
+  BookOpen,
+  PlayCircle,
+  MessageSquare,
+  FileText,
+  ArrowUpRight,
 } from 'lucide-react';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
@@ -29,30 +35,93 @@ interface KitestAiSideDrawerProps {
   currentUser: User | null;
   soundEnabled?: boolean;
   onNavigateToFullTab?: () => void;
+  onNavigateTab?: (tab: string) => void;
 }
+
+const STORAGE_KEY = 'kitest_side_ai_history_v2';
 
 const DEFAULT_PROMPTS = [
   {
-    label: 'Kvadrat tenglama formulasi',
+    label: 'KITEST qanday ishlaydi?',
+    prompt:
+      "KITEST platformasidagi barcha asosiy bo'limlar (KITEST QUIZ, 3D Kitoblar, Video Kurslar, KitestGram, Testlar, AI Studio) qanday ishlashini tushuntirib ber.",
+  },
+  {
+    label: 'Seni kim yaratgan?',
+    prompt: 'Seni kim yaratgan?',
+  },
+  {
+    label: 'Kvadrat tenglama',
     prompt:
       'Kvadrat tenglamani diskriminant orqali yechish formulasi va misolini tushuntirib ber.',
   },
   {
-    label: 'Python saralash kodi',
+    label: 'Python algoritm',
     prompt:
       'Python dasturlash tilida QuickSort algoritmini yozib, qadam-baqadam tushuntir.',
   },
+];
+
+const PLATFORM_QUICK_LINKS: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+  accent: string;
+}> = [
   {
-    label: 'Olimpiada maslahat',
-    prompt:
-      "Respublika Fan Olimpiadasida yuqori ball olish uchun qanday tayyorgarlik ko'rish kerak?",
+    id: 'kitest_lite',
+    label: 'KITEST QUIZ',
+    desc: "Kahoot uslubida jonli viktorina",
+    icon: Zap,
+    accent: 'from-violet-600 to-indigo-600',
   },
   {
-    label: 'Test savoli tuzib ber',
-    prompt:
-      "Informatika fanidan algoritmlar mavzusida 3 ta 4-variantli test savoli tuzib ber.",
+    id: 'books',
+    label: '3D Kitoblar',
+    desc: "3D darsliklar va ochiq o'qish",
+    icon: BookOpen,
+    accent: 'from-emerald-600 to-teal-600',
+  },
+  {
+    id: 'courses',
+    label: 'Video Kurslar',
+    desc: "Zamonaviy video darsliklar",
+    icon: PlayCircle,
+    accent: 'from-sky-600 to-blue-600',
+  },
+  {
+    id: 'gram',
+    label: 'KitestGram',
+    desc: "Jonli ta'lim hamjamiyat chati",
+    icon: MessageSquare,
+    accent: 'from-fuchsia-600 to-purple-600',
+  },
+  {
+    id: 'tests',
+    label: 'Testlar',
+    desc: "Olimpiada va fan testlari",
+    icon: FileText,
+    accent: 'from-amber-600 to-orange-600',
+  },
+  {
+    id: 'ai',
+    label: 'AI Studio',
+    desc: "Sayt, o'yin va kod yaratish",
+    icon: Sparkles,
+    accent: 'from-indigo-600 to-cyan-600',
   },
 ];
+
+const createWelcomeMessage = (userName?: string): ChatMessage => ({
+  id: 'msg_welcome',
+  role: 'model',
+  text: `Assalomu alaykum, ${userName || "do'stim"}! Men **KITESTAI** yordamchingizman (yaratuvchi: **Jumaqulov Behruz**).\n\nPlatforma bo'limlari, testlar, 3D kitoblar, KITEST QUIZ yoki istalgan fan bo'yicha yordam beraman. Pastdagi bo'lim tugmalaridan istalgan qismga darhol o'tishingiz ham mumkin.`,
+  timestamp: new Date().toLocaleTimeString('uz-UZ', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }),
+});
 
 export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   isOpen,
@@ -60,18 +129,20 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   currentUser,
   soundEnabled = true,
   onNavigateToFullTab,
+  onNavigateTab,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'msg_welcome',
-      role: 'model',
-      text: `Assalomu alaykum, ${currentUser?.name || "do'stim"}! Men **KITESTAI** yordamchingizman.\n\nIstalgan savolingizni yozing — real vaqtda Gemini AI + Shaxsiy Xotira + Bilimlar Bazasi bilan javob beraman.`,
-      timestamp: new Date().toLocaleTimeString('uz-UZ', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return [createWelcomeMessage(currentUser?.name)];
+  });
 
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -80,6 +151,12 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages.slice(-40)));
+    } catch {}
+  }, [messages]);
 
   useEffect(() => {
     if (isOpen) {
@@ -93,6 +170,26 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamingText, isLoading]);
+
+  const askGeminiRestFallback = async (
+    textToSend: string,
+    historyPayload: Array<{ role: 'user' | 'model'; text: string }>
+  ): Promise<string> => {
+    const res = await fetch('/api/ai/ask-gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: textToSend,
+        history: historyPayload,
+        userName: currentUser?.name || "O'quvchi",
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Server xatosi (${res.status})`);
+    }
+    return String(data.answer || "Javob tayyorlandi.");
+  };
 
   const handleSend = async (customText?: string) => {
     const textToSend = (customText || input).trim();
@@ -115,74 +212,83 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     setIsLoading(true);
     setStreamingText('');
 
+    const historyPayload = messages
+      .filter((m) => m.id !== 'msg_welcome' && !m.id.startsWith('msg_welcome_'))
+      .slice(-8)
+      .map((m) => ({
+        role: m.role,
+        text: m.text,
+      }));
+
     try {
       const headers = await getKitestAuthHeaders({
         'Content-Type': 'application/json',
       });
-      const historyPayload = messages
-        .filter((m) => m.id !== 'msg_welcome')
-        .slice(-6)
-        .map((m) => ({
-          role: m.role,
-          text: m.text,
-        }));
 
-      const res = await fetch('/api/ai/chat-stream', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          conversationId,
-          message: textToSend,
-          userName: currentUser?.name || "O'quvchi",
-          history: historyPayload,
-          useRag: true,
-        }),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || `Server xatosi (${res.status})`);
-      }
-
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("Stream qo'llab-quvvatlanmadi");
-
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
       let accumulated = '';
+      let streamSucceeded = false;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const blocks = buffer.split('\n\n');
-        buffer = blocks.pop() || '';
+      try {
+        const res = await fetch('/api/ai/chat-stream', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            conversationId,
+            message: textToSend,
+            userName: currentUser?.name || "O'quvchi",
+            history: historyPayload,
+            useRag: true,
+          }),
+        });
 
-        for (const block of blocks) {
-          const dataLines = block
-            .split('\n')
-            .filter((l) => l.startsWith('data: '))
-            .map((l) => l.slice(6));
-          for (const raw of dataLines) {
-            try {
-              const evt = JSON.parse(raw);
-              if (evt.type === 'meta' && evt.conversationId) {
-                setConversationId(evt.conversationId);
-              } else if (evt.type === 'delta') {
-                accumulated += evt.text || '';
-                setStreamingText(accumulated);
-              } else if (evt.type === 'done') {
-                accumulated = evt.answer || accumulated;
-              } else if (evt.type === 'error') {
-                throw new Error(evt.error || 'AI xatosi');
-              }
-            } catch (parseErr: any) {
-              if (parseErr?.message && parseErr.message !== 'Unexpected end of JSON input') {
-                throw parseErr;
+        if (res.ok && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buffer = '';
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split('\n\n');
+            buffer = blocks.pop() || '';
+
+            for (const block of blocks) {
+              const dataLines = block
+                .split('\n')
+                .filter((l) => l.startsWith('data: '))
+                .map((l) => l.slice(6));
+              for (const raw of dataLines) {
+                try {
+                  const evt = JSON.parse(raw);
+                  if (evt.type === 'meta' && evt.conversationId) {
+                    setConversationId(evt.conversationId);
+                  } else if (evt.type === 'delta') {
+                    accumulated += evt.text || '';
+                    setStreamingText(accumulated);
+                  } else if (evt.type === 'done') {
+                    accumulated = evt.answer || accumulated;
+                  } else if (evt.type === 'error') {
+                    throw new Error(evt.error || 'AI xatosi');
+                  }
+                } catch (parseErr: any) {
+                  if (parseErr?.message && parseErr.message !== 'Unexpected end of JSON input') {
+                    throw parseErr;
+                  }
+                }
               }
             }
           }
+          if (accumulated.trim()) {
+            streamSucceeded = true;
+          }
         }
+      } catch {
+        // Fallback smoothly to REST endpoint below
+      }
+
+      if (!streamSucceeded) {
+        accumulated = await askGeminiRestFallback(textToSend, historyPayload);
       }
 
       playKitestSound('success', soundEnabled);
@@ -228,17 +334,21 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const handleClearChat = () => {
     playKitestSound('click', soundEnabled);
     setConversationId(null);
-    setMessages([
-      {
-        id: `msg_welcome_${Date.now()}`,
-        role: 'model',
-        text: `Suhbat yangilandi. ${currentUser?.name || "Do'stim"}, yangi savolingizni yozing.`,
-        timestamp: new Date().toLocaleTimeString('uz-UZ', {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-      },
-    ]);
+    const fresh = [createWelcomeMessage(currentUser?.name)];
+    setMessages(fresh);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    } catch {}
+  };
+
+  const handleOpenFeature = (tabId: string) => {
+    playKitestSound('click', soundEnabled);
+    onClose();
+    if (onNavigateTab) {
+      onNavigateTab(tabId);
+    } else if (tabId === 'ai' && onNavigateToFullTab) {
+      onNavigateToFullTab();
+    }
   };
 
   return (
@@ -250,7 +360,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 bg-slate-900/40 dark:bg-black/60 backdrop-blur-xs transition-opacity"
+          className="fixed inset-0 z-50 bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs transition-opacity"
         />
       )}
 
@@ -271,12 +381,12 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-1.5">
-                  <span>KITESTAI Ustoz</span>
+                  <span>KITESTAI Yordamchi</span>
                   <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400" />
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                   <Database className="w-3 h-3 text-emerald-500" />
-                  <span>Gemini SSE · Xotira &amp; RAG faol</span>
+                  <span>Saqlanadigan xotira · Platforma bo'yicha gid</span>
                 </p>
               </div>
             </div>
@@ -298,7 +408,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                     onClose();
                     onNavigateToFullTab();
                   }}
-                  title="To'liq ekranga ochish"
+                  title="AI Studio to'liq ekran"
                   className="p-2 rounded-lg text-indigo-600 dark:text-sky-400 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   <Maximize2 className="w-4 h-4" />
@@ -316,14 +426,42 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             </div>
           </header>
 
-          <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 shrink-0">
+          {/* Platform Features Quick Explorer */}
+          <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 space-y-2.5 shrink-0">
+            <div className="grid grid-cols-3 gap-1.5">
+              {PLATFORM_QUICK_LINKS.map((item) => {
+                const IconComp = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleOpenFeature(item.id)}
+                    className="group flex flex-col items-start p-2 rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 hover:border-indigo-400 dark:hover:border-indigo-500 text-left transition-all cursor-pointer"
+                    title={item.desc}
+                  >
+                    <div className="flex items-center justify-between w-full mb-1">
+                      <span
+                        className={`w-6 h-6 rounded-lg bg-gradient-to-br ${item.accent} text-white flex items-center justify-center`}
+                      >
+                        <IconComp className="w-3.5 h-3.5" />
+                      </span>
+                      <ArrowUpRight className="w-3 h-3 text-slate-400 group-hover:text-indigo-500 transition-colors" />
+                    </div>
+                    <span className="text-[11px] font-bold text-slate-900 dark:text-white leading-tight truncate w-full">
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="flex flex-wrap gap-1.5">
               {DEFAULT_PROMPTS.map((p, idx) => (
                 <button
                   key={`drawer_prompt_${idx}`}
                   type="button"
                   onClick={() => handleSend(p.prompt)}
-                  className="text-xs font-medium py-1.5 px-2.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                  className="text-[11px] font-semibold py-1 px-2.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                 >
                   {p.label}
                 </button>
@@ -423,7 +561,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                       handleSend();
                     }
                   }}
-                  placeholder="Savolingizni yozing..."
+                  placeholder="KITEST funksiyalari yoki fan bo'yicha savolingizni yozing..."
                   className="w-full py-2.5 px-3.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 focus:border-indigo-500 text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none resize-none transition-colors"
                 />
               </div>

@@ -1343,14 +1343,16 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                   )}
                 </div>
               ) : (
-              /* Course Header & Multi-Part Switcher */
-              <div className="p-5 sm:p-6 rounded-3xl bg-slate-900/90 border border-slate-800 space-y-4">
+              /* Course Header & Multi-Part Switcher (Modern Theater Card) */
+              <div className="p-5 sm:p-7 rounded-3xl bg-slate-900/95 border border-slate-800 shadow-2xl space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
                   <div>
-                    <div className="text-xs font-bold text-sky-400">
-                      {activeCourse.subject} • Ustoz: {activeCourse.authorName}
+                    <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-300 text-xs font-bold">
+                      <span>{activeCourse.subject}</span>
+                      <span>·</span>
+                      <span>Ustoz: {activeCourse.authorName}</span>
                     </div>
-                    <h2 className="text-xl font-extrabold text-white mt-0.5">
+                    <h2 className="text-xl sm:text-2xl font-black text-white mt-2 tracking-tight">
                       {activeCourse.title}
                     </h2>
                   </div>
@@ -1358,16 +1360,16 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                   {/* Live Video Size Controller */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] text-slate-400 mr-1">
-                      Video o'lchami:
+                      Ekran:
                     </span>
                     {VIDEO_SIZE_OPTIONS.map((sz, sIdx) => (
                       <button
                         key={`crs_vsz_${sz.id}_${sIdx}`}
                         type="button"
                         onClick={() => setViewerSizeOverride(sz.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                           effectiveSizePreset === sz.id
-                            ? 'bg-sky-500 text-slate-950 border-sky-300'
+                            ? 'bg-sky-500 text-slate-950 border-sky-300 shadow-sm'
                             : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
                         }`}
                       >
@@ -1379,7 +1381,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
 
                 {effectiveSizePreset === 'custom' && (
                   <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs">
-                    <span className="text-sky-300 font-semibold">
+                    <span className="text-sky-300 font-semibold font-mono tabular-nums">
                       Video kengligi: {viewerCustomWidth}px
                     </span>
                     <input
@@ -1394,7 +1396,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                   </div>
                 )}
 
-                {/* Multi-Part Navigation Pills ("kurslar bir necha qism bo'ladi") */}
+                {/* Multi-Part Navigation Pills */}
                 <div className="flex items-center gap-2 overflow-x-auto pb-1">
                   {activeCourse.lessons.map((part, idx) => {
                     const active = idx === activePartIndex;
@@ -1406,9 +1408,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                           playKitestSound('click', soundEnabled);
                           setActivePartIndex(idx);
                         }}
-                        className={`py-2 px-4 rounded-xl text-xs font-extrabold whitespace-nowrap flex items-center gap-2 border transition-all ${
+                        className={`py-2 px-4 rounded-xl text-xs font-extrabold whitespace-nowrap flex items-center gap-2 border transition-all cursor-pointer ${
                           active
-                            ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white border-sky-300 shadow-lg'
+                            ? 'bg-gradient-to-r from-sky-600 to-indigo-600 text-white border-sky-400/70 shadow-md'
                             : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
                         }`}
                       >
@@ -1422,10 +1424,10 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                 </div>
 
                 {/* Resizable Video Player Container */}
-                <div className="flex justify-center pt-2">
+                <div className="flex justify-center pt-1">
                   <div
                     style={getVideoWrapperStyle()}
-                    className="rounded-2xl overflow-hidden bg-slate-950 border-2 border-slate-800 shadow-2xl transition-all duration-300"
+                    className="rounded-2xl overflow-hidden bg-black border border-slate-700/80 shadow-[0_20px_50px_rgba(0,0,0,0.65)] transition-all duration-300"
                   >
                     {(() => {
                       const ytEmbed = extractYouTubeEmbedUrl(
@@ -1473,21 +1475,20 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                   </div>
                 </div>
 
-                {/* AUTHOR MESSAGE DIRECTLY BELOW VIDEO ("va o'zi pastiga xabar joylaydi") */}
-                <div className="p-5 rounded-2xl bg-gradient-to-r from-sky-950/50 via-slate-950 to-indigo-950/40 border border-sky-500/40 space-y-2">
-                  <div className="flex items-center justify-between">
+                {/* AUTHOR MESSAGE DIRECTLY BELOW VIDEO */}
+                <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-extrabold text-sky-300 flex items-center gap-2">
                       <MessageSquare className="w-4 h-4 text-sky-400" />
                       <span>
-                        Muallif ({activeCourse.authorName}) Xabari va Dars Konspekti —{' '}
-                        {activePartIndex + 1}-qism:
+                        Ustoz ({activeCourse.authorName}) Konspekti — {activePartIndex + 1}-qism
                       </span>
                     </div>
                     <span className="text-[11px] font-mono text-slate-400">
                       {currentLessonPart.title}
                     </span>
                   </div>
-                  <p className="text-sm text-slate-100 whitespace-pre-line leading-relaxed">
+                  <p className="text-sm text-slate-200 whitespace-pre-line leading-relaxed">
                     {currentLessonPart.authorMessage ||
                       "Ushbu video qismni diqqat bilan ko'rib chiqing va pastdagi amaliy test savollarini yeching."}
                   </p>

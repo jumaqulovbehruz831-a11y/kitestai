@@ -17,6 +17,7 @@ import { AuthModal } from './components/AuthModal';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { KitestLiteView } from './components/KitestLiteView';
 import { PublishedAiAppView } from './components/PublishedAiAppView';
+import { PublishedBookReaderView } from './components/PublishedBookReaderView';
 import {
   TwoFactorChallengeData,
   TwoFactorChallengeModal,
@@ -195,7 +196,7 @@ export const TAB_TO_HASH: Record<NavTab, string> = {
   raqamli_ustoz: '#/mentor',
   workspace: '#/workspace',
   auth_portal: '#/portal',
-  kitest_lite: '#/kitest-lite',
+  kitest_lite: '#/kitest-quiz',
   ai_apps: '#/ai-apps',
 };
 
@@ -237,6 +238,7 @@ export const HASH_TO_TAB: Record<string, NavTab> = {
   '#/mentor': 'raqamli_ustoz',
   '#/workspace': 'workspace',
   '#/portal': 'auth_portal',
+  '#/kitest-quiz': 'kitest_lite',
   '#/kitest-lite': 'kitest_lite',
   '#/ai-apps': 'ai_apps',
 };
@@ -325,7 +327,22 @@ export default function App() {
   const [isFaceScannerOpen, setIsFaceScannerOpen] = useState(false);
   const quickPhotoInputRef = useRef<HTMLInputElement>(null);
 
-  // URL Deep-Links for Published AI Apps (?app=slug or /app/<slug> or /<slug>) and KITEST LITE (?pin=XXXXXX)
+  const extractPublishedBookSlugFromLocation = () => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const queryBook = params.get('book')?.trim();
+      if (queryBook) return queryBook;
+      const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
+      if (path.startsWith('book/')) {
+        return decodeURIComponent(path.slice(5).split('/')[0] || '');
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  };
+
+  // URL Deep-Links for Published AI Apps (?app=slug or /app/<slug> or /<slug>), Books (/book/<slug>), and KITEST QUIZ (?pin=XXXXXX)
   const extractPublishedSlugFromLocation = () => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -333,6 +350,7 @@ export default function App() {
       if (querySlug) return querySlug;
       const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
       if (!path) return '';
+      if (path.startsWith('book/') || path === 'book') return '';
       if (path.startsWith('app/')) {
         return decodeURIComponent(path.slice(4).split('/')[0] || '');
       }
@@ -341,7 +359,7 @@ export default function App() {
         !path.startsWith('api/') &&
         !path.startsWith('assets/') &&
         !path.startsWith('ws/') &&
-        !['index.html', 'favicon.ico'].includes(path)
+        !['index.html', 'favicon.ico', 'robots.txt', 'sitemap.xml'].includes(path)
       ) {
         return decodeURIComponent(path.split('/')[0] || '');
       }
@@ -350,9 +368,13 @@ export default function App() {
       return '';
     }
   };
+  const [publishedBookSlug, setPublishedBookSlug] = useState<string>(
+    extractPublishedBookSlugFromLocation
+  );
   const [publishedAppSlug, setPublishedAppSlug] = useState<string>(
     extractPublishedSlugFromLocation
   );
+  const [isGuestSignupPromptOpen, setIsGuestSignupPromptOpen] = useState<boolean>(false);
   const [liteJoinPin, setLiteJoinPin] = useState<string>(() => {
     try {
       return new URLSearchParams(window.location.search).get('pin')?.trim() || '';
@@ -375,6 +397,8 @@ export default function App() {
       return 'portal';
     }
   });
+  const [isQuizCurtainActive, setIsQuizCurtainActive] = useState<boolean>(false);
+  const [quizCurtainPhase, setQuizCurtainPhase] = useState<'expanding' | 'fading'>('expanding');
   const pendingKitestLiteTeacherRef = useRef<boolean>(false);
   const [remixAiApp, setRemixAiApp] = useState<PublishedAiApp | null>(null);
   const [landingTwoFaChallenge, setLandingTwoFaChallenge] =
@@ -1288,11 +1312,23 @@ export default function App() {
     return baseStyle;
   }, [bgConfig]);
 
+  const openKitestQuizWithCurtain = (role: 'portal' | 'teacher' | 'student' = 'portal') => {
+    setLiteInitialRole(role);
+    setQuizCurtainPhase('expanding');
+    setIsQuizCurtainActive(true);
+    setTimeout(() => {
+      setIsKitestLiteOpen(true);
+      setQuizCurtainPhase('fading');
+    }, 260);
+    setTimeout(() => {
+      setIsQuizCurtainActive(false);
+    }, 540);
+  };
+
   const navigateTab = (tab: NavTab) => {
     playKitestSound('click', soundEnabled);
     if (tab === 'kitest_lite') {
-      setLiteInitialRole('portal');
-      setIsKitestLiteOpen(true);
+      openKitestQuizWithCurtain('portal');
       if (window.innerWidth < 640) {
         setSidebarOpen(false);
       }
@@ -1455,6 +1491,21 @@ export default function App() {
     };
   }, [isIdlePromptOpen, hasEnteredPortal]);
 
+  // Every 2-minute registration reminder for guests / incognito users
+  useEffect(() => {
+    if (publishedBookSlug || publishedAppSlug) return;
+    if (currentUser && !currentUser.isIncognito) {
+      setIsGuestSignupPromptOpen(false);
+      return;
+    }
+    const timer = setInterval(() => {
+      if (!isAuthOpen && !isAdminModalOpen && !isSecurityAlertOpen) {
+        setIsGuestSignupPromptOpen(true);
+      }
+    }, 120000);
+    return () => clearInterval(timer);
+  }, [currentUser, publishedBookSlug, publishedAppSlug, isAuthOpen, isAdminModalOpen, isSecurityAlertOpen]);
+
   // Periodic active session validation (every 7 seconds)
   useEffect(() => {
     if (!currentUser || currentUser.isIncognito) return;
@@ -1562,7 +1613,15 @@ export default function App() {
         />
       )}
 
-      {publishedAppSlug ? (
+      {publishedBookSlug ? (
+        <PublishedBookReaderView
+          slug={publishedBookSlug}
+          onBackToPlatform={() => {
+            setPublishedBookSlug('');
+            window.history.replaceState({}, '', '/');
+          }}
+        />
+      ) : publishedAppSlug ? (
         <PublishedAiAppView
           slug={publishedAppSlug}
           onBackToPlatform={() => {
@@ -1737,17 +1796,17 @@ export default function App() {
                   <span>Face ID bilan kirish</span>
                 </button>
 
-                {/* #0 TOP FEATURE: KITEST LITE (KAHOOT-STYLE) */}
+                {/* #0 TOP FEATURE: KITEST QUIZ (KAHOOT-STYLE) */}
                 <button
                   type="button"
                   onClick={() => navigateTab('kitest_lite')}
-                  className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-extrabold flex items-center justify-between gap-2 shadow-md shadow-violet-600/20 cursor-pointer transition-all"
+                  className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#46178f] to-indigo-600 hover:from-[#5a22b5] hover:to-indigo-500 text-white text-xs font-extrabold flex items-center justify-between gap-2 shadow-md shadow-violet-600/25 cursor-pointer transition-all"
                 >
                   <span className="flex items-center gap-2">
                     <Gamepad2 className="w-4 h-4 shrink-0" />
-                    <span>KITEST LITE</span>
+                    <span>KITEST QUIZ</span>
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white text-violet-700 text-[10px] font-black tracking-wider">
+                  <span className="px-1.5 py-0.5 rounded bg-white text-[#46178f] text-[10px] font-black tracking-wider">
                     NEW
                   </span>
                 </button>
@@ -2309,6 +2368,14 @@ export default function App() {
                         screenshotProtectionEnabled={screenshotProtectionEnabled}
                         onRefreshState={fetchPlatformState}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
+                        onOpenStandaloneBook={(bookSlug) => {
+                          setPublishedBookSlug(bookSlug);
+                          window.history.pushState(
+                            {},
+                            '',
+                            `/book/${encodeURIComponent(bookSlug)}`
+                          );
+                        }}
                       />
                     ) : currentTab === 'study_plans' ? (
                       <StudyPlansView
@@ -2998,7 +3065,56 @@ export default function App() {
         currentUser={currentUser}
         soundEnabled={soundEnabled}
         onNavigateToFullTab={() => navigateTab('gemini_ai')}
+        onNavigateTab={(tab) => {
+          const map: Record<string, NavTab> = {
+            kitest_lite: 'kitest_lite',
+            books: 'books_3d',
+            courses: 'courses',
+            gram: 'kitestgram',
+            tests: 'tests_list',
+            ai: 'gemini_ai',
+          };
+          navigateTab(map[tab] || (tab as NavTab));
+        }}
       />
+
+      {/* Every 2-Minute Guest/Incognito Registration Prompt */}
+      {isGuestSignupPromptOpen && (!currentUser || currentUser.isIncognito) && (
+        <div className="fixed inset-0 z-[115] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-6 sm:p-7 text-center shadow-2xl space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-lg">
+              <UserPlus className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-black text-slate-900 dark:text-white">
+                Hisob ochish va natijalarni saqlash
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Ballaringiz, sertifikatlaringiz, test natijalaringiz va AI suhbatlaringiz doimiy saqlanishi uchun bepul ro&apos;yxatdan o&apos;ting!
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsGuestSignupPromptOpen(false)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                Keyinroq
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsGuestSignupPromptOpen(false);
+                  openDedicatedAuthPage('register');
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black shadow-md cursor-pointer"
+              >
+                Ro&apos;yxatdan o&apos;tish
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Single Active Session Concurrency Security Modal */}
       {isSecurityAlertOpen && (
@@ -3112,7 +3228,7 @@ export default function App() {
         </div>
       )}
 
-      {/* KITEST LITE (Kahoot-style Animated White Canvas Overlay) */}
+      {/* KITEST QUIZ (Kahoot-style Full-Screen Arena + White Curtain Animation) */}
       <AnimatePresence>
         {isKitestLiteOpen && (
           <KitestLiteView
@@ -3139,6 +3255,31 @@ export default function App() {
             }}
             onRefreshState={fetchPlatformState}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Full-Screen White Curtain Transition Overlay for KITEST QUIZ */}
+      <AnimatePresence>
+        {isQuizCurtainActive && (
+          <motion.div
+            key="kitest_quiz_white_curtain"
+            initial={{ clipPath: 'circle(0% at 50% 50%)', opacity: 1 }}
+            animate={
+              quizCurtainPhase === 'expanding'
+                ? { clipPath: 'circle(150% at 50% 50%)', opacity: 1 }
+                : { clipPath: 'circle(150% at 50% 50%)', opacity: 0 }
+            }
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.26, ease: 'easeInOut' }}
+            className="fixed inset-0 z-[120] bg-white pointer-events-none flex items-center justify-center"
+          >
+            <div className="text-center space-y-2">
+              <div className="w-16 h-16 rounded-2xl bg-[#46178f] text-white flex items-center justify-center mx-auto shadow-xl">
+                <Gamepad2 className="w-8 h-8" />
+              </div>
+              <div className="text-2xl font-black tracking-tight text-[#46178f]">KITEST QUIZ!</div>
+            </div>
+          </motion.div>
         )}
       </AnimatePresence>
 

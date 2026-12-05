@@ -2178,7 +2178,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }`}
         >
           <Gamepad2 className="w-4 h-4 text-violet-400" />
-          <span>⚡ KITEST LITE Xonalar</span>
+          <span>⚡ KITEST QUIZ Xonalar</span>
         </button>
 
         <button
@@ -5498,7 +5498,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div>
               <h2 className="text-base font-extrabold text-white flex items-center gap-2">
                 <Gamepad2 className="w-5 h-5 text-violet-400" />
-                <span>KITEST LITE Jonli Xonalar ({adminLiteRooms.length})</span>
+                <span>KITEST QUIZ Jonli Xonalar ({adminLiteRooms.length})</span>
               </h2>
               <p className="text-xs text-slate-400">
                 O&apos;qituvchilar ochgan barcha Kahoot-uslubidagi xonalarni kuzatish va yopish.
@@ -5515,7 +5515,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {adminLiteRooms.length === 0 ? (
-              <p className="text-xs text-slate-400">Faol yoki saqlangan KITEST LITE xonalari topilmadi.</p>
+              <p className="text-xs text-slate-400">Faol yoki saqlangan KITEST QUIZ xonalari topilmadi.</p>
             ) : (
               adminLiteRooms.map((r) => (
                 <div

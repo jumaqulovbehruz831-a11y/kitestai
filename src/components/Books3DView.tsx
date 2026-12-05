@@ -16,6 +16,10 @@ import {
   CheckCircle2,
   Maximize2,
   Minimize2,
+  ExternalLink,
+  Copy,
+  Check,
+  Globe,
 } from 'lucide-react';
 
 interface Books3DViewProps {
@@ -28,6 +32,7 @@ interface Books3DViewProps {
   soundEnabled?: boolean;
   onRefreshState: () => Promise<void>;
   onRequireLogin: () => void;
+  onOpenStandaloneBook?: (slug: string) => void;
 }
 
 const COVER_THEMES = [
@@ -62,6 +67,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
   soundEnabled = true,
   onRefreshState,
   onRequireLogin,
+  onOpenStandaloneBook,
 }) => {
   const isCreatorOrAdmin =
     isAdminUnlocked ||
@@ -79,6 +85,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
   const [flipDirection, setFlipDirection] = useState<'next' | 'prev'>('next');
   const [isBuilderOpen, setIsBuilderOpen] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [copiedSlugId, setCopiedSlugId] = useState<string | null>(null);
 
   // Builder state for Creators & Admin
   const [title, setTitle] = useState('');
@@ -460,22 +467,28 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
               }`}
             >
               <div className="flex items-start gap-4">
-                {/* 3D Standing Book Cover */}
-                <div
-                  style={{
-                    transform: 'rotateY(-18deg) rotateX(5deg)',
-                    transformStyle: 'preserve-3d',
-                  }}
-                  className={`w-24 h-32 rounded-r-xl rounded-l-sm bg-gradient-to-br ${book.coverColor} border-l-4 border-amber-300/80 shadow-[8px_8px_20px_rgba(0,0,0,0.65)] p-2.5 flex flex-col justify-between shrink-0 group-hover:scale-105 transition-transform`}
-                >
-                  <div className="text-[9px] font-mono font-bold text-amber-200 uppercase tracking-wider line-clamp-1">
-                    {book.subject}
-                  </div>
-                  <div className="text-xs font-black text-white leading-tight line-clamp-3">
-                    {book.title}
-                  </div>
-                  <div className="text-[9px] font-mono text-sky-200/90">
-                    {book.pages.length} varaq · 3D
+                {/* 3D Standing Book Cover with Realistic Spine & Paper Pages */}
+                <div className="relative shrink-0" style={{ transformStyle: 'preserve-3d' }}>
+                  <div
+                    style={{
+                      transform: 'rotateY(-22deg) rotateX(6deg)',
+                      transformStyle: 'preserve-3d',
+                    }}
+                    className={`relative w-24 h-34 rounded-r-xl rounded-l-sm bg-gradient-to-br ${book.coverColor} shadow-[10px_12px_24px_rgba(0,0,0,0.7)] p-2.5 flex flex-col justify-between group-hover:scale-105 group-hover:[transform:rotateY(-10deg)_rotateX(3deg)] transition-all duration-300`}
+                  >
+                    {/* Book Spine Highlight */}
+                    <div className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-amber-300/80 via-white/30 to-transparent rounded-l-sm" />
+                    {/* Page Stack Edge */}
+                    <div className="absolute top-1 bottom-1 -right-1.5 w-1.5 bg-gradient-to-r from-slate-200 to-slate-400 rounded-r-xs opacity-90" />
+                    <div className="text-[9px] font-mono font-bold text-amber-200 uppercase tracking-wider line-clamp-1 pl-1">
+                      {book.subject}
+                    </div>
+                    <div className="text-xs font-black text-white leading-tight line-clamp-3 pl-1">
+                      {book.title}
+                    </div>
+                    <div className="text-[9px] font-mono text-sky-200/90 pl-1">
+                      {book.pages.length} varaq · 3D
+                    </div>
                   </div>
                 </div>
 
@@ -545,18 +558,51 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
               </h2>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const bookSlug = activeBook.slug || activeBook.id;
+                  const publicUrl = `${window.location.origin}/book/${encodeURIComponent(bookSlug)}`;
+                  navigator.clipboard?.writeText(publicUrl);
+                  setCopiedSlugId(activeBook.id);
+                  playKitestSound('coin', soundEnabled);
+                  setTimeout(() => setCopiedSlugId(null), 2000);
+                }}
+                className="py-2 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300 flex items-center gap-1.5 cursor-pointer"
+                title="Google va do'stlar bilan bo'lishish havolasi"
+              >
+                {copiedSlugId === activeBook.id ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Globe className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedSlugId === activeBook.id ? 'Nusxalandi' : 'Ochiq havola'}</span>
+              </button>
+
+              {onOpenStandaloneBook && (
+                <button
+                  type="button"
+                  onClick={() => onOpenStandaloneBook(activeBook.slug || activeBook.id)}
+                  className="py-2 px-3 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-xs font-bold text-indigo-200 flex items-center gap-1.5 cursor-pointer"
+                  title="Alohida inkognito sahifada ochish"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Inkognito sahifa</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={currentPageIdx === 0}
                 onClick={() => handleTurnPage('prev')}
-                className="py-2 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-xs font-extrabold text-white flex items-center gap-1.5"
+                className="py-2 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-xs font-extrabold text-white flex items-center gap-1.5 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
                 <span>Oldingi varaq</span>
               </button>
 
-              <span className="px-3.5 py-2 rounded-xl bg-indigo-500/20 border border-indigo-500/40 text-xs font-mono font-black text-indigo-200">
+              <span className="px-3.5 py-2 rounded-xl bg-indigo-500/20 border border-indigo-500/40 text-xs font-mono font-black text-indigo-200 tabular-nums">
                 Varaq: {currentPageIdx + 1} / {activePages.length}
               </span>
 
@@ -564,7 +610,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
                 type="button"
                 disabled={currentPageIdx >= activePages.length - 1}
                 onClick={() => handleTurnPage('next')}
-                className="py-2 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-extrabold text-white flex items-center gap-1.5 shadow-lg shadow-sky-600/25"
+                className="py-2 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-extrabold text-white flex items-center gap-1.5 shadow-lg shadow-sky-600/25 cursor-pointer"
               >
                 <span>Keyingi varaq</span>
                 <ChevronRight className="w-4 h-4" />
@@ -573,7 +619,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsFullscreen(!isFullscreen)}
-                className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700"
+                className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700 cursor-pointer"
                 title={isFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekranda o'qish"}
               >
                 {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
@@ -663,7 +709,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
                   </p>
 
                   {currentPage.formulaOrHighlight && (
-                    <div className="p-4 rounded-2xl bg-slate-950 border-l-4 border-amber-400 font-mono text-xs sm:text-sm text-amber-300 whitespace-pre-wrap shadow-inner">
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-amber-400/40 font-mono text-xs sm:text-sm text-amber-300 whitespace-pre-wrap shadow-inner">
                       {currentPage.formulaOrHighlight}
                     </div>
                   )}

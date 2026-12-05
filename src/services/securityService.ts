@@ -612,33 +612,52 @@ export async function listAdminAuditLogs(limit = 40): Promise<any[]> {
 
 let snapshotTimer: NodeJS.Timeout | null = null;
 let latestSerializedSnapshot = "";
+let snapshotWriteInFlight: Promise<void> | null = null;
+
+async function writePlatformSnapshotNow(payload: string): Promise<void> {
+  if (!payload) return;
+  try {
+    const existing = await sqlDb
+      .select({ id: platformStateSnapshots.id })
+      .from(platformStateSnapshots)
+      .where(eq(platformStateSnapshots.snapshotKey, "main"));
+    if (existing.length > 0) {
+      await sqlDb
+        .update(platformStateSnapshots)
+        .set({ payloadJson: payload, updatedAt: new Date() })
+        .where(eq(platformStateSnapshots.snapshotKey, "main"));
+    } else {
+      await sqlDb.insert(platformStateSnapshots).values({
+        snapshotKey: "main",
+        payloadJson: payload,
+      });
+    }
+  } catch (err) {
+    console.warn("[Snapshot] SQL save skipped/failed:", err);
+  }
+}
+
+export async function flushPlatformSnapshotToSql(serializedJson?: string): Promise<void> {
+  if (serializedJson) {
+    latestSerializedSnapshot = serializedJson;
+  }
+  if (snapshotTimer) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+  const payload = latestSerializedSnapshot;
+  if (!payload) return;
+  snapshotWriteInFlight = writePlatformSnapshotNow(payload);
+  await snapshotWriteInFlight;
+}
 
 export function schedulePlatformSnapshotToSql(serializedJson: string): void {
   latestSerializedSnapshot = serializedJson;
   if (snapshotTimer) clearTimeout(snapshotTimer);
-  snapshotTimer = setTimeout(async () => {
-    const payload = latestSerializedSnapshot;
-    if (!payload) return;
-    try {
-      const existing = await sqlDb
-        .select({ id: platformStateSnapshots.id })
-        .from(platformStateSnapshots)
-        .where(eq(platformStateSnapshots.snapshotKey, "main"));
-      if (existing.length > 0) {
-        await sqlDb
-          .update(platformStateSnapshots)
-          .set({ payloadJson: payload, updatedAt: new Date() })
-          .where(eq(platformStateSnapshots.snapshotKey, "main"));
-      } else {
-        await sqlDb.insert(platformStateSnapshots).values({
-          snapshotKey: "main",
-          payloadJson: payload,
-        });
-      }
-    } catch (err) {
-      console.warn("[Snapshot] SQL save skipped/failed:", err);
-    }
-  }, 800);
+  snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    void writePlatformSnapshotNow(latestSerializedSnapshot);
+  }, 250);
 }
 
 export async function loadPlatformSnapshotFromSql(): Promise<string | null> {

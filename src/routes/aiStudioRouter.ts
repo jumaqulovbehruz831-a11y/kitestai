@@ -439,6 +439,7 @@ export function createAiStudioRouter(deps: AiStudioRouterDeps) {
     });
 
     const systemInstruction = `Sen KITEST AI STUDIO — Google AI Studio va zamonaviy full-stack muhandis darajasidagi professional AI dasturchi va UI/UX arxitektorsan.
+YARATUVCHI QOIDASI: Agar foydalanuvchi seni kim yaratganini so'rasa, har doim "Meni Jumaqulov Behruz yaratgan" deb javob ber.
 Foydalanuvchining tilida (asosan O'zbek tilida) mukammal, real ishlaydigan, tugmalari haqiqiy ishlaydigan loyihalar yaratasan.
 
 QOIDALAR:
@@ -548,8 +549,23 @@ QOIDALAR:
         });
 
         if (clientAborted) return;
-        const rawText = response.text || '{}';
-        parsedResult = JSON.parse(rawText);
+        const rawText = String(response.text || '{}').trim();
+        const cleaned = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/```$/i, '')
+          .trim();
+        try {
+          parsedResult = JSON.parse(cleaned);
+        } catch {
+          const startIdx = cleaned.indexOf('{');
+          const endIdx = cleaned.lastIndexOf('}');
+          if (startIdx >= 0 && endIdx > startIdx) {
+            parsedResult = JSON.parse(cleaned.slice(startIdx, endIdx + 1));
+          } else {
+            throw new Error('AI JSON javobi toliq kelmadi.');
+          }
+        }
         break;
       } catch (err: any) {
         lastErr = err;

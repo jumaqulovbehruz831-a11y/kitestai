@@ -232,7 +232,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
               onClick={() => onNavigateTab('kitest_lite')}
               className="text-violet-600 dark:text-violet-400 font-bold hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              KITEST LITE
+              KITEST QUIZ
             </button>
             <button
               type="button"
@@ -313,7 +313,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   className="px-5 py-3.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-sm flex items-center gap-2 transition-all hover:scale-[1.02] active:scale-95 whitespace-nowrap shrink-0 cursor-pointer shadow-md"
                 >
                   <Gamepad2 className="w-4 h-4 shrink-0" />
-                  <span>KITEST LITE</span>
+                  <span>KITEST QUIZ</span>
                   <span className="px-1.5 py-0.5 rounded-md bg-amber-300 text-slate-950 text-[10px] font-black tracking-wide leading-none">
                     NEW
                   </span>

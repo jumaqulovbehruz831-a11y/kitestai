@@ -29,6 +29,7 @@ export const users = pgTable('users', {
   totalScore: integer('total_score').notNull().default(0),
   coins: integer('coins').notNull().default(0),
   stars: integer('stars').notNull().default(0),
+  profileJson: text('profile_json').notNull().default('{}'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
@@ -472,5 +473,63 @@ export const quizTournamentEntriesRelations = relations(quizTournamentEntries, (
     references: [quizTournaments.id],
   }),
 }));
+
+export const books3d = pgTable('books_3d', {
+  id: serial('id').primaryKey(),
+  bookKey: text('book_key').notNull().unique(),
+  slug: text('slug').notNull().unique(),
+  title: text('title').notNull(),
+  subject: text('subject').notNull().default('Umumiy fanlar'),
+  authorName: text('author_name').notNull().default('Behruz Jumaqulov'),
+  authorEmail: text('author_email').notNull().default(''),
+  coverColor: text('cover_color').notNull().default('from-sky-600 via-indigo-700 to-slate-900'),
+  coverSubtitle: text('cover_subtitle').notNull().default('KITEST 3D DARSLIK'),
+  description: text('description').notNull().default(''),
+  pagesJson: text('pages_json').notNull().default('[]'),
+  viewsCount: integer('views_count').notNull().default(0),
+  likesJson: text('likes_json').notNull().default('[]'),
+  isPublic: boolean('is_public').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const videoCourses = pgTable('video_courses', {
+  id: serial('id').primaryKey(),
+  courseKey: text('course_key').notNull().unique(),
+  title: text('title').notNull(),
+  subject: text('subject').notNull().default('Umumiy fanlar'),
+  description: text('description').notNull().default(''),
+  authorId: text('author_id').notNull().default('admin'),
+  authorName: text('author_name').notNull().default('KITEST Ustoz'),
+  authorEmail: text('author_email').notNull().default(''),
+  authorAvatarUrl: text('author_avatar_url').notNull().default(''),
+  lessonsJson: text('lessons_json').notNull().default('[]'),
+  commentsJson: text('comments_json').notNull().default('[]'),
+  enrolledUserIdsJson: text('enrolled_user_ids_json').notNull().default('[]'),
+  pendingUserIdsJson: text('pending_user_ids_json').notNull().default('[]'),
+  completedUserIdsJson: text('completed_user_ids_json').notNull().default('[]'),
+  attachedTestId: text('attached_test_id').notNull().default(''),
+  requiresApproval: boolean('requires_approval').notNull().default(false),
+  viewsCount: integer('views_count').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const kitestgramMessages = pgTable('kitestgram_messages', {
+  id: serial('id').primaryKey(),
+  msgKey: text('msg_key').notNull().unique(),
+  roomId: text('room_id').notNull().default('global'),
+  senderId: text('sender_id').notNull(),
+  senderName: text('sender_name').notNull(),
+  senderUsername: text('sender_username').notNull().default('user'),
+  senderRole: text('sender_role').notNull().default('user'),
+  senderAvatarUrl: text('sender_avatar_url').notNull().default(''),
+  recipientId: text('recipient_id').notNull().default(''),
+  text: text('text').notNull().default(''),
+  payloadJson: text('payload_json').notNull().default('{}'),
+  isPinned: boolean('is_pinned').notNull().default(false),
+  isAi: boolean('is_ai').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow(),
+});
 
 

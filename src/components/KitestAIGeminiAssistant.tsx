@@ -482,14 +482,23 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<number | null>(null);
   const [enabledMemoryCount, setEnabledMemoryCount] = useState<number>(0);
-  const [messages, setMessages] = useState<ChatMessageItem[]>([
-    {
-      id: 'msg_welcome',
-      role: 'model',
-      text: `Assalomu alaykum, **${currentUser?.name || "Foydalanuvchi"}**! Men **KITEST AI Studio** yordamchisiman.\n\nHar qanday savol bering yoki chap menyudan **Website / App / Game / Code Builder** ga o'tib to'liq loyihalar yarating.`,
-      timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessageItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('kitest_studio_chat_history_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return [
+      {
+        id: 'msg_welcome',
+        role: 'model',
+        text: `Assalomu alaykum, **${currentUser?.name || "Foydalanuvchi"}**! Men **KITEST AI Studio** yordamchisiman (yaratuvchi: **Jumaqulov Behruz**).\n\nHar qanday savol bering yoki chap menyudan **Website / App / Game / Code Builder** ga o'tib to'liq loyihalar yarating.`,
+        timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
+      },
+    ];
+  });
   const [chatInput, setChatInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
@@ -498,6 +507,12 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('kitest_studio_chat_history_v1', JSON.stringify(messages.slice(-40)));
+    } catch {}
+  }, [messages]);
 
   useEffect(() => {
     if (initialPrompt) {
@@ -951,49 +966,80 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
     try {
       const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/ai/chat-stream', {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          conversationId: activeConversationId,
-          message: q,
-          useRag: true,
-          history: messages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
-          userName: currentUser?.name || "Foydalanuvchi",
-          attachment: attachCopy
-            ? { name: attachCopy.name, mimeType: attachCopy.mimeType, base64Data: attachCopy.base64Data }
-            : undefined,
-        }),
-      });
-      if (!res.ok || !res.body) throw new Error('AI chat xatosi');
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buf = '';
+      const historyPayload = messages
+        .filter((m) => m.id !== 'msg_welcome')
+        .slice(-8)
+        .map((m) => ({ role: m.role, text: m.text }));
       let acc = '';
       let nextConvId = activeConversationId;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const blocks = buf.split('\n\n');
-        buf = blocks.pop() || '';
-        for (const blk of blocks) {
-          for (const line of blk.split('\n')) {
-            if (!line.startsWith('data: ')) continue;
-            try {
-              const evt = JSON.parse(line.slice(6));
-              if (evt.conversationId) nextConvId = evt.conversationId;
-              if (evt.type === 'delta') {
-                acc += evt.text || '';
-                setStreamingText(acc);
-              } else if (evt.type === 'done') {
-                acc = evt.answer || acc;
+      let streamOk = false;
+
+      try {
+        const res = await fetch('/api/ai/chat-stream', {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            conversationId: activeConversationId,
+            message: q,
+            useRag: true,
+            history: historyPayload,
+            userName: currentUser?.name || "Foydalanuvchi",
+            attachment: attachCopy
+              ? { name: attachCopy.name, mimeType: attachCopy.mimeType, base64Data: attachCopy.base64Data }
+              : undefined,
+          }),
+        });
+        if (res.ok && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buf = '';
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const blocks = buf.split('\n\n');
+            buf = blocks.pop() || '';
+            for (const blk of blocks) {
+              for (const line of blk.split('\n')) {
+                if (!line.startsWith('data: ')) continue;
+                try {
+                  const evt = JSON.parse(line.slice(6));
+                  if (evt.conversationId) nextConvId = evt.conversationId;
+                  if (evt.type === 'delta') {
+                    acc += evt.text || '';
+                    setStreamingText(acc);
+                  } else if (evt.type === 'done') {
+                    acc = evt.answer || acc;
+                  }
+                } catch {}
               }
-            } catch {}
+            }
           }
+          if (acc.trim()) streamOk = true;
         }
+      } catch (streamErr: any) {
+        if (streamErr?.name === 'AbortError') throw streamErr;
       }
+
+      if (!streamOk) {
+        const fallbackRes = await fetch('/api/ai/ask-gemini', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: q || (attachCopy ? `${attachCopy.name} faylini tahlil qil` : ''),
+            history: historyPayload,
+            userName: currentUser?.name || "Foydalanuvchi",
+          }),
+        });
+        const fallbackData = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok) {
+          throw new Error(fallbackData.error || 'AI javob berishda xatolik.');
+        }
+        acc = String(fallbackData.answer || 'Javob tayyorlandi.');
+      }
+
       if (nextConvId) setActiveConversationId(nextConvId);
       setMessages((p) => [
         ...p,

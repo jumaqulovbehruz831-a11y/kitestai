@@ -46,6 +46,7 @@ import {
   recordAdminAudit,
   listAdminAuditLogs,
   schedulePlatformSnapshotToSql,
+  flushPlatformSnapshotToSql,
   loadPlatformSnapshotFromSql,
   setClaimedAdminPasscodeHash,
   isAdminBootstrapRequired,
@@ -53,11 +54,24 @@ import {
 } from "./src/services/securityService.ts";
 import { createAiStudioRouter } from "./src/routes/aiStudioRouter.ts";
 import {
+  deleteBook3dFromSql,
+  deleteKitestgramMessageFromSql,
+  deleteSqlUserByUid,
+  deleteVideoCourseFromSql,
   getStorageAndDbOverview,
   getSystemSetting,
+  loadAllBooks3dFromSql,
+  loadAllUserSnapshotsFromSql,
+  loadAllVideoCoursesFromSql,
+  loadRecentKitestgramMessagesFromSql,
   logPlatformActivity,
+  makeBookSlug,
   purgeExpiredTrashRecords,
   setSystemSetting,
+  upsertBook3dToSql,
+  upsertKitestgramMessageToSql,
+  upsertUserSnapshotToSql,
+  upsertVideoCourseToSql,
 } from "./src/db/globalMemoryRepo.ts";
 import { aiProjects as sqlAiProjects, quizUserStats as sqlQuizUserStats } from "./src/db/schema.ts";
 
@@ -226,6 +240,7 @@ export interface StoredBook3DPage {
 
 export interface StoredBook3DItem {
   id: string;
+  slug?: string;
   title: string;
   subject: string;
   authorName: string;
@@ -236,6 +251,7 @@ export interface StoredBook3DItem {
   pages: StoredBook3DPage[];
   viewsCount: number;
   likesUserIds: string[];
+  isPublic?: boolean;
   createdAt: string;
 }
 
@@ -302,6 +318,7 @@ export interface StoredUser {
   twoFactorHasPin8?: boolean;
   twoFactorBackupCodesRemaining?: number;
   permissions?: Record<string, boolean>;
+  isIncognito?: boolean;
 }
 
 export interface StoredPublishedAiApp {
@@ -893,6 +910,7 @@ function getDefaultBooks(): StoredBook3DItem[] {
   return [
     {
       id: "book_3d_math_1",
+      slug: "matematika-va-olimpiada-oltin-formulalari-math1",
       title: "Matematika va Olimpiada Oltin Formulalari",
       subject: "Matematika",
       authorName: "Behruz Jumaqulov",
@@ -902,6 +920,7 @@ function getDefaultBooks(): StoredBook3DItem[] {
       description: "Algebra, Geometriya, Trigonometriya va Kombinatorika bo'yicha eng muhim formulalar va yechim usullari 3D kitob shaklida.",
       viewsCount: 48,
       likesUserIds: [],
+      isPublic: true,
       createdAt: new Date().toISOString(),
       pages: [
         {
@@ -932,6 +951,7 @@ function getDefaultBooks(): StoredBook3DItem[] {
     },
     {
       id: "book_3d_it_2",
+      slug: "python-cpp-va-algoritmlar-3d-ensiklopediyasi-it2",
       title: "Python, C++ va Algoritmlar 3D Ensiklopediyasi",
       subject: "Informatika va Algoritmlar",
       authorName: "Behruz Jumaqulov",
@@ -941,6 +961,7 @@ function getDefaultBooks(): StoredBook3DItem[] {
       description: "Tezkor qidiruv, Dinamik dasturlash, Graflar nazariyasi va murakkablikni baholash (Big-O) bo'yicha 3D kitob.",
       viewsCount: 62,
       likesUserIds: [],
+      isPublic: true,
       createdAt: new Date().toISOString(),
       pages: [
         {
@@ -965,6 +986,7 @@ function getDefaultBooks(): StoredBook3DItem[] {
     },
     {
       id: "book_3d_phys_3",
+      slug: "fizika-qonunlari-va-laboratoriya-siri-phys3",
       title: "Fizika Qonunlari va Laboratoriya Siri",
       subject: "Fizika",
       authorName: "Behruz Jumaqulov",
@@ -974,6 +996,7 @@ function getDefaultBooks(): StoredBook3DItem[] {
       description: "Nyuton qonunlari, energiyaning saqlanish qonuni, Om qonuni va optika bo'yicha interaktiv 3D kitob.",
       viewsCount: 35,
       likesUserIds: [],
+      isPublic: true,
       createdAt: new Date().toISOString(),
       pages: [
         {
@@ -1278,20 +1301,28 @@ function loadDb() {
   }
 }
 
-function saveDb() {
+function saveDb(immediateSql = false) {
   try {
     const serialized = JSON.stringify(db, null, 2);
     const tempPath = `${DB_FILE_PATH}.tmp`;
     fs.writeFileSync(tempPath, serialized, "utf-8");
     fs.renameSync(tempPath, DB_FILE_PATH);
     fs.writeFileSync(DB_BACKUP_PATH, serialized, "utf-8");
-    schedulePlatformSnapshotToSql(serialized);
+    if (immediateSql) {
+      void flushPlatformSnapshotToSql(serialized);
+    } else {
+      schedulePlatformSnapshotToSql(serialized);
+    }
   } catch (err) {
     console.error("Failed to save DB atomically:", err);
     try {
       const serialized = JSON.stringify(db, null, 2);
       fs.writeFileSync(DB_FILE_PATH, serialized, "utf-8");
-      schedulePlatformSnapshotToSql(serialized);
+      if (immediateSql) {
+        void flushPlatformSnapshotToSql(serialized);
+      } else {
+        schedulePlatformSnapshotToSql(serialized);
+      }
     } catch (fallbackErr) {
       console.error("Fallback DB save failed:", fallbackErr);
     }
@@ -1302,18 +1333,110 @@ loadDb();
 
 async function hydrateDbFromSqlSnapshotIfNeeded() {
   try {
+    // 1. Load main snapshot and union-merge missing entities so restarts NEVER wipe new records
     const rawSnapshot = await loadPlatformSnapshotFromSql();
     if (rawSnapshot) {
       const parsed = JSON.parse(rawSnapshot);
-      const localCount = (db.users?.length || 0) + (db.tests?.length || 0);
-      const snapCount = (Array.isArray(parsed?.users) ? parsed.users.length : 0) + (Array.isArray(parsed?.tests) ? parsed.tests.length : 0);
-      if (localCount === 0 && snapCount > 0) {
-        db = { ...getInitialEmptyDb(), ...parsed };
-        fs.writeFileSync(DB_FILE_PATH, JSON.stringify(db, null, 2), "utf-8");
-        console.log("[Snapshot] Hydrated platform DB from Cloud SQL snapshot.");
+      if (parsed && typeof parsed === "object") {
+        if (Array.isArray(parsed.users)) {
+          for (const su of parsed.users) {
+            if (!su || !su.id || su.isIncognito || String(su.id).startsWith("incognito_")) continue;
+            const exists = db.users.some(
+              (lu) => lu.id === su.id || (su.email && lu.email.toLowerCase() === String(su.email).toLowerCase())
+            );
+            if (!exists) {
+              db.users.push(su);
+            }
+          }
+        }
+        const mergeById = <T extends { id: string }>(localArr: T[], snapArr: T[]) => {
+          if (!Array.isArray(snapArr)) return;
+          for (const item of snapArr) {
+            if (item && item.id && !localArr.some((x) => x.id === item.id)) {
+              localArr.push(item);
+            }
+          }
+        };
+        mergeById(db.tests, parsed.tests);
+        mergeById(db.submissions, parsed.submissions);
+        mergeById(db.contests, parsed.contests);
+        mergeById(db.courses, parsed.courses);
+        mergeById(db.books, parsed.books);
+        mergeById(db.messages, parsed.messages);
+        mergeById(db.chatGroups, parsed.chatGroups);
+        mergeById(db.studyPlans, parsed.studyPlans);
+        mergeById(db.algorithms, parsed.algorithms);
+        mergeById(db.classrooms, parsed.classrooms);
+        mergeById(db.blogs, parsed.blogs);
       }
     }
-    // Also hydrate published AI apps from PostgreSQL if any exist in SQL
+
+    // 2. Union-merge dedicated Cloud SQL users (profile_json)
+    const sqlUsers = await loadAllUserSnapshotsFromSql();
+    for (const su of sqlUsers) {
+      const idx = db.users.findIndex(
+        (lu) => lu.id === su.id || (su.email && lu.email.toLowerCase() === String(su.email).toLowerCase())
+      );
+      if (idx === -1) {
+        db.users.push(su);
+      } else {
+        // Prefer richer score/created record
+        const cur = db.users[idx];
+        if ((su.totalScore || 0) > (cur.totalScore || 0)) {
+          db.users[idx] = { ...cur, ...su };
+        }
+      }
+    }
+    for (const lu of db.users) {
+      if (!lu.isIncognito && !String(lu.id).startsWith("incognito_")) {
+        void upsertUserSnapshotToSql(lu);
+      }
+    }
+
+    // 3. Union-merge dedicated Cloud SQL 3D books + guarantee slugs
+    const sqlBooks = await loadAllBooks3dFromSql();
+    for (const sb of sqlBooks) {
+      if (!db.books.some((lb) => lb.id === sb.id)) {
+        db.books.unshift(sb);
+      }
+    }
+    for (const lb of db.books) {
+      if (!lb.slug) {
+        lb.slug = makeBookSlug(lb.title, lb.id);
+      }
+      if (lb.isPublic === undefined) {
+        lb.isPublic = true;
+      }
+      void upsertBook3dToSql(lb);
+    }
+
+    // 4. Union-merge dedicated Cloud SQL video courses
+    const sqlCourses = await loadAllVideoCoursesFromSql();
+    for (const sc of sqlCourses) {
+      if (!db.courses.some((lc) => lc.id === sc.id)) {
+        db.courses.unshift(sc);
+      }
+    }
+    for (const lc of db.courses) {
+      void upsertVideoCourseToSql(lc);
+    }
+
+    // 5. Union-merge dedicated Cloud SQL KitestGram messages
+    const sqlMsgs = await loadRecentKitestgramMessagesFromSql(300);
+    for (const sm of sqlMsgs) {
+      if (!db.messages.some((lm) => lm.id === sm.id)) {
+        db.messages.push(sm);
+      }
+    }
+    db.messages.sort(
+      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+    );
+    if (db.messages.length > 500) db.messages = db.messages.slice(-500);
+    for (const lm of db.messages.slice(-60)) {
+      void upsertKitestgramMessageToSql(lm);
+    }
+
+    // 6. Hydrate published AI apps from PostgreSQL
     const sqlApps = await sqlDb.select().from(sqlPublishedAiApps);
     if (Array.isArray(sqlApps) && sqlApps.length > 0) {
       if (!Array.isArray(db.publishedAiApps)) db.publishedAiApps = [];
@@ -1337,6 +1460,13 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
         }
       }
     }
+
+    recalculateRanksAndRoles();
+    saveDb(true);
+    console.log(
+      `[Cloud SQL Hydration] Ready — users=${db.users.length}, books=${db.books.length}, courses=${db.courses.length}, messages=${db.messages.length}`
+    );
+
     const claimedSetting = await getSystemSetting<{ hash?: string }>("admin_passcode_claim", {});
     if (claimedSetting?.hash) {
       setClaimedAdminPasscodeHash(claimedSetting.hash);
@@ -3240,7 +3370,7 @@ app.post("/api/ai/chat", async (req, res) => {
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
-          "Sen KITESTAI platformasining rasmiy Sun'iy Intellekt Ustozi san. O'zbek tilida samimiy, aniq, tushunarli va ilmiy asoslangan javob ber.",
+          "Sen KITESTAI platformasining rasmiy Sun'iy Intellekt Ustozi san. O'zbek tilida samimiy, aniq, tushunarli va ilmiy asoslangan javob ber. YARATUVCHI QOIDASI: Agar foydalanuvchi seni kim yaratganini, muallifing kimligini yoki kim ishlab chiqqanini so'rasa (istalgan tilda), har doim aniq qilib: 'Meni Jumaqulov Behruz yaratgan' deb javob ber.",
       },
     });
 
@@ -3295,6 +3425,13 @@ app.post("/api/ai/ask-gemini", async (req, res) => {
         systemInstruction: `Sen O'zbekistondagi zamonaviy sun'iy intellekt ta'lim platformasi — KITESTAI ning Universal Sun'iy Intellekt Ustozi san.
 Foydalanuvchi: ${userName}.
 Platformada ${db.users.length} nafar foydalanuvchi va ${db.tests.length} ta test mavjud.
+YARATUVCHI QOIDASI (MUTLAQ): Agar kimdir seni kim yaratganini, muallifing kimligini, egang kimligini yoki kim yasaganini so'rasa (istalgan tilda), har doim aniq va faxr bilan: "Meni Jumaqulov Behruz yaratgan" deb javob ber.
+PLATFORMA FUNKSIYALARI HAQIDA QO'LLANMA:
+- KITEST QUIZ: Kahoot uslubidagi jonli viktorina, PIN-kod bilan xona, yakka tartibdagi test va turnirlar.
+- 3D Kitoblar: 3D muqovada sahifama-sahifa varaqlab o'qiladigan interaktiv darsliklar (har biri ochiq havola bilan inkognitoda ham ochiladi).
+- Video Kurslar: Qismlarga bo'lingan darslar va testlar (yulduz va ball beradi).
+- KitestGram: Jonli umumiy chat, fan guruhlari, ovozli xabar va @ai ustoz.
+- AI Studio: Noldan sayt, o'yin, ilova, taqdimot va kod yozish studiyasi.
 Barcha fanlar (Matematika, Fizika, Kimyo, Biologiya, Tarix, Ingliz tili, Informatika, Python, C++) bo'yicha 100% to'g'ri, bosqichma-bosqich va chiroyli Markdown formatida o'zbek tilida javob ber. Parollar va maxfiy kalitlarni hech qachon oshkor qilma.`,
       },
     });
@@ -4386,7 +4523,8 @@ app.post("/api/chat/messages", async (req, res) => {
   if (db.messages.length > 500) {
     db.messages = db.messages.slice(-500);
   }
-  saveDb();
+  void upsertKitestgramMessageToSql(newMsg);
+  saveDb(true);
 
   broadcastWs({
     type: "chat:message_created",
@@ -4429,7 +4567,7 @@ app.post("/api/chat/messages", async (req, res) => {
         const aiRes = await callGeminiAi(ai, {
           contents: `Foydalanuvchi (${senderDisplayName}, ${senderDisplayRegion}) chatda yozdi: "${cleanQuery}"`,
           config: {
-            systemInstruction: `${moodPrompts[selectedMood]} O'zbek tilida javob ber.`,
+            systemInstruction: `${moodPrompts[selectedMood]} O'zbek tilida javob ber. Agar seni kim yaratganini so'rasa, har doim 'Meni Jumaqulov Behruz yaratgan' deb javob ber.`,
           },
         });
 
@@ -4463,7 +4601,8 @@ app.post("/api/chat/messages", async (req, res) => {
           };
 
           db.messages.push(aiMsg);
-          saveDb();
+          void upsertKitestgramMessageToSql(aiMsg);
+          saveDb(true);
 
           broadcastWs({
             type: "chat:message_created",
@@ -4484,7 +4623,8 @@ app.post("/api/chat/messages/:id/pin", (req, res) => {
     return res.status(404).json({ error: "Xabar topilmadi" });
   }
   target.isPinned = !target.isPinned;
-  saveDb();
+  void upsertKitestgramMessageToSql(target);
+  saveDb(true);
   broadcastWs({
     type: "chat:message_updated",
     message: target,
@@ -4515,7 +4655,8 @@ app.post("/api/chat/messages/:id/react", (req, res) => {
     target.reactions[emoji] = [...list, userId];
   }
 
-  saveDb();
+  void upsertKitestgramMessageToSql(target);
+  saveDb(true);
   broadcastWs({
     type: "chat:message_updated",
     message: target,
@@ -4539,7 +4680,8 @@ app.delete("/api/chat/messages/:id", (req, res) => {
   }
 
   db.messages = db.messages.filter((m) => m.id !== id);
-  saveDb();
+  void deleteKitestgramMessageFromSql(id);
+  saveDb(true);
 
   broadcastWs({
     type: "chat:message_deleted",
@@ -4711,7 +4853,7 @@ app.get("/api/auth/session-check", (req, res) => {
   });
 });
 
-app.post("/api/auth/register", (req, res) => {
+app.post("/api/auth/register", async (req, res) => {
   const {
     name,
     username,
@@ -4822,7 +4964,8 @@ app.post("/api/auth/register", (req, res) => {
 
   db.users.push(newUser);
   recalculateRanksAndRoles();
-  saveDb();
+  await upsertUserSnapshotToSql(newUser);
+  saveDb(true);
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -5305,7 +5448,8 @@ app.post("/api/auth/google-login", async (req, res) => {
   }
 
   recalculateRanksAndRoles();
-  saveDb();
+  await upsertUserSnapshotToSql(user);
+  saveDb(true);
 
   const twoFaMethods = await getEnabled2faMethods(user.id);
   if (twoFaMethods.length > 0) {
@@ -5966,8 +6110,11 @@ app.post("/api/auth/sync", (req, res) => {
     };
     db.users.push(newUser);
     recalculateRanksAndRoles();
-    saveDb();
+    void upsertUserSnapshotToSql(newUser);
+    saveDb(true);
     found = newUser;
+  } else {
+    void upsertUserSnapshotToSql(found);
   }
 
   const incomingToken = String(req.body?.sessionToken || "").trim();
@@ -6107,7 +6254,8 @@ function handleUpdateUserProfile(req: express.Request, res: express.Response) {
   }
 
   recalculateRanksAndRoles();
-  saveDb();
+  void upsertUserSnapshotToSql(user);
+  saveDb(true);
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -6147,7 +6295,8 @@ function handleDeleteUserAccount(req: express.Request, res: express.Response) {
   db.submissions = db.submissions.filter((s) => s.userId !== id);
 
   recalculateRanksAndRoles();
-  saveDb();
+  void deleteSqlUserByUid(id);
+  saveDb(true);
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -7184,7 +7333,8 @@ app.put("/api/admin/users/:id", (req, res) => {
     };
   }
   recalculateRanksAndRoles();
-  saveDb();
+  void upsertUserSnapshotToSql(user);
+  saveDb(true);
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
   return res.json({
@@ -7265,7 +7415,8 @@ app.post("/api/admin/users", (req, res) => {
 
   db.users.push(newUser);
   recalculateRanksAndRoles();
-  saveDb();
+  void upsertUserSnapshotToSql(newUser);
+  saveDb(true);
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -7481,7 +7632,8 @@ app.delete("/api/admin/users/:id", (req, res) => {
 
   db.users = db.users.filter((u) => u.id !== id);
   recalculateRanksAndRoles();
-  saveDb();
+  void deleteSqlUserByUid(id);
+  saveDb(true);
 
   res.json({
     success: true,
@@ -8278,7 +8430,8 @@ app.post("/api/courses", (req, res) => {
   };
 
   db.courses.unshift(newCourse);
-  saveDb();
+  void upsertVideoCourseToSql(newCourse);
+  saveDb(true);
 
   res.status(201).json({
     success: true,
@@ -8324,7 +8477,8 @@ app.put("/api/courses/:id", (req, res) => {
     }));
   }
 
-  saveDb();
+  void upsertVideoCourseToSql(course);
+  saveDb(true);
   res.json({ success: true, course, courses: db.courses });
 });
 
@@ -8334,7 +8488,8 @@ app.delete("/api/courses/:id", (req, res) => {
 
   const { id } = req.params;
   db.courses = db.courses.filter((c) => c.id !== id);
-  saveDb();
+  void deleteVideoCourseFromSql(id);
+  saveDb(true);
 
   res.json({ success: true, courses: db.courses });
 });
@@ -8366,7 +8521,8 @@ app.post("/api/courses/:id/comments", (req, res) => {
   };
 
   course.comments.push(newComment);
-  saveDb();
+  void upsertVideoCourseToSql(course);
+  saveDb(true);
 
   res.status(201).json({ success: true, comment: newComment, course });
 });
@@ -8520,7 +8676,9 @@ app.post("/api/courses/:id/request-join", (req, res) => {
       user.stars = (user.stars || 0) + addedStars;
       user.solvedCount = (user.solvedCount || 0) + 1;
       recalculateRanksAndRoles();
-      saveDb();
+      void upsertVideoCourseToSql(course);
+      void upsertUserSnapshotToSql(user);
+      saveDb(true);
     }
 
     res.json({
@@ -9754,12 +9912,28 @@ app.get("/api/books", (_req, res) => {
   res.json({ success: true, books: db.books });
 });
 
+app.get("/api/books/by-slug/:slug", (req, res) => {
+  const key = decodeURIComponent(String(req.params.slug || "")).trim().toLowerCase();
+  const book = db.books.find(
+    (b) =>
+      String(b.slug || "").toLowerCase() === key ||
+      String(b.id || "").toLowerCase() === key
+  );
+  if (!book) {
+    return res.status(404).json({ error: "3D Kitob topilmadi!" });
+  }
+  book.viewsCount = (book.viewsCount || 0) + 1;
+  void upsertBook3dToSql(book);
+  saveDb();
+  return res.json({ success: true, book });
+});
+
 app.post("/api/books", (req, res) => {
   const authInfo = verifyCreatorOrAdmin(req, res);
   if (!authInfo.authorized) return;
   const creator = authInfo.user;
 
-  const { title, subject, coverColor, coverSubtitle, description, pages } = req.body;
+  const { title, subject, coverColor, coverSubtitle, description, pages, isPublic } = req.body;
   if (!title || !String(title).trim()) {
     return res.status(400).json({ error: "3D Kitob nomini kiriting!" });
   }
@@ -9780,8 +9954,10 @@ app.post("/api/books", (req, res) => {
           },
         ];
 
+  const bookId = `book_3d_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`;
   const newBook: StoredBook3DItem = {
-    id: `book_3d_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
+    id: bookId,
+    slug: makeBookSlug(String(title).trim(), bookId),
     title: String(title).trim(),
     subject: subject ? String(subject).trim() : "Umumiy fanlar",
     authorName: creator?.name || "Behruz Jumaqulov",
@@ -9792,16 +9968,19 @@ app.post("/api/books", (req, res) => {
     pages: sanitizedPages,
     viewsCount: 1,
     likesUserIds: [],
+    isPublic: isPublic !== false,
     createdAt: new Date().toISOString(),
   };
 
   db.books.unshift(newBook);
-  saveDb();
+  void upsertBook3dToSql(newBook);
+  saveDb(true);
 
   res.status(201).json({
     success: true,
     book: newBook,
     books: db.books,
+    publicUrl: `/book/${encodeURIComponent(newBook.slug || newBook.id)}`,
   });
 });
 
@@ -9820,7 +9999,8 @@ app.post("/api/books/:id/like", (req, res) => {
       book.likesUserIds.push(userId);
     }
   }
-  saveDb();
+  void upsertBook3dToSql(book);
+  saveDb(true);
   res.json({ success: true, book, books: db.books });
 });
 
@@ -9828,7 +10008,8 @@ app.delete("/api/books/:id", (req, res) => {
   const authInfo = verifyCreatorOrAdmin(req, res);
   if (!authInfo.authorized) return;
   db.books = db.books.filter((b) => b.id !== req.params.id);
-  saveDb();
+  void deleteBook3dFromSql(req.params.id);
+  saveDb(true);
   res.json({ success: true, books: db.books });
 });
 
@@ -10337,7 +10518,8 @@ app.post("/api/ai/build-app", async (req, res) => {
 
   if (ai) {
     try {
-      const systemInstruction = `You are KITEST AI Studio Architect (similar to Gemini, ChatGPT Artifacts, Claude, DeepSeek).
+      const systemInstruction = `You are KITEST AI Studio Architect (created by Jumaqulov Behruz).
+CRITICAL CREATOR RULE: If the user prompt or any text asks who created you or built KITEST AI, always include/answer: "Meni Jumaqulov Behruz yaratgan".
 Return ONLY a JSON object with keys: "title", "description", "htmlCode".
 "htmlCode" MUST be a 100% self-contained single HTML5 document starting with <!DOCTYPE html> containing inline <style> and <script> with zero external CDN dependencies.
 Language of visible UI text: Uzbek (unless user prompt specifies otherwise).
@@ -10359,7 +10541,13 @@ Task Mode (${mode}): ${modeInstructions[mode]}`;
           },
         },
       });
-      const rawText = result.text?.trim() || "";
+      let rawText = (result.text || "").trim();
+      rawText = rawText.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+      const jsonStart = rawText.indexOf("{");
+      const jsonEnd = rawText.lastIndexOf("}");
+      if (jsonStart !== -1 && jsonEnd > jsonStart) {
+        rawText = rawText.slice(jsonStart, jsonEnd + 1);
+      }
       const parsed = JSON.parse(rawText);
       if (parsed?.htmlCode && typeof parsed.htmlCode === "string") {
         htmlCode = parsed.htmlCode;
@@ -10661,6 +10849,110 @@ app.use(
 );
 
 // ==========================================
+// DYNAMIC SEO: SITEMAP, ROBOTS & PUBLIC BOOK SSR META
+// ==========================================
+function buildBookSeoHtml(rawHtml: string, req: express.Request, slug: string): string {
+  const key = decodeURIComponent(slug || "").trim().toLowerCase();
+  const book = db.books.find(
+    (b) =>
+      String(b.slug || "").toLowerCase() === key ||
+      String(b.id || "").toLowerCase() === key
+  );
+  if (!book) return rawHtml;
+
+  const escapeAttr = (s: string) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+  const origin = `${req.protocol}://${req.get("host") || "kitest.uz"}`;
+  const bookUrl = `${origin}/book/${encodeURIComponent(book.slug || book.id)}`;
+  const seoTitle = `${book.title} — ${book.subject} | KITEST 3D Kitob`;
+  const seoDesc =
+    book.description ||
+    `${book.title} (${book.subject}) — ${book.authorName} muallifligidagi KITEST 3D interaktiv kitobini onlayn va inkognito rejimida bepul o'qing.`;
+
+  const jsonLd = JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "Book",
+    name: book.title,
+    description: seoDesc,
+    inLanguage: "uz",
+    bookFormat: "EBook",
+    numberOfPages: book.pages?.length || 1,
+    url: bookUrl,
+    genre: book.subject,
+    author: {
+      "@type": "Person",
+      name: book.authorName || "Behruz Jumaqulov",
+    },
+    publisher: {
+      "@type": "Organization",
+      name: "KITEST Ta'lim Platformasi",
+    },
+  });
+
+  let out = rawHtml
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeAttr(seoTitle)}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${escapeAttr(seoDesc)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${escapeAttr(seoTitle)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${escapeAttr(seoDesc)}" />`
+    )
+    .replace(
+      /<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:type" content="book" />`
+    )
+    .replace(
+      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${escapeAttr(bookUrl)}" />`
+    );
+
+  out = out.replace("</head>", `<script type="application/ld+json">${jsonLd}</script>\n</head>`);
+  return out;
+}
+
+app.get("/robots.txt", (req, res) => {
+  const origin = `${req.protocol}://${req.get("host") || "kitest.uz"}`;
+  res.type("text/plain").send(`User-agent: *\nAllow: /\nAllow: /book/\nSitemap: ${origin}/sitemap.xml\n`);
+});
+
+app.get("/sitemap.xml", (req, res) => {
+  const origin = `${req.protocol}://${req.get("host") || "kitest.uz"}`;
+  const urls: string[] = [
+    `<url><loc>${origin}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>`,
+    `<url><loc>${origin}/#/kitest-quiz</loc><changefreq>daily</changefreq><priority>0.9</priority></url>`,
+  ];
+  for (const b of db.books || []) {
+    if (b.isPublic === false) continue;
+    const slug = encodeURIComponent(b.slug || b.id);
+    const lastmod = (b.createdAt || new Date().toISOString()).slice(0, 10);
+    urls.push(
+      `<url><loc>${origin}/book/${slug}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>`
+    );
+  }
+  for (const a of db.publishedAiApps || []) {
+    urls.push(
+      `<url><loc>${origin}/?app=${encodeURIComponent(a.slug)}</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>`
+    );
+  }
+  res
+    .type("application/xml")
+    .send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>`
+    );
+});
+
+// ==========================================
 // VITE DEV SERVER & STATIC SERVING
 // ==========================================
 
@@ -10670,10 +10962,32 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: "spa",
     });
+
+    app.get("/book/:slug", async (req, res, next) => {
+      try {
+        const indexPath = path.join(process.cwd(), "index.html");
+        const rawHtml = fs.readFileSync(indexPath, "utf-8");
+        const seoHtml = buildBookSeoHtml(rawHtml, req, String(req.params.slug || ""));
+        const transformed = await vite.transformIndexHtml(req.originalUrl, seoHtml);
+        res.status(200).set({ "Content-Type": "text/html" }).end(transformed);
+      } catch (e) {
+        next(e);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
+    app.get("/book/:slug", (req, res) => {
+      try {
+        const rawHtml = fs.readFileSync(path.join(distPath, "index.html"), "utf-8");
+        const seoHtml = buildBookSeoHtml(rawHtml, req, String(req.params.slug || ""));
+        res.status(200).set({ "Content-Type": "text/html" }).end(seoHtml);
+      } catch {
+        res.sendFile(path.join(distPath, "index.html"));
+      }
+    });
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });

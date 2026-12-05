@@ -216,10 +216,26 @@ const AVATAR_COLORS = [
 const AVATAR_ACCESSORIES = ['👑', '⚡', '🎓', '🔥', ''];
 
 const KAHOOT_OPTIONS_STYLE = [
-  { bg: 'bg-[#E21B3C] hover:bg-[#c81533]', shape: '▲', label: 'A' },
-  { bg: 'bg-[#1368CE] hover:bg-[#0f57b0]', shape: '◆', label: 'B' },
-  { bg: 'bg-[#D89E00] hover:bg-[#bd8a00]', shape: '●', label: 'C' },
-  { bg: 'bg-[#26890C] hover:bg-[#1f7309]', shape: '■', label: 'D' },
+  {
+    bg: 'bg-[#E21B3C] hover:bg-[#cf1735] border-b-[6px] border-[#9e1028]',
+    shape: '▲',
+    label: 'A',
+  },
+  {
+    bg: 'bg-[#1368CE] hover:bg-[#0f5bb8] border-b-[6px] border-[#0c458d]',
+    shape: '◆',
+    label: 'B',
+  },
+  {
+    bg: 'bg-[#D89E00] hover:bg-[#c28e00] border-b-[6px] border-[#986f00]',
+    shape: '●',
+    label: 'C',
+  },
+  {
+    bg: 'bg-[#26890C] hover:bg-[#20740a] border-b-[6px] border-[#185907]',
+    shape: '■',
+    label: 'D',
+  },
 ];
 
 const QUESTION_TYPE_LABELS: Record<QuizQuestionType, string> = {
@@ -952,9 +968,22 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   ];
 
   return (
-    <div className="min-h-screen bg-[#070a14] text-white flex flex-col">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-[#0d1224]/95 backdrop-blur-md border-b border-indigo-500/25 flex items-center justify-between gap-3">
+    <motion.div
+      initial={{ opacity: 0, scale: 0.985 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.985 }}
+      transition={{ duration: 0.25, ease: 'easeOut' }}
+      className="fixed inset-0 z-[100] overflow-y-auto bg-gradient-to-br from-[#25076b] via-[#46178f] to-[#1a054a] text-white flex flex-col"
+    >
+      {/* Subtle Kahoot Geometric Background Shapes */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden opacity-10">
+        <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-white" />
+        <div className="absolute top-1/3 -right-28 w-80 h-80 rotate-45 bg-white rounded-3xl" />
+        <div className="absolute -bottom-24 left-1/4 w-72 h-72 rounded-full border-[28px] border-white" />
+      </div>
+
+      {/* Top Kahoot Bar */}
+      <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-[#25076b]/95 backdrop-blur-md border-b border-white/15 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -965,19 +994,19 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 onExit();
               }
             }}
-            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{screen === 'hub' ? 'KITESTga qaytish' : 'Bosh sahifa'}</span>
           </button>
-          <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 to-blue-600 flex items-center justify-center">
-              <Gamepad2 className="w-5 h-5 text-white" />
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-white text-[#46178f] flex items-center justify-center shadow-[0_3px_0_rgba(0,0,0,0.2)]">
+              <Gamepad2 className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-sm font-black tracking-tight">KITEST QUIZ</div>
-              <div className="text-[11px] text-indigo-300 hidden sm:block">
-                Interaktiv jonli viktorinalar va turnirlar
+              <div className="text-base font-black tracking-tight text-white">KITEST QUIZ!</div>
+              <div className="text-[11px] text-purple-200 hidden sm:block">
+                Kahoot uslubidagi jonli viktorina arenasi
               </div>
             </div>
           </div>
@@ -986,44 +1015,53 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setScreen('join_pin')}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#46178f] hover:bg-purple-50 text-xs font-black shadow-[0_3px_0_rgba(0,0,0,0.2)] cursor-pointer"
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>PIN Kirish</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setSoundOn((s) => !s)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 cursor-pointer"
+            className="p-2 rounded-xl bg-white/15 hover:bg-white/25 cursor-pointer"
             title="Ovoz"
           >
-            {soundOn ? <Volume2 className="w-4 h-4 text-sky-400" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+            {soundOn ? <Volume2 className="w-4 h-4 text-white" /> : <VolumeX className="w-4 h-4 text-purple-300" />}
           </button>
           <button
             type="button"
             onClick={onExit}
-            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold cursor-pointer"
+            className="px-3.5 py-2 rounded-xl bg-[#E21B3C] hover:bg-[#cf1735] border-b-[3px] border-[#9e1028] text-white text-xs font-black cursor-pointer"
           >
             Chiqish
           </button>
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
-        {/* 1. 9-CARD HOME HUB */}
+      <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        {/* 1. 9-CARD KAHOOT HUB */}
         {screen === 'hub' && (
           <div className="space-y-6">
-            <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-[#1b1145] via-[#131d47] to-[#0c142c] border border-indigo-500/30 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+            <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] flex flex-col lg:flex-row lg:items-center justify-between gap-6">
               <div className="space-y-2 max-w-2xl">
-                <div className="text-xs font-bold uppercase tracking-widest text-violet-300">
-                  KITEST INTERAKTIV VIKTORINA PLATFORMASI
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] text-xs font-black uppercase tracking-wider">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>KITEST QUIZ · KAHOOT ARENA</span>
                 </div>
-                <h1 className="text-2xl sm:text-4xl font-black tracking-tight">
-                  Bilimingizni jonli bellashuvda sinang
+                <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-slate-900">
+                  O&apos;yna, bellash va g&apos;olib bo&apos;l!
                 </h1>
-                <p className="text-sm text-slate-300 leading-relaxed">
-                  6 xonali PIN-kod yoki QR orqali bir soniyada qo&apos;shiling, 5 xil savol turida
-                  o&apos;yinlar yarating yoki do&apos;stlar va AI botlar bilan turnirlarda g&apos;olib bo&apos;ling.
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  6 xonali PIN-kod yoki QR orqali hisobsiz ham darhol qo&apos;shiling, 5 xil savol turida
+                  jonli viktorinalar yarating yoki do&apos;stlar va AI botlar bilan podiumda birinchi o&apos;rinni egallang.
                 </p>
               </div>
               <div className="flex flex-wrap gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={() => setScreen('join_pin')}
-                  className="px-5 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-black inline-flex items-center gap-2 shadow-lg cursor-pointer"
+                  className="px-6 py-3.5 rounded-2xl bg-[#1368CE] hover:bg-[#0f5bb8] border-b-[5px] border-[#0c458d] active:border-b-0 active:translate-y-1 text-white text-sm font-black inline-flex items-center gap-2 cursor-pointer transition-all"
                 >
                   <QrCode className="w-4 h-4" />
                   <span>PIN-kod bilan kirish</span>
@@ -1037,7 +1075,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                     }
                     setScreen('create');
                   }}
-                  className="px-5 py-3.5 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-black inline-flex items-center gap-2 shadow-lg cursor-pointer"
+                  className="px-6 py-3.5 rounded-2xl bg-[#26890C] hover:bg-[#20740a] border-b-[5px] border-[#185907] active:border-b-0 active:translate-y-1 text-white text-sm font-black inline-flex items-center gap-2 cursor-pointer transition-all"
                 >
                   <Plus className="w-4 h-4" />
                   <span>O&apos;yin yaratish</span>
@@ -1045,7 +1083,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               </div>
             </div>
 
-            {/* 9 Feature Cards */}
+            {/* 9 Kahoot Crisp White Feature Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {HOME_CARDS.map((card, i) => {
                 const Icon = card.icon;
@@ -1054,16 +1092,16 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                     key={`${card.title}_${i}`}
                     type="button"
                     onClick={() => (card.onClick ? card.onClick() : setScreen(card.id))}
-                    className="group text-left p-5 rounded-2xl bg-[#0e1429] hover:bg-[#131b36] border border-slate-800 hover:border-indigo-500/50 transition-all flex items-start gap-4 cursor-pointer"
+                    className="group text-left p-5 rounded-2xl bg-white hover:bg-purple-50 text-slate-900 shadow-[0_6px_0_rgba(0,0,0,0.2)] hover:-translate-y-0.5 active:translate-y-0.5 transition-all flex items-start gap-4 cursor-pointer"
                   >
                     <div
-                      className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${card.accent} flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform`}
+                      className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${card.accent} flex items-center justify-center text-white shrink-0 shadow-md group-hover:scale-105 transition-transform`}
                     >
                       <Icon className="w-6 h-6" />
                     </div>
                     <div className="space-y-1">
-                      <h2 className="text-base font-extrabold text-white">{card.title}</h2>
-                      <p className="text-xs text-slate-400 leading-relaxed">{card.desc}</p>
+                      <h2 className="text-base font-black text-slate-900">{card.title}</h2>
+                      <p className="text-xs text-slate-600 leading-relaxed">{card.desc}</p>
                     </div>
                   </button>
                 );
@@ -1583,21 +1621,21 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           </form>
         )}
 
-        {/* 4. STUDENT JOIN BY PIN + EDITABLE AVATAR */}
+        {/* 4. STUDENT JOIN BY PIN + EDITABLE AVATAR (KAHOOT WHITE CARD) */}
         {screen === 'join_pin' && (
-          <div className="max-w-lg mx-auto py-8 space-y-6">
+          <div className="max-w-md mx-auto py-8 space-y-6">
             {studentStep === 'pin' ? (
               <form
                 onSubmit={handleVerifyPin}
-                className="p-6 sm:p-8 rounded-3xl bg-[#0e1429] border border-blue-500/35 space-y-5 text-center shadow-2xl"
+                className="p-7 sm:p-8 rounded-3xl bg-white text-slate-900 space-y-5 text-center shadow-[0_10px_0_rgba(0,0,0,0.28)]"
               >
-                <div className="w-16 h-16 rounded-2xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center mx-auto text-blue-400">
+                <div className="w-16 h-16 rounded-2xl bg-[#46178f] text-white flex items-center justify-center mx-auto shadow-md">
                   <QrCode className="w-8 h-8" />
                 </div>
                 <div>
-                  <h2 className="text-2xl font-black">Xonaga Kirish</h2>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Account shart emas! Ustoz bergan PIN-kodni kiriting.
+                  <h2 className="text-2xl font-black text-slate-900">KITEST QUIZ!</h2>
+                  <p className="text-xs text-slate-600 mt-1 font-medium">
+                    Account shart emas! Ustoz bergan Game PIN-kodni kiriting.
                   </p>
                 </div>
 
@@ -1606,12 +1644,12 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   inputMode="numeric"
                   value={joinPin}
                   onChange={(e) => setJoinPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="Masalan: 482910"
-                  className="w-full py-4 px-4 rounded-2xl bg-slate-950 border border-slate-700 text-center text-2xl font-black font-mono tracking-[0.25em] text-white"
+                  placeholder="Game PIN (482910)"
+                  className="w-full py-4 px-4 rounded-xl bg-slate-100 border-2 border-slate-300 focus:border-[#46178f] focus:outline-none text-center text-2xl font-black font-mono tracking-[0.22em] text-slate-900 placeholder:text-slate-400 placeholder:text-base placeholder:tracking-normal"
                 />
 
                 {joinError && (
-                  <div className="p-3 rounded-xl bg-rose-500/15 text-rose-300 text-xs font-bold">
+                  <div className="p-3 rounded-xl bg-rose-100 text-rose-700 text-xs font-bold">
                     {joinError}
                   </div>
                 )}
@@ -1619,21 +1657,21 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 <button
                   type="submit"
                   disabled={joinBusy}
-                  className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-black cursor-pointer"
+                  className="w-full py-3.5 rounded-xl bg-[#333333] hover:bg-[#1f1f1f] border-b-[5px] border-black active:border-b-0 active:translate-y-1 text-white text-base font-black cursor-pointer transition-all"
                 >
-                  {joinBusy ? 'Tekshirilmoqda...' : 'Keyingi Qadam'}
+                  {joinBusy ? 'Tekshirilmoqda...' : 'Kirish!'}
                 </button>
               </form>
             ) : (
               <form
                 onSubmit={handleJoinLiveRoom}
-                className="p-6 sm:p-8 rounded-3xl bg-[#0e1429] border border-violet-500/35 space-y-5 shadow-2xl"
+                className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 space-y-5 shadow-[0_10px_0_rgba(0,0,0,0.28)]"
               >
                 <div className="text-center">
-                  <div className="text-xs font-mono text-violet-300">
+                  <div className="text-xs font-mono font-bold text-[#46178f]">
                     PIN: {verifiedRoomMeta?.pin} · {verifiedRoomMeta?.questionsCount} savol
                   </div>
-                  <h2 className="text-xl font-black mt-1">{verifiedRoomMeta?.title}</h2>
+                  <h2 className="text-xl font-black mt-1 text-slate-900">{verifiedRoomMeta?.title}</h2>
                 </div>
 
                 {/* Live Avatar Preview */}
@@ -1657,11 +1695,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   value={studentName}
                   onChange={(e) => setStudentName(e.target.value)}
                   placeholder="Ismingiz yoki taxallusingiz *"
-                  className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-bold text-center"
+                  className="w-full px-4 py-3 rounded-xl bg-slate-100 border-2 border-slate-300 focus:border-[#46178f] focus:outline-none text-sm text-slate-900 font-bold text-center"
                 />
 
                 <div className="space-y-2">
-                  <div className="text-xs font-bold text-slate-400">Avatar tanlang:</div>
+                  <div className="text-xs font-bold text-slate-600">Avatar tanlang:</div>
                   <div className="grid grid-cols-8 gap-1.5">
                     {AVATAR_EMOJIS.map((em) => (
                       <button
@@ -1670,8 +1708,8 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                         onClick={() => setStudentAvatar((a) => ({ ...a, emoji: em }))}
                         className={`py-2 rounded-xl text-xl cursor-pointer ${
                           studentAvatar.emoji === em
-                            ? 'bg-violet-600 ring-2 ring-white'
-                            : 'bg-slate-900 hover:bg-slate-800'
+                            ? 'bg-[#46178f] text-white ring-2 ring-[#46178f]'
+                            : 'bg-slate-100 hover:bg-slate-200'
                         }`}
                       >
                         {em}
@@ -1686,7 +1724,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                           type="button"
                           onClick={() => setStudentAvatar((a) => ({ ...a, bg: col }))}
                           className={`w-7 h-7 rounded-full cursor-pointer ${
-                            studentAvatar.bg === col ? 'ring-2 ring-white scale-110' : ''
+                            studentAvatar.bg === col ? 'ring-2 ring-slate-900 scale-110' : ''
                           }`}
                           style={{ backgroundColor: col }}
                         />
@@ -1699,7 +1737,9 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                           type="button"
                           onClick={() => setStudentAvatar((a) => ({ ...a, accessory: acc }))}
                           className={`px-2 py-1 rounded-lg text-sm cursor-pointer ${
-                            studentAvatar.accessory === acc ? 'bg-violet-600' : 'bg-slate-900'
+                            studentAvatar.accessory === acc
+                              ? 'bg-[#46178f] text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                           }`}
                         >
                           {acc || '—'}
@@ -1710,7 +1750,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 </div>
 
                 {joinError && (
-                  <div className="p-3 rounded-xl bg-rose-500/15 text-rose-300 text-xs font-bold">
+                  <div className="p-3 rounded-xl bg-rose-100 text-rose-700 text-xs font-bold">
                     {joinError}
                   </div>
                 )}
@@ -1719,16 +1759,16 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setStudentStep('pin')}
-                    className="px-4 py-3 rounded-xl bg-slate-800 text-xs font-bold cursor-pointer"
+                    className="px-4 py-3 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold cursor-pointer"
                   >
                     Orqaga
                   </button>
                   <button
                     type="submit"
                     disabled={joinBusy}
-                    className="flex-1 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-black cursor-pointer"
+                    className="flex-1 py-3 rounded-xl bg-[#26890C] hover:bg-[#20740a] border-b-[4px] border-[#185907] active:border-b-0 active:translate-y-0.5 text-white text-sm font-black cursor-pointer transition-all"
                   >
-                    {joinBusy ? "Qo'shilmoqda..." : "O'yinga Qo'shilish"}
+                    {joinBusy ? "Qo'shilmoqda..." : "O'yinga Qo'shilish!"}
                   </button>
                 </div>
               </form>
@@ -1937,21 +1977,21 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               </div>
             )}
 
-            {/* Active Question or Reveal */}
+            {/* Active Question or Reveal (KAHOOT WHITE QUESTION STAGE) */}
             {(activeRoom.status === 'question' || activeRoom.status === 'reveal') && currentLiveQ && (
               <div className="space-y-5">
-                <div className="p-6 rounded-3xl bg-[#0e1429] border border-indigo-500/30 space-y-4">
+                <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-4">
                   <div className="flex items-center justify-between text-xs font-mono">
-                    <span className="text-indigo-300">
+                    <span className="px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] font-extrabold">
                       Savol {activeRoom.currentQuestionIndex + 1} / {activeRoom.questionsCount} ·{' '}
                       {QUESTION_TYPE_LABELS[currentLiveQ.questionType || 'multiple_choice']}
                     </span>
-                    <span className="px-3 py-1 rounded-xl bg-amber-500/20 text-amber-300 font-black text-base tabular-nums">
-                      {timeLeft}s
+                    <span className="w-12 h-12 rounded-full bg-[#46178f] text-white font-black text-lg flex items-center justify-center tabular-nums shadow-md">
+                      {timeLeft}
                     </span>
                   </div>
 
-                  <h3 className="text-xl sm:text-2xl font-black text-center">
+                  <h3 className="text-xl sm:text-3xl font-black text-center text-slate-900 leading-snug">
                     {currentLiveQ.text}
                   </h3>
 
@@ -1963,7 +2003,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                         activeRoom.currentQuestionIndex
                       )}
                       alt="Savol rasmi"
-                      className="max-h-60 mx-auto rounded-2xl object-cover border border-slate-700"
+                      className="max-h-64 mx-auto rounded-2xl object-cover border border-slate-200 shadow-sm"
                     />
                   )}
                 </div>
@@ -2256,19 +2296,23 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 if (!q) return null;
                 return (
                   <div className="space-y-5">
-                    <div className="p-6 rounded-3xl bg-[#0e1429] border border-indigo-500/30 space-y-3">
-                      <div className="flex justify-between text-xs font-mono text-indigo-300">
-                        <span>
+                    <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-3">
+                      <div className="flex justify-between text-xs font-mono">
+                        <span className="px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] font-extrabold">
                           {soloQuiz.title} · Savol {soloQIdx + 1}/{soloQuiz.questions.length}
                         </span>
-                        <span>{q.points} ball</span>
+                        <span className="px-3 py-1 rounded-lg bg-amber-100 text-amber-800 font-black">
+                          {q.points} ball
+                        </span>
                       </div>
-                      <h3 className="text-xl font-black">{q.text}</h3>
+                      <h3 className="text-xl sm:text-2xl font-black text-center text-slate-900">
+                        {q.text}
+                      </h3>
                       {(q.imageUrl || q.questionType === 'image_quiz') && (
                         <img
                           src={resolveQuestionVisual(q, soloQuiz.subject, soloQIdx)}
                           alt="Savol"
-                          className="max-h-56 mx-auto rounded-2xl object-cover"
+                          className="max-h-56 mx-auto rounded-2xl object-cover border border-slate-200"
                         />
                       )}
                     </div>
@@ -2811,6 +2855,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           </form>
         </div>
       )}
-    </div>
+    </motion.div>
   );
 };

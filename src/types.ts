@@ -353,6 +353,7 @@ export interface Book3DPage {
 
 export interface Book3DItem {
   id: string;
+  slug?: string;
   title: string;
   subject: string;
   authorName: string;
@@ -363,6 +364,7 @@ export interface Book3DItem {
   pages: Book3DPage[];
   viewsCount: number;
   likesUserIds: string[];
+  isPublic?: boolean;
   createdAt: string;
 }
 

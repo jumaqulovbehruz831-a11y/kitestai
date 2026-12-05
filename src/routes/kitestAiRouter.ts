@@ -764,27 +764,47 @@ QAT'IY QOIDALAR:
         })),
       });
 
-      const streamResult = await ai.models.generateContentStream({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: {
-            thinkingLevel: deepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-          },
-        },
-      });
-
+      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
       let fullAnswer = '';
-      for await (const chunk of streamResult) {
-        const piece = chunk.text || '';
-        if (piece) {
-          fullAnswer += piece;
-          sendEvent({ type: 'delta', text: piece });
+      let streamErr: any = null;
+
+      for (const modelName of candidateModels) {
+        try {
+          const streamResult = await ai.models.generateContentStream({
+            model: modelName,
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: {
+                thinkingLevel: deepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+              },
+            },
+          });
+
+          for await (const chunk of streamResult) {
+            const piece = chunk.text || '';
+            if (piece) {
+              fullAnswer += piece;
+              sendEvent({ type: 'delta', text: piece });
+            }
+          }
+
+          if (fullAnswer.trim()) {
+            streamErr = null;
+            break;
+          }
+        } catch (err: any) {
+          streamErr = err;
+          console.warn(`[KITESTAI Stream] Model ${modelName} error:`, err?.message || err);
+          if (fullAnswer.trim()) {
+            // Partial response already streamed; stop retrying to avoid duplicate prose
+            break;
+          }
         }
       }
 
       if (!fullAnswer.trim()) {
+        if (streamErr) throw streamErr;
         throw new Error("Gemini AI bo'sh javob qaytardi. Qayta urinib ko'ring.");
       }
 
@@ -854,9 +874,14 @@ QAT'IY QOIDALAR:
     }
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Quyidagi tartibsiz yoki ko'chirib olingan test matnidan BARCHA test savollarini aniq ajratib ol va KITEST JSON formatiga keltir.
+      const bulkModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      let responseText = '';
+      let lastBulkErr: any = null;
+      for (const modelName of bulkModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: `Quyidagi tartibsiz yoki ko'chirib olingan test matnidan BARCHA test savollarini aniq ajratib ol va KITEST JSON formatiga keltir.
 Fan: "${subject}"
 
 MATN:
@@ -864,30 +889,43 @@ ${rawText.slice(0, 24000)}
 
 TALABLAR:
 1. Har bir savoldan: "text" (savol matni), "codeSnippet" (agar kod bo'lsa), 4 ta "options" (A), B), C), D) prefikslarisiz toza variant matnlari), "correctOptionIndex" (0..3, agar matnda to'g'ri javob ko'rsatilgan bo'lsa o'shani ol, ko'rsatilmagan bo'lsa o'zing ilmiy jihatdan to'g'risini aniqla!), va "explanation" (qisqa izoh) qaytar.`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                text: { type: Type.STRING },
-                codeSnippet: { type: Type.STRING },
-                options: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    text: { type: Type.STRING },
+                    codeSnippet: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    correctOptionIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                  },
+                  required: ['text', 'options', 'correctOptionIndex', 'explanation'],
                 },
-                correctOptionIndex: { type: Type.INTEGER },
-                explanation: { type: Type.STRING },
               },
-              required: ['text', 'options', 'correctOptionIndex', 'explanation'],
             },
-          },
-        },
-      });
+          });
+          responseText = String(response.text || '').trim();
+          if (responseText) {
+            lastBulkErr = null;
+            break;
+          }
+        } catch (err: any) {
+          lastBulkErr = err;
+          console.warn(`[AI Parse Bulk] Model ${modelName} error:`, err?.message || err);
+        }
+      }
+      if (!responseText && lastBulkErr) {
+        throw lastBulkErr;
+      }
 
-      const parsed = JSON.parse(response.text || '[]');
+      const parsed = JSON.parse(responseText || '[]');
       if (!Array.isArray(parsed) || parsed.length === 0) {
         return res.status(422).json({
           error: "Matndan test savollari ajratib olinmadi. Formatni tekshirib qayta urining.",

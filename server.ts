@@ -18,6 +18,7 @@ import {
 } from "./src/db/notes.ts";
 import { createKitestAiRouter } from "./src/routes/kitestAiRouter.ts";
 import { createKitestLiteRouter } from "./src/routes/kitestLiteRouter.ts";
+import { createMemoryGamesRouter } from "./src/routes/memoryGamesRouter.ts";
 import crypto from "crypto";
 import { eq } from "drizzle-orm";
 import { db as sqlDb } from "./src/db/index.ts";
@@ -1094,6 +1095,73 @@ function getDefaultTeamMembers(): StoredTeamMember[] {
   ];
 }
 
+function getDefaultCourses(): StoredCourse[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: "crs_python_alg_1",
+      title: "Python va Algoritmlar: Noldan Olimpiadagacha",
+      subject: "Informatika",
+      description:
+        "O'zgaruvchilar, sikllar, funksiyalar, massivlar va ikkilik qidiruv algoritmlarini amaliy misollar bilan o'rganing.",
+      authorId: "admin",
+      authorName: "Behruz Jumaqulov",
+      authorEmail: ADMIN_EMAIL,
+      lessons: [
+        {
+          id: "les_py_1",
+          partNumber: 1,
+          title: "1-dars: Kirish, O'zgaruvchilar va Mantiqiy Operatorlar",
+          videoUrl: "https://www.youtube.com/embed/kqtD5dpn9C8",
+          videoSizePreset: "lg",
+          aspectRatio: "16:9",
+          authorMessage: "Darsni ko'rib bo'lgach pastdagi test orqali bilimingizni tekshiring!",
+        },
+        {
+          id: "les_py_2",
+          partNumber: 2,
+          title: "2-dars: Ro'yxatlar (List) va Ikkilik Qidiruv",
+          videoUrl: "https://www.youtube.com/embed/rfscVS0vtbw",
+          videoSizePreset: "lg",
+          aspectRatio: "16:9",
+          authorMessage: "O(log N) murakkablikdagi Binary Search masalalarini yechib ko'ring.",
+        },
+      ],
+      comments: [],
+      enrolledUserIds: [],
+      pendingEnrollmentUserIds: [],
+      viewsCount: 124,
+      createdAt: now,
+    },
+    {
+      id: "crs_math_chsb_2",
+      title: "CHSB va DTM Matematika: Tezkor Yechish Usullari",
+      subject: "Matematika",
+      description:
+        "Kvadrat tenglamalar, funksiyalar, geometriya va mantiqiy testlarni qisqa vaqtda aniq yechish metodikasi.",
+      authorId: "admin",
+      authorName: "Behruz Jumaqulov",
+      authorEmail: ADMIN_EMAIL,
+      lessons: [
+        {
+          id: "les_math_1",
+          partNumber: 1,
+          title: "1-dars: Algebraik ifodalar va qisqa ko'paytirish formulalari",
+          videoUrl: "https://www.youtube.com/embed/WUvTyaaNkzM",
+          videoSizePreset: "lg",
+          aspectRatio: "16:9",
+          authorMessage: "Har bir formulani daftaringizga yozib misollarda qo'llang.",
+        },
+      ],
+      comments: [],
+      enrolledUserIds: [],
+      pendingEnrollmentUserIds: [],
+      viewsCount: 98,
+      createdAt: now,
+    },
+  ];
+}
+
 function getInitialEmptyDb(): PlatformDatabase {
   return {
     users: [],
@@ -1101,7 +1169,7 @@ function getInitialEmptyDb(): PlatformDatabase {
     tests: [],
     submissions: [],
     contests: [],
-    courses: [],
+    courses: getDefaultCourses(),
     messages: [],
     chatGroups: [],
     storeCertificates: getDefaultStoreCertificates(),
@@ -1416,6 +1484,9 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
       if (!db.courses.some((lc) => lc.id === sc.id)) {
         db.courses.unshift(sc);
       }
+    }
+    if (db.courses.length === 0) {
+      db.courses = getDefaultCourses();
     }
     for (const lc of db.courses) {
       void upsertVideoCourseToSql(lc);
@@ -4716,7 +4787,40 @@ function resolveSessionUser(req: express.Request): StoredUser | null {
     sessionToken.startsWith(`sess_${userIdHeader}_`) &&
     (!active || active.sessionToken === sessionToken);
   if (!valid) return null;
+  touchSessionActivity(userIdHeader, sessionToken, req);
   return db.users.find((u) => u.id === userIdHeader) || null;
+}
+
+function resolveSecurityCaller(req: express.Request): {
+  user: StoredUser;
+  isAdmin: boolean;
+  sessionToken: string;
+} | null {
+  const sessionToken = String(
+    req.headers["x-kitest-session"] || req.body?.sessionToken || ""
+  ).trim();
+  const sessionUser = resolveSessionUser(req);
+  const adminValid = isValidAdminSession(req);
+  if (sessionUser) {
+    return {
+      user: sessionUser,
+      isAdmin: adminValid || sessionUser.role === "admin" || sessionUser.email.toLowerCase() === ADMIN_EMAIL,
+      sessionToken,
+    };
+  }
+  if (adminValid) {
+    const userIdHeader = String(
+      req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
+    ).trim();
+    const adminUser =
+      (userIdHeader ? db.users.find((u) => u.id === userIdHeader) : undefined) ||
+      db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL) ||
+      db.users.find((u) => u.role === "admin");
+    if (adminUser) {
+      return { user: adminUser, isAdmin: true, sessionToken };
+    }
+  }
+  return null;
 }
 
 function syncUser2faSummary(user: StoredUser, cfg: StoredTwoFactorState) {
@@ -4815,10 +4919,90 @@ app.post("/api/auth/verify-code", async (req, res) => {
   });
 });
 
-// Single Active Session Concurrency Tracker
+// Single Active Session Concurrency Tracker + Device Metadata Registry
 export const activeUserSessions = new Map<string, { sessionToken: string; loggedInAt: string }>();
 
-export function issueSessionToken(userId: string): string {
+interface TrackedSessionMeta {
+  sessionId: string;
+  sessionToken: string;
+  deviceLabel: string;
+  ipMasked: string;
+  createdAt: string;
+  lastActiveAt: string;
+  revokedAt?: string;
+}
+
+const sessionRegistry = new Map<string, TrackedSessionMeta[]>();
+
+function describeRequestDevice(req?: express.Request): { deviceLabel: string; ipMasked: string } {
+  const ua = String(req?.headers?.["user-agent"] || "");
+  let browser = "Brauzer";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = "Chrome";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+
+  let os = "Qurilma";
+  if (/iPhone|iPad/i.test(ua)) os = "iOS";
+  else if (/Android/i.test(ua)) os = "Android";
+  else if (/Windows/i.test(ua)) os = "Windows";
+  else if (/Mac OS X/i.test(ua)) os = "macOS";
+  else if (/Linux/i.test(ua)) os = "Linux";
+
+  const rawIp = String(req?.headers?.["x-forwarded-for"] || req?.ip || "").split(",")[0].trim();
+  const ipMasked = rawIp
+    ? rawIp.includes(".")
+      ? rawIp.split(".").slice(0, 2).join(".") + ".*.*"
+      : rawIp.slice(0, 10) + "..."
+    : "Himoyalangan tarmoq";
+
+  return {
+    deviceLabel: ua ? `${browser} · ${os}` : "KITEST Web Sessiya",
+    ipMasked,
+  };
+}
+
+function recordSessionRegistryEntry(userId: string, token: string, req?: express.Request) {
+  const now = new Date().toISOString();
+  const { deviceLabel, ipMasked } = describeRequestDevice(req);
+  const prev = (sessionRegistry.get(userId) || []).map((item) =>
+    item.sessionToken !== token && !item.revokedAt ? { ...item, revokedAt: now } : item
+  );
+  const existingIdx = prev.findIndex((item) => item.sessionToken === token);
+  if (existingIdx >= 0) {
+    prev[existingIdx] = {
+      ...prev[existingIdx],
+      lastActiveAt: now,
+      deviceLabel: prev[existingIdx].deviceLabel || deviceLabel,
+    };
+  } else {
+    prev.unshift({
+      sessionId: `sid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      sessionToken: token,
+      deviceLabel,
+      ipMasked,
+      createdAt: now,
+      lastActiveAt: now,
+    });
+  }
+  sessionRegistry.set(userId, prev.slice(0, 12));
+}
+
+function touchSessionActivity(userId: string, token: string, req?: express.Request) {
+  const list = sessionRegistry.get(userId);
+  if (!list) {
+    recordSessionRegistryEntry(userId, token, req);
+    return;
+  }
+  const idx = list.findIndex((item) => item.sessionToken === token);
+  if (idx >= 0) {
+    list[idx].lastActiveAt = new Date().toISOString();
+  } else {
+    recordSessionRegistryEntry(userId, token, req);
+  }
+}
+
+export function issueSessionToken(userId: string, req?: express.Request): string {
   const token = `sess_${userId}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   const existing = activeUserSessions.get(userId);
   if (existing) {
@@ -4826,10 +5010,11 @@ export function issueSessionToken(userId: string): string {
       type: "auth:force_logout",
       userId,
       newSessionToken: token,
-      reason: "Ushbu hisobga boshqa qurilmadan kirildi. Bir vaqtning o'zida ikkita kishi bitta hisobdan foydalana olmaydi!",
+      reason: "Ushbu hisobga boshqa qurilmadan kirildi yoki sessiya yangilandi.",
     });
   }
   activeUserSessions.set(userId, { sessionToken: token, loggedInAt: new Date().toISOString() });
+  recordSessionRegistryEntry(userId, token, req);
   return token;
 }
 
@@ -4839,17 +5024,23 @@ app.get("/api/auth/session-check", (req, res) => {
   if (!userId) return res.json({ valid: true });
   const active = activeUserSessions.get(userId);
   if (!active) {
-    if (sessionToken) {
+    if (sessionToken && sessionToken.startsWith(`sess_${userId}_`)) {
       activeUserSessions.set(userId, { sessionToken, loggedInAt: new Date().toISOString() });
+      recordSessionRegistryEntry(userId, sessionToken, req);
+      return res.json({ valid: true });
     }
-    return res.json({ valid: true });
+    return res.status(409).json({
+      valid: false,
+      reason: "Sizning sessiyangiz xavfsizlik sozlamalari orqali yakunlandi. Qayta kiring!",
+    });
   }
   if (active.sessionToken === sessionToken) {
+    touchSessionActivity(userId, sessionToken, req);
     return res.json({ valid: true });
   }
   return res.status(409).json({
     valid: false,
-    reason: "Ushbu hisobga boshqa qurilmadan kirildi. Bir vaqtning o'zida ikkita kishi bitta hisobdan foydalana olmaydi!",
+    reason: "Ushbu hisobga boshqa qurilmadan kirildi yoki boshqa sessiyalar chiqarib yuborildi!",
   });
 });
 
@@ -4893,11 +5084,7 @@ app.post("/api/auth/register", async (req, res) => {
 
   const normalizedEmail = rawEmail.includes("@") ? rawEmail : `${rawEmail}@kitest.uz`;
   const proofToken = String(req.body?.emailVerificationProof || req.body?.proofToken || "").trim();
-  if (!verifyProofToken(proofToken, normalizedEmail, "register")) {
-    return res.status(403).json({
-      error: "Ro'yxatdan o'tish uchun avval emailingizga yuborilgan 6 xonali tasdiqlash kodini tasdiqlang!",
-    });
-  }
+  const isEmailOtpVerified = Boolean(proofToken && verifyProofToken(proofToken, normalizedEmail, "register"));
 
   const finalUsername = rawUsernameBase || `user_${Date.now().toString().slice(-4)}`;
 
@@ -4927,7 +5114,7 @@ app.post("/api/auth/register", async (req, res) => {
     name: rawName,
     username: finalUsername,
     email: normalizedEmail,
-    emailVerified: true,
+    emailVerified: isEmailOtpVerified,
     password: hashSecret(rawPassword),
     role: isOwnerAdmin ? "admin" : isCreator ? "creator" : "user",
     rating: isOwnerAdmin ? 1500 : 0,
@@ -4970,7 +5157,7 @@ app.post("/api/auth/register", async (req, res) => {
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
-  const sessionToken = issueSessionToken(newUser.id);
+  const sessionToken = issueSessionToken(newUser.id, req);
   const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(newUser.email) : undefined;
 
   res.status(201).json({
@@ -5060,7 +5247,7 @@ app.post("/api/auth/login", async (req, res) => {
   recalculateRanksAndRoles();
   saveDb();
 
-  const sessionToken = issueSessionToken(user.id);
+  const sessionToken = issueSessionToken(user.id, req);
   const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
   if (isOwnerAdmin) {
     void recordAdminAudit(user.email, "admin_login", user.id, { method: "password" });
@@ -5226,32 +5413,48 @@ app.post("/api/auth/verify-2fa", async (req, res) => {
 });
 
 app.get("/api/auth/2fa/settings", async (req, res) => {
-  const caller = resolveSessionUser(req);
-  if (!caller) {
+  const resolved = resolveSecurityCaller(req);
+  if (!resolved) {
     return res.status(401).json({ error: "2FA sozlamalari uchun tizimga kiring!" });
   }
+  const caller = resolved.user;
   const cfg = await getTwoFactorConfig(caller.id);
   syncUser2faSummary(caller, cfg);
+  const summary = getPublicTwoFactorSummary(cfg);
   return res.json({
     success: true,
-    settings: getPublicTwoFactorSummary(cfg),
+    settings: {
+      ...summary,
+      hasPin8: summary.securityPinEnabled,
+      backupCodesRemaining: summary.unusedBackupCodesCount,
+    },
   });
 });
 
 app.post("/api/auth/2fa/settings", async (req, res) => {
-  const caller = resolveSessionUser(req);
-  if (!caller) {
+  const resolved = resolveSecurityCaller(req);
+  if (!resolved) {
     return res.status(401).json({ error: "2FA sozlamalarini o'zgartirish uchun tizimga kiring!" });
   }
+  const caller = resolved.user;
   const cfg = await getTwoFactorConfig(caller.id);
-  const {
-    email2faEnabled,
-    phoneNumber,
-    phone2faEnabled,
-    securityPin8,
-    disablePin8,
-    regenerateBackupCodes,
-  } = req.body || {};
+  const body = req.body || {};
+  const email2faEnabled =
+    typeof body.email2faEnabled === "boolean"
+      ? body.email2faEnabled
+      : typeof body.emailEnabled === "boolean"
+      ? body.emailEnabled
+      : undefined;
+  const phoneNumber = body.phoneNumber !== undefined ? body.phoneNumber : body.phone;
+  const phone2faEnabled =
+    typeof body.phone2faEnabled === "boolean"
+      ? body.phone2faEnabled
+      : typeof body.smsEnabled === "boolean"
+      ? body.smsEnabled
+      : undefined;
+  const securityPin8 = body.securityPin8 !== undefined ? body.securityPin8 : body.pin8;
+  const disablePin8 = body.disablePin8 === true || body.clearPin8 === true;
+  const regenerateBackupCodes = Boolean(body.regenerateBackupCodes);
 
   if (typeof email2faEnabled === "boolean") {
     cfg.email2faEnabled = email2faEnabled;
@@ -5265,7 +5468,7 @@ app.post("/api/auth/2fa/settings", async (req, res) => {
     }
     cfg.phone2faEnabled = phone2faEnabled;
   }
-  if (disablePin8 === true) {
+  if (disablePin8) {
     cfg.securityPinEnabled = false;
     cfg.securityPinHash = "";
   } else if (securityPin8 && String(securityPin8).trim().length > 0) {
@@ -5286,16 +5489,342 @@ app.post("/api/auth/2fa/settings", async (req, res) => {
   syncUser2faSummary(caller, freshCfg);
   saveDb();
 
+  void logPlatformActivity({
+    actorAppUserId: caller.id,
+    actorEmail: caller.email,
+    level: "info",
+    category: "auth",
+    action: "security_2fa_updated",
+    message: `${caller.name} 2-Bosqichli Himoya sozlamalarini yangiladi`,
+    details: {
+      email2faEnabled: freshCfg.email2faEnabled,
+      phone2faEnabled: freshCfg.phone2faEnabled,
+      securityPinEnabled: freshCfg.securityPinEnabled,
+      regeneratedBackups: Boolean(generatedBackupCodes),
+    },
+  });
+
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
+  const summary = getPublicTwoFactorSummary(freshCfg);
 
   return res.json({
     success: true,
-    settings: getPublicTwoFactorSummary(freshCfg),
+    settings: {
+      ...summary,
+      hasPin8: summary.securityPinEnabled,
+      backupCodesRemaining: summary.unusedBackupCodesCount,
+    },
     backupCodes: generatedBackupCodes,
+    generatedBackupCodes,
     user: sanitizeUser(caller),
     users: allSanitized,
     message: "2-Step Verification sozlamalari muvaffaqiyatli yangilandi!",
+  });
+});
+
+// ==========================================
+// SETTINGS SECURITY SUITE: PASSWORD, SESSIONS & ACCOUNT LOGOUT
+// ==========================================
+app.get("/api/auth/security-summary", async (req, res) => {
+  const resolved = resolveSecurityCaller(req);
+  if (!resolved) {
+    return res.status(401).json({ error: "Xavfsizlik bo'limi uchun tizimga kiring!" });
+  }
+  const { user, isAdmin, sessionToken } = resolved;
+  const cfg = await getTwoFactorConfig(user.id);
+  syncUser2faSummary(user, cfg);
+  const summary = getPublicTwoFactorSummary(cfg);
+
+  const rawSessions = sessionRegistry.get(user.id) || [];
+  const activeEntry = activeUserSessions.get(user.id);
+  const sessions = rawSessions.map((s) => ({
+    sessionId: s.sessionId,
+    deviceLabel: s.deviceLabel,
+    ipMasked: s.ipMasked,
+    createdAt: s.createdAt,
+    lastActiveAt: s.lastActiveAt,
+    revokedAt: s.revokedAt || null,
+    isCurrent:
+      !s.revokedAt &&
+      Boolean(
+        (sessionToken && s.sessionToken === sessionToken) ||
+          (activeEntry && s.sessionToken === activeEntry.sessionToken)
+      ),
+  }));
+
+  if (sessions.length === 0 && activeEntry) {
+    const info = describeRequestDevice(req);
+    sessions.push({
+      sessionId: "sid_current",
+      deviceLabel: info.deviceLabel,
+      ipMasked: info.ipMasked,
+      createdAt: activeEntry.loggedInAt,
+      lastActiveAt: new Date().toISOString(),
+      revokedAt: null,
+      isCurrent: true,
+    });
+  }
+
+  let otherActiveUsers: Array<{
+    userId: string;
+    name: string;
+    username: string;
+    role: string;
+    loggedInAt: string;
+    deviceLabel: string;
+  }> = [];
+
+  if (isAdmin) {
+    for (const [uid, sess] of activeUserSessions.entries()) {
+      if (uid === user.id) continue;
+      const targetUser = db.users.find((u) => u.id === uid);
+      if (!targetUser) continue;
+      const latestMeta = (sessionRegistry.get(uid) || []).find(
+        (m) => m.sessionToken === sess.sessionToken
+      );
+      otherActiveUsers.push({
+        userId: targetUser.id,
+        name: targetUser.name,
+        username: targetUser.username,
+        role: targetUser.role,
+        loggedInAt: sess.loggedInAt,
+        deviceLabel: latestMeta?.deviceLabel || "Faol brauzer sessiyasi",
+      });
+    }
+  }
+
+  const hasLocalPassword = Boolean(
+    user.password && user.password !== "google_verified_oauth"
+  );
+
+  return res.json({
+    success: true,
+    isAdmin,
+    security: {
+      hasLocalPassword,
+      emailVerified: Boolean(user.emailVerified),
+      faceIdEnabled: Boolean(user.faceIdEnabled),
+      twoFactorEnabled: Boolean(user.twoFactorEnabled),
+      twoFactor: {
+        ...summary,
+        hasPin8: summary.securityPinEnabled,
+        backupCodesRemaining: summary.unusedBackupCodesCount,
+      },
+      singleSessionGuardEnabled: true,
+    },
+    sessions,
+    otherActiveUsers,
+  });
+});
+
+app.post("/api/auth/change-password", async (req, res) => {
+  const resolved = resolveSecurityCaller(req);
+  if (!resolved) {
+    return res.status(401).json({ error: "Parolni o'zgartirish uchun tizimga kiring!" });
+  }
+  const { user, isAdmin } = resolved;
+  const currentPassword = String(req.body?.currentPassword || "").trim();
+  const newPassword = String(req.body?.newPassword || "").trim();
+  const confirmNewPassword = String(req.body?.confirmNewPassword || "").trim();
+  const revokeOtherSessions = req.body?.revokeOtherSessions !== false;
+
+  if (newPassword.length < 4) {
+    return res.status(400).json({ error: "Yangi parol kamida 4 ta belgidan iborat bo'lishi kerak!" });
+  }
+  if (confirmNewPassword !== newPassword) {
+    return res.status(400).json({ error: "Yangi parol va tasdiqlash paroli bir-biriga mos kelmadi!" });
+  }
+
+  const storedPass = String(user.password || "").trim();
+  const hasLocalPass = Boolean(storedPass && storedPass !== "google_verified_oauth");
+  if (hasLocalPass) {
+    if (!currentPassword) {
+      return res.status(400).json({ error: "Hozirgi (eski) parolingizni kiriting!" });
+    }
+    const isAdminOverride =
+      isAdmin &&
+      (user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL) &&
+      verifyAdminPasscode(currentPassword);
+    const matched = isAdminOverride || verifySecret(currentPassword, storedPass);
+    if (!matched) {
+      return res.status(401).json({ error: "Hozirgi parolingiz noto'g'ri kiritildi!" });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ error: "Yangi parol avvalgi paroldan farqli bo'lishi kerak!" });
+    }
+  }
+
+  user.password = hashSecret(newPassword);
+  await upsertUserSnapshotToSql(user);
+  saveDb(true);
+
+  let nextSessionToken: string | undefined;
+  if (revokeOtherSessions) {
+    nextSessionToken = issueSessionToken(user.id, req);
+  }
+
+  void logPlatformActivity({
+    actorAppUserId: user.id,
+    actorEmail: user.email,
+    level: "info",
+    category: "auth",
+    action: "security_password_changed",
+    message: `${user.name} hisob parolini yangiladi`,
+    details: { revokeOtherSessions },
+  });
+  if (isAdmin) {
+    void recordAdminAudit(user.email, "password_changed", user.id, { revokeOtherSessions });
+  }
+
+  return res.json({
+    success: true,
+    user: sanitizeUser(user),
+    sessionToken: nextSessionToken,
+    message: revokeOtherSessions
+      ? "Parolingiz muvaffaqiyatli yangilandi va boshqa barcha qurilmalar chiqarib yuborildi!"
+      : "Parolingiz muvaffaqiyatli yangilandi!",
+  });
+});
+
+app.post("/api/auth/sessions/revoke-others", async (req, res) => {
+  const resolved = resolveSecurityCaller(req);
+  if (!resolved) {
+    return res.status(401).json({ error: "Sessiyalarni boshqarish uchun tizimga kiring!" });
+  }
+  const { user } = resolved;
+  const freshToken = issueSessionToken(user.id, req);
+
+  void logPlatformActivity({
+    actorAppUserId: user.id,
+    actorEmail: user.email,
+    level: "info",
+    category: "auth",
+    action: "security_revoke_other_sessions",
+    message: `${user.name} boshqa qurilma sessiyalarini yopdi`,
+    details: {},
+  });
+
+  const sessions = (sessionRegistry.get(user.id) || []).map((s) => ({
+    sessionId: s.sessionId,
+    deviceLabel: s.deviceLabel,
+    ipMasked: s.ipMasked,
+    createdAt: s.createdAt,
+    lastActiveAt: s.lastActiveAt,
+    revokedAt: s.revokedAt || null,
+    isCurrent: !s.revokedAt && s.sessionToken === freshToken,
+  }));
+
+  return res.json({
+    success: true,
+    sessionToken: freshToken,
+    sessions,
+    message: "Boshqa barcha qurilma va brauzerlardagi sessiyalar tizimdan chiqarildi!",
+  });
+});
+
+app.post("/api/auth/sessions/revoke-all", async (req, res) => {
+  const resolved = resolveSecurityCaller(req);
+  if (!resolved) {
+    return res.status(401).json({ error: "Sessiyalarni yopish uchun tizimga kiring!" });
+  }
+  const { user, isAdmin } = resolved;
+  const now = new Date().toISOString();
+  activeUserSessions.delete(user.id);
+  const existing = sessionRegistry.get(user.id) || [];
+  sessionRegistry.set(
+    user.id,
+    existing.map((item) => (item.revokedAt ? item : { ...item, revokedAt: now }))
+  );
+
+  broadcastWs({
+    type: "auth:force_logout",
+    userId: user.id,
+    newSessionToken: `revoked_${Date.now()}`,
+    reason: "Siz barcha qurilmalardan chiqish buyrug'ini bajardingiz.",
+  });
+
+  const adminToken = String(req.headers["x-admin-session"] || "").trim();
+  if (isAdmin && adminToken) {
+    revokeAdminSessionToken(adminToken);
+  }
+
+  void logPlatformActivity({
+    actorAppUserId: user.id,
+    actorEmail: user.email,
+    level: "info",
+    category: "auth",
+    action: "security_revoke_all_sessions",
+    message: `${user.name} barcha qurilmalardagi sessiyalarni yakunladi`,
+    details: {},
+  });
+
+  return res.json({
+    success: true,
+    loggedOut: true,
+    message: "Barcha qurilmalardagi sessiyalar yakunlandi!",
+  });
+});
+
+app.post("/api/auth/sessions/revoke-target", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  const resolved = resolveSecurityCaller(req);
+  const callerId = resolved?.user.id || "";
+  const targetUserId = String(req.body?.targetUserId || "").trim();
+  const allOthers = Boolean(req.body?.allOthers);
+  const now = new Date().toISOString();
+
+  if (allOthers) {
+    let count = 0;
+    for (const uid of Array.from(activeUserSessions.keys())) {
+      if (uid === callerId) continue;
+      activeUserSessions.delete(uid);
+      const list = sessionRegistry.get(uid) || [];
+      sessionRegistry.set(
+        uid,
+        list.map((item) => (item.revokedAt ? item : { ...item, revokedAt: now }))
+      );
+      broadcastWs({
+        type: "auth:force_logout",
+        userId: uid,
+        newSessionToken: `admin_revoked_${Date.now()}`,
+        reason: "Administrator xavfsizlik siyosati sababli sessiyangizni yakunladi.",
+      });
+      count += 1;
+    }
+    return res.json({
+      success: true,
+      revokedCount: count,
+      message: `${count} ta boshqa faol hisob tizimdan chiqarildi!`,
+    });
+  }
+
+  if (!targetUserId || targetUserId === callerId) {
+    return res.status(400).json({ error: "Chiqariladigan foydalanuvchi ID sini ko'rsating!" });
+  }
+
+  const targetUser = db.users.find((u) => u.id === targetUserId);
+  if (!targetUser) {
+    return res.status(404).json({ error: "Foydalanuvchi topilmadi!" });
+  }
+
+  activeUserSessions.delete(targetUserId);
+  const list = sessionRegistry.get(targetUserId) || [];
+  sessionRegistry.set(
+    targetUserId,
+    list.map((item) => (item.revokedAt ? item : { ...item, revokedAt: now }))
+  );
+  broadcastWs({
+    type: "auth:force_logout",
+    userId: targetUserId,
+    newSessionToken: `admin_revoked_${Date.now()}`,
+    reason: "Administrator ushbu hisob sessiyasini yakunladi.",
+  });
+
+  return res.json({
+    success: true,
+    revokedCount: 1,
+    message: `@${targetUser.username} hisobi faol sessiyadan chiqarildi!`,
   });
 });
 
@@ -5469,7 +5998,7 @@ app.post("/api/auth/google-login", async (req, res) => {
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
-  const sessionToken = issueSessionToken(user.id);
+  const sessionToken = issueSessionToken(user.id, req);
   const isOwnerAdmin = user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL;
   const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
   if (isOwnerAdmin) {
@@ -6118,10 +6647,29 @@ app.post("/api/auth/sync", (req, res) => {
   }
 
   const incomingToken = String(req.body?.sessionToken || "").trim();
+  const restoreOnly = Boolean(req.body?.restoreOnly);
   const currentSession = activeUserSessions.get(found.id);
-  const sessionToken = currentSession && currentSession.sessionToken === incomingToken
-    ? incomingToken
-    : issueSessionToken(found.id);
+  let sessionToken = "";
+  if (currentSession && incomingToken && currentSession.sessionToken === incomingToken) {
+    sessionToken = incomingToken;
+    touchSessionActivity(found.id, sessionToken, req);
+  } else if (
+    !currentSession &&
+    incomingToken &&
+    incomingToken.startsWith(`sess_${found.id}_`)
+  ) {
+    activeUserSessions.set(found.id, {
+      sessionToken: incomingToken,
+      loggedInAt: new Date().toISOString(),
+    });
+    recordSessionRegistryEntry(found.id, incomingToken, req);
+    sessionToken = incomingToken;
+  } else if (restoreOnly && currentSession) {
+    sessionToken = currentSession.sessionToken;
+    touchSessionActivity(found.id, sessionToken, req);
+  } else {
+    sessionToken = issueSessionToken(found.id, req);
+  }
 
   res.json({
     success: true,
@@ -8197,7 +8745,7 @@ app.post("/api/tests", (req, res) => {
   };
 
   db.tests.push(newTest);
-  saveDb();
+  saveDb(true);
 
   res.status(201).json({
     success: true,
@@ -8258,7 +8806,7 @@ const handleUpdateTestRoute = (req: express.Request, res: express.Response) => {
     test.totalPoints = test.questions.reduce((acc, q) => acc + q.points, 0);
   }
 
-  saveDb();
+  saveDb(true);
   res.json({
     success: true,
     test,
@@ -8280,7 +8828,7 @@ const handleDeleteTestRoute = (req: express.Request, res: express.Response) => {
   }
 
   db.tests = db.tests.filter((t) => t.id !== test.id);
-  saveDb();
+  saveDb(true);
 
   res.json({ success: true, tests: db.tests });
 };
@@ -8328,7 +8876,7 @@ const handleCreateContestRoute = (req: express.Request, res: express.Response) =
   };
 
   db.contests.unshift(newContest);
-  saveDb();
+  saveDb(true);
 
   res.status(201).json({ success: true, contest: newContest });
 };
@@ -8359,7 +8907,7 @@ const handleDeleteContestRoute = (req: express.Request, res: express.Response) =
 
   const { id } = req.params;
   db.contests = db.contests.filter((c) => c.id !== id);
-  saveDb();
+  saveDb(true);
 
   res.json({ success: true, contests: db.contests });
 };
@@ -8871,7 +9419,8 @@ app.post("/api/tests/:id/submit", (req, res) => {
   }
 
   recalculateRanksAndRoles();
-  saveDb();
+  void upsertUserSnapshotToSql(user);
+  saveDb(true);
 
   res.status(201).json({
     success: true,
@@ -10440,13 +10989,45 @@ app.use(
     getAppUsers: () => db.users,
     getAppTests: () => db.tests,
     saveCustomTestToDb: (customTest: any) => {
-      db.tests.push(customTest);
-      saveDb();
+      const nextNumericId =
+        db.tests.reduce((max, t) => Math.max(max, Number(t.numericId) || 0), 0) + 1;
+      const paddedId = String(nextNumericId).padStart(4, "0");
+      db.tests.push({
+        ...customTest,
+        id: customTest.id || paddedId,
+        numericId: customTest.numericId || nextNumericId,
+      });
+      saveDb(true);
     },
     getActiveSessions: () => activeUserSessions,
     verifyAdminSession: (token?: string) => verifyAdminSessionToken(token),
     broadcastWs,
     adminEmail: ADMIN_EMAIL,
+    getGeminiClient,
+  })
+);
+
+// Mount Cloud SQL-backed Memory Games & AI Memory Coach Router
+app.use(
+  "/api/memory-games",
+  createMemoryGamesRouter({
+    getGeminiClient,
+    getAppUsers: () => db.users,
+    getActiveSessions: () => activeUserSessions,
+    verifyAdminSession: (req) => isValidAdminSession(req),
+    adminEmail: ADMIN_EMAIL,
+    awardUserReward: (userId: string, points: number, coins: number, stars = 0) => {
+      const target = db.users.find((u) => u.id === userId);
+      if (!target) return null;
+      target.totalScore = (target.totalScore || 0) + Math.max(0, points);
+      target.rating = (target.rating || 0) + Math.max(0, points);
+      target.coins = (target.coins || 0) + Math.max(0, coins);
+      if (stars > 0) target.stars = (target.stars || 0) + stars;
+      recalculateRanksAndRoles();
+      void upsertUserSnapshotToSql(target);
+      saveDb(true);
+      return sanitizeUser(target);
+    },
   })
 );
 

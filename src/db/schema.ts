@@ -532,4 +532,28 @@ export const kitestgramMessages = pgTable('kitestgram_messages', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+export const memoryGameResults = pgTable('memory_game_results', {
+  id: serial('id').primaryKey(),
+  appUserId: text('app_user_id').notNull(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  userName: text('user_name').notNull().default('Foydalanuvchi'),
+  gameType: text('game_type').notNull(),
+  difficulty: text('difficulty').notNull().default('medium'),
+  levelReached: integer('level_reached').notNull().default(1),
+  score: integer('score').notNull().default(0),
+  accuracyPct: integer('accuracy_pct').notNull().default(100),
+  movesCount: integer('moves_count').notNull().default(0),
+  durationSec: integer('duration_sec').notNull().default(0),
+  detailsJson: text('details_json').notNull().default('{}'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
 
+export const memoryCoachPlans = pgTable('memory_coach_plans', {
+  id: serial('id').primaryKey(),
+  appUserId: text('app_user_id').notNull().unique(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  summaryJson: text('summary_json').notNull().default('{}'),
+  recommendedGame: text('recommended_game').notNull().default('word_memory'),
+  dailyChallengeJson: text('daily_challenge_json').notNull().default('{}'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});

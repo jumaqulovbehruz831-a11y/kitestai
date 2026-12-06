@@ -137,6 +137,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
   const [mobileShowChat, setMobileShowChat] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
   const timerRef = useRef<any>(null);
@@ -283,7 +284,10 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
   }, [messages, activeChatId]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const box = messagesContainerRef.current;
+    if (box) {
+      box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+    }
   }, [chatMessages]);
 
   // Voice recording simulation
@@ -436,12 +440,12 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
   };
 
   return (
-    <div className="flex h-[calc(100vh-5.2rem)] max-w-7xl mx-auto rounded-3xl border border-slate-800 bg-[#0E1621] shadow-2xl overflow-hidden text-slate-100 font-sans">
+    <div className="flex h-[calc(100dvh-7rem)] max-h-[calc(100dvh-7rem)] min-h-0 max-w-7xl mx-auto rounded-3xl border border-slate-800 bg-[#0E1621] shadow-2xl overflow-hidden text-slate-100 font-sans">
       {/* ================= LEFT SIDEBAR (CHATS LIST) ================= */}
       <aside
         className={`${
           mobileShowChat ? 'hidden md:flex' : 'flex'
-        } w-full md:w-80 lg:w-96 flex-col border-r border-[#1F2C3B] bg-[#141D28] flex-shrink-0`}
+        } w-full md:w-80 lg:w-96 min-h-0 flex-col border-r border-[#1F2C3B] bg-[#141D28] flex-shrink-0`}
       >
         {/* Telegram Top Header & Search */}
         <div className="p-3.5 border-b border-[#242F3D]/80 bg-[#141D28] space-y-3">
@@ -653,7 +657,10 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
         </div>
 
         {/* Telegram Chat Wallpaper & Messages Stream */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:24px_24px]">
+        <div
+          ref={messagesContainerRef}
+          className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-3 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:24px_24px]"
+        >
           {/* Day Divider */}
           <div className="text-center my-2">
             <span className="inline-block px-3 py-1 rounded-full bg-[#17212B]/90 text-[11px] font-bold text-slate-400 shadow-md">

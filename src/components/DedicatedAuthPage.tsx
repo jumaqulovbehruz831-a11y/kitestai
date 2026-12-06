@@ -79,7 +79,6 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [emailVerificationProof, setEmailVerificationProof] = useState('');
   const [resetVerificationProof, setResetVerificationProof] = useState('');
   const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
 
@@ -87,7 +86,6 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
     setShowForgot(false);
-    setEmailVerificationProof('');
     setResetVerificationProof('');
     setTwoFaChallenge(null);
   }, [mode]);
@@ -203,10 +201,6 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
       setErrorMsg('To‘g‘ri Email manzilini kiriting (masalan: ism@gmail.com).');
       return;
     }
-    if (!emailVerificationProof) {
-      setErrorMsg('Ro‘yxatdan o‘tishdan oldin Email manzilingizni tasdiqlash kodini kiriting.');
-      return;
-    }
     if (password.length < 4) {
       setErrorMsg('Parol kamida 4 ta belgidan iborat bo‘lishi kerak.');
       return;
@@ -225,7 +219,6 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
           name: name.trim(),
           username: cleanUsername,
           email: email.trim().toLowerCase(),
-          emailVerificationProof,
           password,
           confirmPassword,
           region,
@@ -651,33 +644,19 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-300">Email (tasdiqlash kodi yuboriladi)</label>
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">Email manzilingiz</label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
                     value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      setEmailVerificationProof('');
-                    }}
+                    onChange={(e) => setEmail(e.target.value)}
                     placeholder="email@gmail.com"
                     className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
                     required
                   />
                 </div>
-                <EmailOtpVerificationBlock
-                  email={email}
-                  purpose="register"
-                  variant="dark"
-                  verifiedProof={emailVerificationProof}
-                  onVerified={(proof) => {
-                    setEmailVerificationProof(proof);
-                    setErrorMsg('');
-                  }}
-                  onResetVerification={() => setEmailVerificationProof('')}
-                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

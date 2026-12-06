@@ -10,6 +10,7 @@ import { NavTab } from './Navbar';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
   ArrowRight,
+  Brain,
   Clock,
   Edit3,
   ExternalLink,
@@ -639,10 +640,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    Kiteshot 3D va 1v1 Bilim Duellari
+                    Kiteshot 3D, QUIZ va 1v1 Duellar
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Real vaqtdagi bellashuv va amaliy mashg&apos;ulotlar
+                    Real vaqtdagi bellashuv va Kahoot uslubida jonli viktorina
                   </p>
                 </div>
               </div>
@@ -655,25 +656,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </button>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Do&apos;stlaringiz bilan 1v1 tezkor duellarda bellashing yoki
-              Kiteshot 3D maydonida ball va tangalar to&apos;plang.
+              Do&apos;stlaringiz bilan 1v1 tezkor duellarda bellashing, KITEST QUIZ jonli xonasida qatnashing yoki Kiteshot 3D maydonida ball to&apos;plang.
             </p>
           </div>
 
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('kitest_lite')}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>KITEST QUIZ</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate('gameball')}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>O&apos;ynash</span>
+                <span>Kiteshot 3D</span>
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('duels')}
-                className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
+                className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap"
               >
                 1v1 Duel
               </button>
@@ -684,6 +691,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 4B. MEMORY GAMES & AI COACH QUICK BANNER */}
+      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+        <div className="flex items-start gap-4 max-w-2xl">
+          <div className="w-11 h-11 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <Brain className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Xotira O&apos;yinlari va AI Xotira Murabbiysi
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              6 xil ilmiy xotira mashqi (Juftlik, So&apos;z, Raqam, Rasm, Tezlik, Maydon), AI baholash va kunlik shaxsiy rivojlanish rejasi.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('memory_games')}
+            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Brain className="w-4 h-4" />
+            <span>Xotirani mashq qilish</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      </section>
 
       {/* 5. E'LONLAR VA YANGILIKLAR DOSKASI */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-6">

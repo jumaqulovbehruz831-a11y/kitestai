@@ -54,6 +54,7 @@ import {
   Activity,
   FileText,
   Settings,
+  Brain,
 } from 'lucide-react';
 
 export async function readAndOptimizeAvatarFile(file: File): Promise<string> {
@@ -200,6 +201,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     quizStats?: any;
     aiProjects?: any[];
   } | null>(null);
+  const [memoryOverview, setMemoryOverview] = useState<any | null>(null);
+  const [aiMemories, setAiMemories] = useState<Array<{ id: number; title: string; category: string; content: string; isEnabled: boolean }>>([]);
+  const [newProfileMemTitle, setNewProfileMemTitle] = useState('');
+  const [newProfileMemContent, setNewProfileMemContent] = useState('');
 
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -262,6 +267,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setTwoFaStatus('');
       setGeneratedBackupCodes([]);
       setServerProfile(null);
+      setMemoryOverview(null);
+      setAiMemories([]);
       if (isOpen && user.id) {
         getKitestAuthHeaders()
           .then((hdrs) => {
@@ -276,7 +283,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     quizStats: d.quizStats || null,
                     aiProjects: Array.isArray(d.aiProjects) ? d.aiProjects : [],
                   });
+                  if (d.isSelfOrAdmin && !user.isIncognito) {
+                    fetch('/api/ai/memories', { headers: hdrs })
+                      .then((mr) => (mr.ok ? mr.json() : null))
+                      .then((md) => {
+                        if (md && Array.isArray(md.memories)) setAiMemories(md.memories);
+                      })
+                      .catch(() => {});
+                  }
                 }
+              })
+              .catch(() => {});
+
+            fetch(`/api/memory-games/overview?userId=${encodeURIComponent(user.id)}`, { headers: hdrs })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d?.success) setMemoryOverview(d);
               })
               .catch(() => {});
 
@@ -777,6 +799,127 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {memoryOverview?.stats && (
+                  <div className="p-4 rounded-2xl bg-[#0f172a]/70 border border-indigo-500/30 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-extrabold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <Brain className="w-4 h-4 text-indigo-400" />
+                        <span>Xotira O&apos;yinlari Natijalari</span>
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {memoryOverview.stats.totalPlays || 0} o&apos;yin
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+                      <div>
+                        <span className="text-slate-400 block">Jami ball</span>
+                        <strong className="text-white text-base">{memoryOverview.stats.totalScore || 0}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">O&apos;rtacha aniqlik</span>
+                        <strong className="text-emerald-400 text-base">{memoryOverview.stats.avgAccuracy || 0}%</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Eng yaxshi ball</span>
+                        <strong className="text-amber-400 text-base">{memoryOverview.stats.bestScore || 0}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Eng kuchli o&apos;yin</span>
+                        <strong className="text-cyan-400 text-xs truncate block mt-1">
+                          {memoryOverview.stats.strongestGame || 'Hali yo‘q'}
+                        </strong>
+                      </div>
+                    </div>
+                    {Array.isArray(memoryOverview.stats.badges) && memoryOverview.stats.badges.some((b: any) => b.earned) && (
+                      <div className="text-[11px] text-amber-300 pt-1 border-t border-slate-800">
+                        Medallar:{' '}
+                        {memoryOverview.stats.badges
+                          .filter((b: any) => b.earned)
+                          .map((b: any) => b.title)
+                          .join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {serverProfile?.isSelfOrAdmin && !user.isIncognito && (
+                  <div className="p-4 rounded-2xl bg-[#0f172a]/70 border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-extrabold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <Brain className="w-4 h-4 text-cyan-400" />
+                        <span>Shaxsiy AI Xotira ({aiMemories.length})</span>
+                      </div>
+                      <span className="text-[11px] text-slate-400">Faqat sizga ko&apos;rinadi</span>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={newProfileMemTitle}
+                        onChange={(e) => setNewProfileMemTitle(e.target.value)}
+                        placeholder="Sarlavha..."
+                        className="sm:w-1/3 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white"
+                      />
+                      <input
+                        type="text"
+                        value={newProfileMemContent}
+                        onChange={(e) => setNewProfileMemContent(e.target.value)}
+                        placeholder="AI eslab qolishi kerak bo'lgan ma'lumot..."
+                        className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!newProfileMemTitle.trim() || !newProfileMemContent.trim()) return;
+                          const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                          const res = await fetch('/api/ai/memories', {
+                            method: 'POST',
+                            headers: hdrs,
+                            body: JSON.stringify({
+                              title: newProfileMemTitle.trim(),
+                              category: 'goal',
+                              content: newProfileMemContent.trim(),
+                              isEnabled: true,
+                            }),
+                          });
+                          if (res.ok) {
+                            const d = await res.json();
+                            if (d.memory) setAiMemories((p) => [d.memory, ...p]);
+                            setNewProfileMemTitle('');
+                            setNewProfileMemContent('');
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Qo&apos;shish
+                      </button>
+                    </div>
+                    {aiMemories.length > 0 && (
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {aiMemories.map((m) => (
+                          <div key={m.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-bold text-white truncate">{m.title}</div>
+                              <div className="text-[11px] text-slate-400 truncate">{m.content}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const hdrs = await getKitestAuthHeaders();
+                                const r = await fetch(`/api/ai/memories/${m.id}`, { method: 'DELETE', headers: hdrs });
+                                if (r.ok) setAiMemories((p) => p.filter((x) => x.id !== m.id));
+                              }}
+                              className="p-1 text-rose-400 hover:text-rose-300 cursor-pointer shrink-0"
+                              title="O'chirish"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

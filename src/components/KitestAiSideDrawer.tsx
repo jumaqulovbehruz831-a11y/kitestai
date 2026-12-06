@@ -17,6 +17,8 @@ import {
   MessageSquare,
   FileText,
   ArrowUpRight,
+  Brain,
+  Trash2,
 } from 'lucide-react';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
@@ -27,6 +29,16 @@ interface ChatMessage {
   role: 'user' | 'model';
   text: string;
   timestamp: string;
+  executedActions?: Array<{ label?: string; raw?: any }>;
+  autoSavedMemory?: boolean;
+}
+
+interface DrawerMemoryItem {
+  id: number;
+  category: string;
+  title: string;
+  content: string;
+  isEnabled: boolean;
 }
 
 interface KitestAiSideDrawerProps {
@@ -42,6 +54,11 @@ const STORAGE_KEY = 'kitest_side_ai_history_v2';
 
 const DEFAULT_PROMPTS = [
   {
+    label: 'Quiz yaratib ber',
+    prompt:
+      "Matematika fanidan 4 ta qiziqarli KITEST QUIZ savoli yaratib ber va KITEST QUIZni och.",
+  },
+  {
     label: 'KITEST qanday ishlaydi?',
     prompt:
       "KITEST platformasidagi barcha asosiy bo'limlar (KITEST QUIZ, 3D Kitoblar, Video Kurslar, KitestGram, Testlar, AI Studio) qanday ishlashini tushuntirib ber.",
@@ -51,14 +68,8 @@ const DEFAULT_PROMPTS = [
     prompt: 'Seni kim yaratgan?',
   },
   {
-    label: 'Kvadrat tenglama',
-    prompt:
-      'Kvadrat tenglamani diskriminant orqali yechish formulasi va misolini tushuntirib ber.',
-  },
-  {
-    label: 'Python algoritm',
-    prompt:
-      'Python dasturlash tilida QuickSort algoritmini yozib, qadam-baqadam tushuntir.',
+    label: 'Meni eslab qol',
+    prompt: 'Men dasturlash va matematikani chuqur o‘rganmoqchiman, shuni xotirangga saqlab qol.',
   },
 ];
 
@@ -148,9 +159,66 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [conversationId, setConversationId] = useState<number | null>(null);
+  const [enabledMemoryCount, setEnabledMemoryCount] = useState<number>(0);
+  const [memoriesList, setMemoriesList] = useState<DrawerMemoryItem[]>([]);
+  const [showMemoryPanel, setShowMemoryPanel] = useState(false);
+  const [allowAutoMemory, setAllowAutoMemory] = useState(true);
+  const [newMemTitle, setNewMemTitle] = useState('');
+  const [newMemContent, setNewMemContent] = useState('');
+  const [memFeedback, setMemFeedback] = useState('');
+  const [savedMemIds, setSavedMemIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const drawerScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const refreshDrawerMemoriesAndConv = React.useCallback(async () => {
+    if (!currentUser || currentUser.isIncognito) {
+      setMemoriesList([]);
+      setEnabledMemoryCount(0);
+      return;
+    }
+    try {
+      const headers = await getKitestAuthHeaders();
+      const [memRes, convRes] = await Promise.all([
+        fetch('/api/ai/memories', { headers }),
+        fetch('/api/ai/conversations', { headers }),
+      ]);
+      if (memRes.ok) {
+        const md = await memRes.json();
+        if (Array.isArray(md.memories)) {
+          setMemoriesList(md.memories);
+          setEnabledMemoryCount(md.memories.filter((m: any) => m.isEnabled).length);
+        }
+      }
+      if (convRes.ok) {
+        const data = await convRes.json();
+        if (typeof data.enabledMemoryCount === 'number') {
+          setEnabledMemoryCount(data.enabledMemoryCount);
+        }
+        if (!conversationId && Array.isArray(data.conversations) && data.conversations.length > 0) {
+          const latestId = data.conversations[0].id;
+          const msgRes = await fetch(`/api/ai/conversations/${latestId}/messages`, { headers });
+          const msgData = await msgRes.json();
+          if (msgRes.ok && Array.isArray(msgData.messages) && msgData.messages.length > 0) {
+            setConversationId(latestId);
+            setMessages(
+              msgData.messages.map((m: any) => ({
+                id: `sql_${m.id}`,
+                role: m.role === 'user' ? 'user' : 'model',
+                text: m.content,
+                timestamp: m.createdAt
+                  ? new Date(m.createdAt).toLocaleTimeString('uz-UZ', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '',
+              }))
+            );
+          }
+        }
+      }
+    } catch {}
+  }, [currentUser, conversationId]);
 
   useEffect(() => {
     try {
@@ -159,16 +227,32 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   }, [messages]);
 
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-        inputRef.current?.focus();
-      }, 150);
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    setTimeout(() => {
+      const box = drawerScrollRef.current;
+      if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+      inputRef.current?.focus();
+    }, 150);
+    void refreshDrawerMemoriesAndConv();
+  }, [isOpen, refreshDrawerMemoriesAndConv]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const onAuthOrMem = () => {
+      void refreshDrawerMemoriesAndConv();
+    };
+    window.addEventListener('kitest:auth_ready', onAuthOrMem);
+    window.addEventListener('kitest:memories_changed', onAuthOrMem);
+    return () => {
+      window.removeEventListener('kitest:auth_ready', onAuthOrMem);
+      window.removeEventListener('kitest:memories_changed', onAuthOrMem);
+    };
+  }, [refreshDrawerMemoriesAndConv]);
+
+  useEffect(() => {
+    const box = drawerScrollRef.current;
+    if (box) {
+      box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+    }
   }, [messages, streamingText, isLoading]);
 
   const askGeminiRestFallback = async (
@@ -227,6 +311,8 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
       let accumulated = '';
       let streamSucceeded = false;
+      const executedActions: Array<{ label?: string; raw?: any }> = [];
+      let autoSavedMemory = false;
 
       try {
         const res = await fetch('/api/ai/chat-stream', {
@@ -238,6 +324,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             userName: currentUser?.name || "O'quvchi",
             history: historyPayload,
             useRag: true,
+            allowAutoMemory,
           }),
         });
 
@@ -266,6 +353,15 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                   } else if (evt.type === 'delta') {
                     accumulated += evt.text || '';
                     setStreamingText(accumulated);
+                  } else if (evt.type === 'memory_updated') {
+                    autoSavedMemory = true;
+                    void refreshDrawerMemoriesAndConv();
+                    window.dispatchEvent(new Event('kitest:memories_changed'));
+                  } else if (evt.type === 'ui_action' && evt.action) {
+                    executedActions.push({ label: evt.action.label, raw: evt.action });
+                    window.dispatchEvent(
+                      new CustomEvent('kitest:ai_action', { detail: evt.action })
+                    );
                   } else if (evt.type === 'done') {
                     accumulated = evt.answer || accumulated;
                   } else if (evt.type === 'error') {
@@ -299,6 +395,8 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           role: 'model',
           text: accumulated || "Javob bo'sh qaytdi.",
+          executedActions: executedActions.length > 0 ? executedActions : undefined,
+          autoSavedMemory,
           timestamp: new Date().toLocaleTimeString('uz-UZ', {
             hour: '2-digit',
             minute: '2-digit',
@@ -386,12 +484,31 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                   <Database className="w-3 h-3 text-emerald-500" />
-                  <span>Saqlanadigan xotira · Platforma bo'yicha gid</span>
+                  <span>
+                    {enabledMemoryCount > 0
+                      ? `${enabledMemoryCount} ta shaxsiy xotira faol`
+                      : 'Saqlanadigan xotira'}{' '}
+                    · Platforma bo&apos;yicha gid
+                  </span>
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowMemoryPanel((s) => !s)}
+                title="Shaxsiy Xotira Markazi"
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  showMemoryPanel
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Brain className="w-3.5 h-3.5" />
+                <span>{memoriesList.length}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={handleClearChat}
@@ -425,6 +542,107 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
               </button>
             </div>
           </header>
+
+          {/* Collapsible Personal Memory Quick Panel */}
+          {showMemoryPanel && (
+            <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-emerald-50/50 dark:bg-slate-900/95 space-y-2 max-h-60 overflow-y-auto shrink-0">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span>Shaxsiy Uzoq Muddatli Xotira</span>
+                <label className="flex items-center gap-1.5 text-[11px] font-normal cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowAutoMemory}
+                    onChange={(e) => setAllowAutoMemory(e.target.checked)}
+                    className="accent-emerald-600"
+                  />
+                  <span>Avto-saqlash</span>
+                </label>
+              </div>
+              {!currentUser || currentUser.isIncognito ? (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Shaxsiy xotirani saqlash uchun tizimga kiring.
+                </p>
+              ) : (
+                <>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newMemTitle}
+                      onChange={(e) => setNewMemTitle(e.target.value)}
+                      placeholder="Sarlavha"
+                      className="w-1/3 px-2 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={newMemContent}
+                      onChange={(e) => setNewMemContent(e.target.value)}
+                      placeholder="AI eslab qoladigan ma'lumot..."
+                      className="flex-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!newMemTitle.trim() || !newMemContent.trim()) {
+                          setMemFeedback("Sarlavha va matn kiriting");
+                          return;
+                        }
+                        const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                        const res = await fetch('/api/ai/memories', {
+                          method: 'POST',
+                          headers,
+                          body: JSON.stringify({
+                            title: newMemTitle.trim(),
+                            category: 'goal',
+                            content: newMemContent.trim(),
+                            isEnabled: true,
+                          }),
+                        });
+                        if (res.ok) {
+                          setNewMemTitle('');
+                          setNewMemContent('');
+                          setMemFeedback('Saqlandi');
+                          setTimeout(() => setMemFeedback(''), 2000);
+                          void refreshDrawerMemoriesAndConv();
+                          window.dispatchEvent(new Event('kitest:memories_changed'));
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                  {memFeedback && <div className="text-[10px] text-emerald-600 dark:text-emerald-400">{memFeedback}</div>}
+                  <div className="space-y-1">
+                    {memoriesList.slice(0, 6).map((m) => (
+                      <div
+                        key={m.id}
+                        className="p-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold">{m.title}:</span>{' '}
+                          <span className="text-slate-500 dark:text-slate-400">{m.content}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const headers = await getKitestAuthHeaders();
+                            const res = await fetch(`/api/ai/memories/${m.id}`, { method: 'DELETE', headers });
+                            if (res.ok) {
+                              void refreshDrawerMemoriesAndConv();
+                              window.dispatchEvent(new Event('kitest:memories_changed'));
+                            }
+                          }}
+                          className="text-rose-500 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Platform Features Quick Explorer */}
           <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 space-y-2.5 shrink-0">
@@ -469,7 +687,10 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-white dark:bg-slate-950">
+          <div
+            ref={drawerScrollRef}
+            className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 bg-white dark:bg-slate-950"
+          >
             {messages.map((msg, idx) => {
               const isUser = msg.role === 'user';
               return (
@@ -509,12 +730,71 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                       {msg.text}
                     </div>
 
+                    {((msg.executedActions && msg.executedActions.length > 0) || msg.autoSavedMemory) && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {msg.autoSavedMemory && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                            <Brain className="w-3 h-3" />
+                            <span>Xotiraga saqlandi</span>
+                          </span>
+                        )}
+                        {msg.executedActions?.map((act, aIdx) => (
+                          <button
+                            key={aIdx}
+                            type="button"
+                            onClick={() => {
+                              if (act.raw) {
+                                window.dispatchEvent(
+                                  new CustomEvent('kitest:ai_action', { detail: act.raw })
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-600 dark:text-sky-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>{act.label || 'Amal bajarildi'}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     <div
-                      className={`text-[10px] mt-1.5 text-right font-mono tabular-nums ${
-                        isUser ? 'text-indigo-100' : 'text-slate-400 dark:text-slate-500'
+                      className={`text-[10px] mt-1.5 flex items-center justify-between gap-2 font-mono tabular-nums ${
+                        isUser ? 'text-indigo-100 justify-end' : 'text-slate-400 dark:text-slate-500'
                       }`}
                     >
-                      {msg.timestamp}
+                      {!isUser && currentUser && !currentUser.isIncognito && msg.id !== 'msg_welcome' && (
+                        <button
+                          type="button"
+                          disabled={savedMemIds[msg.id]}
+                          onClick={async () => {
+                            try {
+                              const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                              const res = await fetch('/api/ai/memories', {
+                                method: 'POST',
+                                headers,
+                                body: JSON.stringify({
+                                  title: msg.text.slice(0, 48).replace(/\s+/g, ' '),
+                                  category: 'interest',
+                                  content: msg.text.slice(0, 320),
+                                  isEnabled: true,
+                                }),
+                              });
+                              if (res.ok) {
+                                setSavedMemIds((p) => ({ ...p, [msg.id]: true }));
+                                setEnabledMemoryCount((c) => c + 1);
+                                void refreshDrawerMemoriesAndConv();
+                                window.dispatchEvent(new Event('kitest:memories_changed'));
+                              }
+                            } catch {}
+                          }}
+                          className="inline-flex items-center gap-1 font-sans text-[11px] text-indigo-600 dark:text-sky-400 hover:underline cursor-pointer"
+                        >
+                          <Brain className="w-3 h-3" />
+                          <span>{savedMemIds[msg.id] ? 'Saqlandi' : 'Xotiraga saqlash'}</span>
+                        </button>
+                      )}
+                      <span>{msg.timestamp}</span>
                     </div>
                   </div>
 
@@ -537,8 +817,6 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                 </div>
               </div>
             )}
-
-            <div ref={messagesEndRef} />
           </div>
 
           <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 shrink-0">

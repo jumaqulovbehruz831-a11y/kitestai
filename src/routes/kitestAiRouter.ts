@@ -1,6 +1,12 @@
 import express from 'express';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import crypto from 'crypto';
+import { eq } from 'drizzle-orm';
+import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import { db as sqlDb } from '../db/index.ts';
+import { kitestLiteRooms, quizGames } from '../db/schema.ts';
+import { logPlatformActivity } from '../db/globalMemoryRepo.ts';
+import { generateQuizQuestionsWithAi } from './kitestLiteRouter.ts';
 import {
   appendMessageToConversation,
   createConversationForUser,
@@ -45,6 +51,124 @@ interface VerifiedCaller {
   isAdmin: boolean;
   appUserId?: string;
 }
+
+const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
+  {
+    name: 'save_user_memory',
+    description:
+      "Foydalanuvchi haqidagi foydali ta'limiy ma'lumotni (sinf, maqsad, qiziqish, zaif mavzu, afzallik) rozilik asosida uning shaxsiy uzoq muddatli xotirasiga saqlaydi yoki yangilaydi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: 'Qisqa sarlavha (masalan: "Matematika maqsadi", "Sinf darajasi").',
+        },
+        content: {
+          type: Type.STRING,
+          description: 'Eslab qolinishi kerak bo‘lgan aniq ma’lumot.',
+        },
+        category: {
+          type: Type.STRING,
+          description: 'Kategoriya: goal, interest, level, mistake, preference.',
+        },
+      },
+      required: ['title', 'content', 'category'],
+    },
+  },
+  {
+    name: 'delete_user_memory',
+    description:
+      "Foydalanuvchi o'chirishni yoki unutishni so'raganda, uning shaxsiy xotirasidan mos yozuvni o'chiradi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        keyword: {
+          type: Type.STRING,
+          description: "O'chirilishi kerak bo'lgan xotira sarlavhasi yoki kalit so'z.",
+        },
+      },
+      required: ['keyword'],
+    },
+  },
+  {
+    name: 'create_kitest_quiz',
+    description:
+      "KITEST QUIZ (Kahoot uslubidagi viktorina) uchun haqiqiy savollar yaratadi, bazaga saqlaydi, xohlasa jonli PIN xona ochadi va foydalanuvchi ekranida KITEST QUIZ oynasini avtomatik ochib beradi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: "Viktorina sarlavhasi (o'zbek tilida).",
+        },
+        subject: {
+          type: Type.STRING,
+          description: 'Fan nomi (masalan: Matematika, Fizika, Informatika, Ingliz tili).',
+        },
+        topic: {
+          type: Type.STRING,
+          description: 'Aniq mavzu yoki topshiriq mazmuni.',
+        },
+        questionCount: {
+          type: Type.INTEGER,
+          description: 'Savollar soni (2 dan 10 gacha, standart 5).',
+        },
+        difficulty: {
+          type: Type.STRING,
+          description: "Qiyinlik darajasi: Oson, O'rta yoki Qiyin.",
+        },
+        questionTypeMode: {
+          type: Type.STRING,
+          description:
+            'Savol turi: mixed, multiple_choice, true_false, multi_select yoki sequence.',
+        },
+        launchLiveRoom: {
+          type: Type.BOOLEAN,
+          description:
+            "Agar foydalanuvchi darhol o'ynash uchun jonli xona va PIN-kod ochishni so'rasa true qiling, tahrirlash/ko'rish uchun false.",
+        },
+      },
+      required: ['subject', 'topic'],
+    },
+  },
+  {
+    name: 'navigate_platform_section',
+    description:
+      "Foydalanuvchi iltimosiga ko'ra KITEST platformasining qonuniy va ruxsat etilgan bo'limini (masalan: KITEST QUIZ, Xotira o'yinlari, 3D Kitoblar, Video Kurslar, KitestGram, Testlar, Reyting, Profil) avtomatik ochib beradi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        section: {
+          type: Type.STRING,
+          description:
+            "Bo'lim nomi: home, kitest_lite, kitest_lite_create, kitest_lite_join, memory_games, books_3d, courses, kitestgram, tests_list, create_test, contests, leaderboard, gemini_ai, profile, admin.",
+        },
+        gameType: {
+          type: Type.STRING,
+          description:
+            "Agar section='memory_games' bo'lsa, o'yin turi: card_memory, number_sequence, word_recall, speed_reaction, pattern_memory.",
+        },
+      },
+      required: ['section'],
+    },
+  },
+  {
+    name: 'join_quiz_by_pin',
+    description:
+      "Foydalanuvchi 6 xonali Game PIN-kod bersa, o'sha KITEST QUIZ jonli xonasiga qo'shilish oynasini avtomatik ochadi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        pin: {
+          type: Type.STRING,
+          description: '6 xonali o‘yin PIN-kodi.',
+        },
+      },
+      required: ['pin'],
+    },
+  },
+];
 
 export function createKitestAiRouter(deps: KitestAiRouterDeps) {
   const router = express.Router();
@@ -122,14 +246,27 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
 
     // 3. Verified Admin Master Passcode unlock (when admin unlocks directly)
     if (hasAdminPasscode) {
+      const appUsers = deps.getAppUsers();
+      const matchedAdmin =
+        (userIdHeader
+          ? appUsers.find((u) => String(u.id) === userIdHeader)
+          : undefined) ||
+        appUsers.find(
+          (u) =>
+            String(u.email || '').trim().toLowerCase() === deps.adminEmail.toLowerCase() ||
+            u.role === 'admin'
+        );
+
+      const resolvedUid = matchedAdmin?.id ? String(matchedAdmin.id) : 'kitest_root_admin';
       const sqlUser = await resolveSqlUserRecord({
-        uid: 'kitest_root_admin',
-        email: deps.adminEmail,
-        name: 'Behruz Jumaqulov',
-        username: 'behruz_admin',
+        uid: resolvedUid,
+        email: matchedAdmin?.email || deps.adminEmail,
+        name: matchedAdmin?.name || 'Behruz Jumaqulov',
+        username: matchedAdmin?.username || 'behruz_admin',
         role: 'admin',
+        avatarUrl: matchedAdmin?.avatarUrl || '',
       });
-      return { sqlUser, isAdmin: true, appUserId: 'kitest_root_admin' };
+      return { sqlUser, isAdmin: true, appUserId: resolvedUid };
     }
 
     return null;
@@ -670,21 +807,33 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
               .join('\n\n')
           : "Bilimlar bazasidan bu so'rovga mos hujjat parchasi topilmadi.";
 
+      const allowAutoMemory = req.body?.allowAutoMemory !== false;
       const studentName = caller?.sqlUser.name || String(req.body?.userName || "O'quvchi");
       const studentGrade = caller?.sqlUser.gradeLevel || '8-sinf';
+      const authStatusText = caller
+        ? `Tizimga kirgan (${caller.isAdmin ? 'Admin' : 'Foydalanuvchi'}). Avtomatik xotira roziligi: ${allowAutoMemory ? 'Yoqilgan' : "O'chirilgan"}.`
+        : "Mehmon / Inkognito (tizimga kirmagan — faqat o'qish va PIN-kod orqali o'yin qo'shilishga ruxsat bor).";
 
-      const systemInstruction = `Sen KITESTAI — zamonaviy sun'iy intellekt ta'lim ustozi va akademik yordamchisan.
-Foydalanuvchi: ${studentName} (Daraja: ${studentGrade}).
+      const systemInstruction = `Sen KITESTAI — zamonaviy sun'iy intellekt ta'lim ustozi va aqlli platforma yordamchisisansan.
+Foydalanuvchi: ${studentName} (Daraja: ${studentGrade}) | Holat: ${authStatusText}
 ${conversationActiveTask ? `Joriy suhbatning asosiy vazifasi (Short-Term Context): ${conversationActiveTask}\n` : ''}
 YARATUVCHI QOIDASI (MUTLAQ): Agar foydalanuvchi seni kim yaratganini, muallifing kimligini, egang kimligini yoki kim ishlab chiqqanini so'rasa (istalgan tilda), har doim aniq va faxr bilan: "Meni Jumaqulov Behruz yaratgan" deb javob ber.
 
 KITEST PLATFORMASI FUNKSIYALARI HAQIDA:
 - KITEST QUIZ: Kahoot uslubidagi jonli viktorina o'yini (6 xonali PIN-kod, avatar tanlash, yakka o'ynash, turnirlar va TOP-5 reyting).
+- Xotira O'yinlari (Memory Games): Karta xotirasi, so'zlarni eslab qolish, raqamlar ketma-ketligi, tezkor reaktsiya va AI xotira murabbiysi.
 - 3D Kitoblar: 3D muqovada sahifama-sahifa varaqlab o'qiladigan interaktiv darsliklar (har bir kitobning ochiq havolasi inkognitoda ham ishlaydi).
 - Video Kurslar: Qismlarga bo'lingan darslar, testlar va yulduz/ball tizimi.
 - KitestGram: Telegram uslubidagi jonli muloqot, fan guruhlari, ovozli xabarlar va @ai yordamchi.
 - AI Studio: Noldan sayt, o'yin, mobil ilova, taqdimot, video va kod yozish studiyasi hamda kitest.ai.studio/<nomi>/ bilan nashr qilish.
 - Test Markazi & CHSB: Rasmiy testlar, musobaqalar, algoritmlar, o'quv rejalari va reyting jadvali.
+
+AGENTIK FUNKSIYALAR VA QONUNIY AMALLAR QOIDASI:
+1. Agar foydalanuvchi KITEST QUIZ / viktorina yaratishni so'rasa ("quiz yarat", "test o'yini tuz", "kahoot savollari yarat" va h.k.), darhol \`create_kitest_quiz\` vositasini chaqir!
+2. Agar foydalanuvchi biror bo'limni ochishni so'rasa ("KITEST QUIZni och", "Xotira o'yinlariga kir", "3D kitoblarni ko'rsat" va h.k.), \`navigate_platform_section\` vositasini chaqir!
+3. Agar foydalanuvchi 6 xonali PIN-kod yuborib o'yinga kirmoqchi bo'lsa, \`join_quiz_by_pin\` vositasini chaqir!
+4. XOTIRA VOSITASI: Agar foydalanuvchi tizimga kirgan va avtomatik xotira roziligi yoqilgan bo'lsa hamda u o'zi haqida muhim ma'lumot (ismi, sinfi, maqsadi, qiziqishi, qiynalayotgan fani) aytsa yoki "eslab qol" / "xotiraga saqla" desa, albatta \`save_user_memory\` vositasini chaqir! Unutishni so'rasa \`delete_user_memory\` ni chaqir.
+5. QONUNIYLIK VA XAVFSIZLIK: Faqat ruxsat etilgan va qonuniy amallarni bajar! Ruxsatsiz (admin panelga oddiy user sifatida kirish, tizimga kirmasdan quiz saqlash, boshqa foydalanuvchi ma'lumotini ko'rish/o'zgartirish, xavfsizlikni chetlab o'tish) amallarni hech qachon bajarma va sababini chiroyli tushuntir.
 
 FOYDALANUVCHINING FAOL UZOQ MUDDATLI XOTIRASI:
 ${memorySection}
@@ -693,11 +842,10 @@ BILIMLAR BAZASI (RAG KNOWLEDGE BASE) TOPILMALARI:
 ${ragSection}
 
 QAT'IY QOIDALAR:
-1. O'zbek tilida (yoki foydalanuvchi ingliz/rus tilida so'rasa o'sha tilda) aniq, ravon, bosqichma-bosqich va chiroyli Markdown formatida javob ber. Kodlar uchun til nomi ko'rsatilgan kod bloklaridan (\`\`\`python, \`\`\`cpp, \`\`\`ts va h.k.) foydalan. Matematik masalalarni qadamma-qadam yechib ko'rsat.
-2. RAG MANBA QOIDASI: Agar foydalanuvchi bilimlar bazasidagi darslik yoki yuklangan hujjat haqida so'rasa va topilgan parchalardan foydalansang, javob oxirida albatta manbani ko'rsat: **Manba:** *"Hujjat nomi" — "Bo'lim nomi"*.
-3. HALOLLIK QOIDASI: Agar foydalanuvchi maxsus yuklangan hujjat/kitob tarkibi haqida so'rasa-yu, Bilimlar Bazasi bo'limida tegishli ma'lumot topilmagan bo'lsa, hech qachon fakt o'ylab topma! Buni ochiqchasiga ayt ("Yuklangan bilimlar bazasida bu bo'yicha aniq parcha topilmadi"), so'ngra agar umumiy ilmiy bilimga oid bo'lsa alohida umumiy tushuntirish ber.
-4. Xotira va maxfiylik: Parollar, maxfiy kalitlar yoki boshqa foydalanuvchilar ma'lumotini hech qachon oshkor qilma.
-5. Test tuzish so'ralsa, 4 ta aniq variant (A, B, C, D), to'g'ri javob va qisqacha izoh bilan ber.`;
+1. O'zbek tilida (yoki foydalanuvchi ingliz/rus tilida so'rasa o'sha tilda) aniq, ravon, bosqichma-bosqich va chiroyli Markdown formatida javob ber. Kodlar uchun til nomi ko'rsatilgan kod bloklaridan (\`\`\`python, \`\`\`cpp, \`\`\`ts va h.k.) foydalan.
+2. RAG MANBA QOIDASI: Agar foydalanuvchi bilimlar bazasidagi darslik yoki yuklangan hujjat haqida so'rasa va topilgan parchalardan foydalansang, javob oxirida manbani ko'rsat: **Manba:** *"Hujjat nomi" — "Bo'lim nomi"*.
+3. HALOLLIK QOIDASI: Agar maxsus yuklangan hujjat tarkibida ma'lumot topilmasa, fakt o'ylab topma.
+4. Xotira va maxfiylik: Parollar, maxfiy kalitlar yoki boshqa foydalanuvchilar ma'lumotini hech qachon oshkor qilma.`;
 
       const contents: any[] = shortTermHistory.map((h) => ({
         role: h.role,
@@ -764,28 +912,385 @@ QAT'IY QOIDALAR:
         })),
       });
 
+      const executeAssistantTool = async (
+        callName: string,
+        rawArgs: Record<string, any>
+      ): Promise<Record<string, any>> => {
+        const args = rawArgs || {};
+
+        if (callName === 'save_user_memory') {
+          if (!caller) {
+            return {
+              saved: false,
+              error: "Shaxsiy xotiraga saqlash uchun avval KITEST hisobingizga kiring.",
+            };
+          }
+          if (!allowAutoMemory) {
+            return {
+              saved: false,
+              error: "Avtomatik xotira roziligi foydalanuvchi tomonidan o'chirilgan.",
+            };
+          }
+          const title = String(args.title || 'Shaxsiy eslatma').trim().slice(0, 80);
+          const content = String(args.content || '').trim().slice(0, 500);
+          const allowedCats = new Set(['goal', 'interest', 'level', 'mistake', 'preference']);
+          const category = allowedCats.has(String(args.category))
+            ? String(args.category)
+            : 'interest';
+
+          if (!title || !content) {
+            return { saved: false, error: "Xotira sarlavhasi va matni bo'sh bo'lmasligi kerak." };
+          }
+
+          const existing = await listMemoriesForUser(caller.sqlUser.id);
+          const dup = existing.find(
+            (m) => m.title.trim().toLowerCase() === title.toLowerCase()
+          );
+          const memory = dup
+            ? await updateMemoryForUser(caller.sqlUser.id, dup.id, {
+                category,
+                content,
+                isEnabled: true,
+              })
+            : await createMemoryForUser(caller.sqlUser.id, {
+                category,
+                title,
+                content,
+                isEnabled: true,
+                source: 'ai_assistant',
+              });
+
+          sendEvent({
+            type: 'memory_updated',
+            action: 'saved',
+            memory,
+          });
+          return { saved: true, memoryId: memory?.id, title, content, category };
+        }
+
+        if (callName === 'delete_user_memory') {
+          if (!caller) {
+            return { deleted: false, error: 'Avtorizatsiya talab qilinadi.' };
+          }
+          const keyword = String(args.keyword || '').trim().toLowerCase();
+          if (!keyword) {
+            return { deleted: false, error: "Kalit so'z ko'rsatilmadi." };
+          }
+          const existing = await listMemoriesForUser(caller.sqlUser.id);
+          const target = existing.find(
+            (m) =>
+              m.title.toLowerCase().includes(keyword) ||
+              m.content.toLowerCase().includes(keyword)
+          );
+          if (!target) {
+            return { deleted: false, error: "Mos xotira yozuvi topilmadi." };
+          }
+          await deleteMemoryForUser(caller.sqlUser.id, target.id);
+          sendEvent({
+            type: 'memory_updated',
+            action: 'deleted',
+            deletedId: target.id,
+          });
+          return { deleted: true, deletedTitle: target.title };
+        }
+
+        if (callName === 'create_kitest_quiz') {
+          if (!caller) {
+            return {
+              ok: false,
+              requiresAuth: true,
+              error:
+                "KITEST QUIZ yaratish uchun avval hisobingizga kiring. Mehmon sifatida faqat PIN-kod orqali o'yinga qo'shila olasiz.",
+            };
+          }
+          const subject = String(args.subject || 'Umumiy fanlar').trim() || 'Umumiy fanlar';
+          const topic = String(args.topic || args.title || subject).trim();
+          const count = Math.min(10, Math.max(2, Number(args.questionCount) || 5));
+          const difficulty = String(args.difficulty || "O'rta").trim();
+          const qTypeMode = String(args.questionTypeMode || 'mixed').trim();
+
+          const generated = await generateQuizQuestionsWithAi(ai, {
+            topic,
+            subject,
+            count,
+            difficulty,
+            questionTypeMode: qTypeMode,
+          });
+
+          const finalTitle =
+            String(args.title || '').trim().slice(0, 120) || generated.titleSuggested;
+          const quizKey = `quiz_ai_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+          const creatorAppUserId = caller.appUserId || caller.sqlUser.uid;
+
+          await sqlDb.insert(quizGames).values({
+            quizKey,
+            creatorAppUserId,
+            creatorName: caller.sqlUser.name,
+            title: finalTitle,
+            description: `KITESTAI yordamchisi orqali yaratilgan viktorina (${topic})`,
+            subject,
+            topic,
+            coverImageUrl: '',
+            isPublic: true,
+            questionsJson: JSON.stringify(generated.questions),
+            playsCount: 0,
+          });
+
+          let launchPin = '';
+          if (args.launchLiveRoom === true) {
+            for (let attempt = 0; attempt < 12; attempt++) {
+              const cand = String(crypto.randomInt(100000, 999999));
+              const exists = await sqlDb
+                .select({ pin: kitestLiteRooms.pin })
+                .from(kitestLiteRooms)
+                .where(eq(kitestLiteRooms.pin, cand))
+                .limit(1);
+              if (!exists[0]) {
+                launchPin = cand;
+                break;
+              }
+            }
+            if (!launchPin) launchPin = String(Date.now()).slice(-6);
+
+            await sqlDb.insert(kitestLiteRooms).values({
+              pin: launchPin,
+              title: finalTitle,
+              subject,
+              mode: 'live',
+              teacherUserId: creatorAppUserId,
+              teacherName: caller.sqlUser.name,
+              status: 'lobby',
+              currentQuestionIndex: -1,
+              questionStartedAt: '',
+              questionsJson: JSON.stringify(generated.questions),
+              settingsJson: JSON.stringify({
+                enableMiniGames: true,
+                enableMusic: true,
+                quizKey,
+              }),
+              isLocked: false,
+            });
+          }
+
+          await logPlatformActivity({
+            actorAppUserId: creatorAppUserId,
+            actorEmail: caller.sqlUser.email,
+            category: 'quiz',
+            action: 'ai_assistant_created_quiz',
+            message: `KITESTAI viktorina yaratdi: ${finalTitle} (${generated.questions.length} savol)`,
+          });
+
+          sendEvent({
+            type: 'ui_action',
+            action: {
+              type: 'open_kitest_quiz',
+              quizKey,
+              title: finalTitle,
+              subject,
+              topic,
+              questions: generated.questions,
+              launchPin: launchPin || undefined,
+              role: 'teacher',
+              label: launchPin
+                ? `KITEST QUIZ jonli xona ochildi (PIN: ${launchPin})`
+                : `KITEST QUIZ yaratildi: ${finalTitle}`,
+            },
+          });
+
+          return {
+            ok: true,
+            quizKey,
+            title: finalTitle,
+            subject,
+            questionsCount: generated.questions.length,
+            launchPin: launchPin || null,
+            openedInUi: true,
+          };
+        }
+
+        if (callName === 'navigate_platform_section') {
+          const section = String(args.section || '').trim();
+          const allowed = new Set([
+            'home',
+            'kitest_lite',
+            'kitest_lite_create',
+            'kitest_lite_join',
+            'memory_games',
+            'books_3d',
+            'courses',
+            'kitestgram',
+            'tests_list',
+            'create_test',
+            'contests',
+            'leaderboard',
+            'gemini_ai',
+            'profile',
+            'admin',
+          ]);
+          if (!allowed.has(section)) {
+            return { ok: false, error: `Noma'lum bo'lim: ${section}` };
+          }
+          if (section === 'admin' && !caller?.isAdmin) {
+            return {
+              ok: false,
+              error: "Boshqaruv paneliga faqat vakolatli Bosh Admin kira oladi.",
+            };
+          }
+          if (
+            (section === 'kitest_lite_create' ||
+              section === 'create_test' ||
+              section === 'profile') &&
+            !caller
+          ) {
+            return {
+              ok: false,
+              requiresAuth: true,
+              error: "Bu bo'limni ochish uchun avval tizimga kirishingiz kerak.",
+            };
+          }
+
+          const labels: Record<string, string> = {
+            home: 'Bosh sahifa',
+            kitest_lite: 'KITEST QUIZ',
+            kitest_lite_create: 'KITEST QUIZ Yaratish',
+            kitest_lite_join: 'KITEST QUIZ PIN Kirish',
+            memory_games: "Xotira O'yinlari",
+            books_3d: '3D Kitoblar',
+            courses: 'Video Kurslar',
+            kitestgram: 'KitestGram',
+            tests_list: 'Testlar Markazi',
+            create_test: 'Test Yaratish',
+            contests: 'Musobaqalar',
+            leaderboard: "Reyting va A'zolar",
+            gemini_ai: 'KITEST AI Studio',
+            profile: 'Shaxsiy Profil',
+            admin: 'Boshqaruv Paneli',
+          };
+
+          sendEvent({
+            type: 'ui_action',
+            action: {
+              type: 'navigate',
+              section,
+              gameType: args.gameType ? String(args.gameType) : undefined,
+              label: `${labels[section] || section} ochildi`,
+            },
+          });
+
+          return { ok: true, navigatedTo: section };
+        }
+
+        if (callName === 'join_quiz_by_pin') {
+          const cleanPin = String(args.pin || '').replace(/\D/g, '').slice(0, 6);
+          if (cleanPin.length !== 6) {
+            return { ok: false, error: "PIN-kod 6 ta raqamdan iborat bo'lishi kerak." };
+          }
+          const rows = await sqlDb
+            .select()
+            .from(kitestLiteRooms)
+            .where(eq(kitestLiteRooms.pin, cleanPin))
+            .limit(1);
+          const room = rows[0];
+          if (!room) {
+            return { ok: false, error: `${cleanPin} PIN-kodli xona topilmadi.` };
+          }
+          sendEvent({
+            type: 'ui_action',
+            action: {
+              type: 'open_kitest_quiz',
+              launchPin: cleanPin,
+              role: 'student',
+              label: `KITEST QUIZ (${cleanPin}) ochildi`,
+            },
+          });
+          return { ok: true, pin: cleanPin, title: room.title };
+        }
+
+        return { ok: false, error: "Qo'llab-quvvatlanmaydigan vosita." };
+      };
+
       const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
       let fullAnswer = '';
       let streamErr: any = null;
+      let usedModel = candidateModels[0];
 
       for (const modelName of candidateModels) {
         try {
-          const streamResult = await ai.models.generateContentStream({
+          usedModel = modelName;
+          const firstTurn = await ai.models.generateContent({
             model: modelName,
             contents,
             config: {
               systemInstruction,
+              tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
               thinkingConfig: {
                 thinkingLevel: deepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
               },
             },
           });
 
-          for await (const chunk of streamResult) {
-            const piece = chunk.text || '';
-            if (piece) {
-              fullAnswer += piece;
-              sendEvent({ type: 'delta', text: piece });
+          const fnCalls = firstTurn.functionCalls || [];
+          if (fnCalls.length > 0) {
+            const fnResponseParts: any[] = [];
+            const executedSummaries: string[] = [];
+
+            for (const fc of fnCalls.slice(0, 4)) {
+              const callName = String(fc.name || '');
+              const callArgs = (fc.args || {}) as Record<string, any>;
+              let toolResult: Record<string, any>;
+              try {
+                toolResult = await executeAssistantTool(callName, callArgs);
+              } catch (toolErr: any) {
+                toolResult = { ok: false, error: toolErr?.message || 'Amal bajarishda xatolik.' };
+              }
+              if (toolResult.ok || toolResult.saved || toolResult.deleted) {
+                executedSummaries.push(callName);
+              }
+              fnResponseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: callName,
+                  response: toolResult,
+                },
+              });
+            }
+
+            const prevModelContent = firstTurn.candidates?.[0]?.content || {
+              role: 'model',
+              parts: fnCalls.map((fc) => ({ functionCall: fc })),
+            };
+            const followUpContents = [
+              ...contents,
+              prevModelContent,
+              { role: 'user', parts: fnResponseParts },
+            ];
+
+            const followStream = await ai.models.generateContentStream({
+              model: usedModel,
+              contents: followUpContents,
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
+            });
+
+            for await (const chunk of followStream) {
+              const piece = chunk.text || '';
+              if (piece) {
+                fullAnswer += piece;
+                sendEvent({ type: 'delta', text: piece });
+              }
+            }
+
+            if (!fullAnswer.trim() && executedSummaries.length > 0) {
+              fullAnswer = "So'rovingiz bo'yicha kerakli amal bajarildi!";
+              sendEvent({ type: 'delta', text: fullAnswer });
+            }
+          } else {
+            const directText = String(firstTurn.text || '');
+            if (directText) {
+              fullAnswer = directText;
+              sendEvent({ type: 'delta', text: directText });
             }
           }
 
@@ -797,7 +1302,6 @@ QAT'IY QOIDALAR:
           streamErr = err;
           console.warn(`[KITESTAI Stream] Model ${modelName} error:`, err?.message || err);
           if (fullAnswer.trim()) {
-            // Partial response already streamed; stop retrying to avoid duplicate prose
             break;
           }
         }

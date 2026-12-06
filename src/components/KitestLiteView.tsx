@@ -38,6 +38,7 @@ import {
   Zap,
   BarChart3,
   Swords,
+  Star,
 } from 'lucide-react';
 import { User, TestItem } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
@@ -64,6 +65,19 @@ function resolveQuestionVisual(
   if (/python|kod|dastur|algoritm|web|react|c\+\+|html|informatik/.test(hay)) return quizCodingImg;
   if (/geograf|dunyo|tarix|daryo|poytaxt|qit|tog/.test(hay)) return quizGeoImg;
   return QUIZ_VISUAL_PRESETS[idx % QUIZ_VISUAL_PRESETS.length].url;
+}
+
+function getEmbedVideoUrl(rawUrl?: string): { kind: 'iframe' | 'video'; src: string } | null {
+  const url = String(rawUrl || '').trim();
+  if (!url) return null;
+  const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{6,})/);
+  if (ytMatch?.[1]) {
+    return { kind: 'iframe', src: `https://www.youtube.com/embed/${ytMatch[1]}` };
+  }
+  if (/^https?:\/\//i.test(url) || url.startsWith('/')) {
+    return { kind: 'video', src: url };
+  }
+  return null;
 }
 
 type QuizQuestionType =
@@ -167,6 +181,15 @@ interface KitestLiteViewProps {
   tests: TestItem[];
   initialPin?: string;
   initialRole?: 'portal' | 'teacher' | 'student';
+  aiDraft?: {
+    quizKey?: string;
+    title?: string;
+    subject?: string;
+    topic?: string;
+    questions?: any[];
+    launchPin?: string;
+  } | null;
+  onConsumeAiDraft?: () => void;
   onExit: () => void;
   onRequireLogin: () => void;
   onOpenPremium: () => void;
@@ -283,23 +306,37 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   tests,
   initialPin = '',
   initialRole = 'portal',
+  aiDraft = null,
+  onConsumeAiDraft,
   onExit,
   onRequireLogin,
 }) => {
+  const isGuestMode = !currentUser || Boolean(currentUser.isIncognito);
   const [screen, setScreen] = useState<QuizScreen>(() => {
-    if (initialPin || initialRole === 'student') return 'join_pin';
+    if (isGuestMode || initialPin || initialRole === 'student') return 'join_pin';
     if (initialRole === 'teacher') return 'create';
     return 'hub';
   });
+  const [browseHint, setBrowseHint] = useState<'all' | 'live' | 'solo'>('all');
   const [soundOn, setSoundOn] = useState(true);
 
   useEffect(() => {
+    if (isGuestMode) {
+      setScreen('join_pin');
+      return;
+    }
     if (initialPin || initialRole === 'student') {
       setScreen('join_pin');
     } else if (initialRole === 'teacher') {
       setScreen('create');
     }
-  }, [initialPin, initialRole]);
+  }, [isGuestMode, initialPin, initialRole]);
+
+  useEffect(() => {
+    if (isGuestMode && screen !== 'join_pin' && screen !== 'live_room') {
+      setScreen('join_pin');
+    }
+  }, [isGuestMode, screen]);
 
   // Catalog, Tournaments, Leaderboard, Stats
   const [quizzes, setQuizzes] = useState<QuizGameRecord[]>([]);
@@ -335,6 +372,15 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const [savingQuiz, setSavingQuiz] = useState(false);
   const [quizFormMsg, setQuizFormMsg] = useState('');
   const [quizFormErr, setQuizFormErr] = useState('');
+
+  // AI Question Generator in Quiz Creator
+  const [aiGenTopic, setAiGenTopic] = useState('');
+  const [aiGenCount, setAiGenCount] = useState(5);
+  const [aiGenType, setAiGenType] = useState('mixed');
+  const [aiGenDiff, setAiGenDiff] = useState("O'rta");
+  const [aiGenReplace, setAiGenReplace] = useState(true);
+  const [aiGenBusy, setAiGenBusy] = useState(false);
+  const [aiGenErr, setAiGenErr] = useState('');
 
   // Create Tournament Modal
   const [newTourOpen, setNewTourOpen] = useState(false);
@@ -383,6 +429,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     pointsEarned: number;
     explanation?: string;
   } | null>(null);
+  const autoRevealedIdxRef = useRef<number>(-1);
+  const [miniGameScore, setMiniGameScore] = useState(0);
+  const [miniGameTimeLeft, setMiniGameTimeLeft] = useState(8);
+  const [miniGameSubmitted, setMiniGameSubmitted] = useState(false);
+  const [miniGameStars, setMiniGameStars] = useState<Array<{ id: number; x: number; y: number }>>([]);
 
   // Solo / Bot Mode State
   const [soloQuiz, setSoloQuiz] = useState<QuizGameRecord | null>(null);
@@ -392,6 +443,13 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const [soloAnswers, setSoloAnswers] = useState<any[]>([]);
   const [soloQStartedAt, setSoloQStartedAt] = useState(Date.now());
   const [soloStartedAt, setSoloStartedAt] = useState(Date.now());
+  const [soloTimeLeft, setSoloTimeLeft] = useState(20);
+  const [soloStepFeedback, setSoloStepFeedback] = useState<{
+    isCorrect: boolean;
+    pointsEarned: number;
+    correctText: string;
+    explanation?: string;
+  } | null>(null);
   const [soloMultiSel, setSoloMultiSel] = useState<number[]>([]);
   const [soloSeqSel, setSoloSeqSel] = useState<string[]>([]);
   const [soloResult, setSoloResult] = useState<any | null>(null);
@@ -518,14 +576,23 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   // Reset per-question interaction state when live question index changes
   const currentLiveQ = activeRoom?.questions?.[activeRoom.currentQuestionIndex];
   useEffect(() => {
-    if (!activeRoom || !currentLiveQ) return;
+    if (!activeRoom) {
+      autoRevealedIdxRef.current = -1;
+      return;
+    }
+    if (activeRoom.status === 'lobby' || activeRoom.status === 'countdown') {
+      autoRevealedIdxRef.current = -1;
+    }
+    if (!currentLiveQ) return;
     setSelectedMultiIndices([]);
-    setAnswerFeedback(null);
-    if (currentLiveQ.questionType === 'sequence') {
-      const shuffled = [...(currentLiveQ.options || [])].sort(() => Math.random() - 0.5);
-      setSequenceOrder(shuffled);
-    } else {
-      setSequenceOrder([]);
+    if (activeRoom.status === 'question') {
+      setAnswerFeedback(null);
+      if (currentLiveQ.questionType === 'sequence') {
+        const shuffled = [...(currentLiveQ.options || [])].sort(() => Math.random() - 0.5);
+        setSequenceOrder(shuffled);
+      } else {
+        setSequenceOrder([]);
+      }
     }
   }, [activeRoom?.currentQuestionIndex, activeRoom?.status]);
 
@@ -551,7 +618,23 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         return Math.max(0, Math.ceil(limit - (Date.now() - started) / 1000));
       };
       setTimeLeft(calcLeft());
-      const iv = setInterval(() => setTimeLeft(calcLeft()), 500);
+      const iv = setInterval(() => setTimeLeft(calcLeft()), 400);
+      return () => clearInterval(iv);
+    }
+    if (activeRoom.status === 'minigame') {
+      setMiniGameScore(0);
+      setMiniGameTimeLeft(8);
+      setMiniGameSubmitted(false);
+      setMiniGameStars(
+        Array.from({ length: 6 }, (_, i) => ({
+          id: i + 1,
+          x: 12 + Math.floor(Math.random() * 76),
+          y: 16 + Math.floor(Math.random() * 64),
+        }))
+      );
+      const iv = setInterval(() => {
+        setMiniGameTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+      }, 1000);
       return () => clearInterval(iv);
     }
     if (activeRoom.status === 'finished') {
@@ -637,7 +720,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     }
   };
 
-  const handleRoomControl = async (action: string, extra?: Record<string, any>) => {
+  const handleRoomControl = useCallback(async (action: string, extra?: Record<string, any>) => {
     if (!activeRoom) return;
     try {
       const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
@@ -654,7 +737,66 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         setActiveRoom(data.room);
       }
     } catch {}
-  };
+  }, [activeRoom]);
+
+  // Auto-reveal when timer reaches 0 or all joined participants answered
+  useEffect(() => {
+    if (!activeRoom || roomRole !== 'host' || activeRoom.status !== 'question' || !currentLiveQ) {
+      return;
+    }
+    const idx = activeRoom.currentQuestionIndex;
+    if (autoRevealedIdxRef.current === idx) return;
+    const allAnswered =
+      activeRoom.participants.length > 0 &&
+      activeRoom.answeredCount >= activeRoom.participants.length;
+    if (timeLeft === 0 || allAnswered) {
+      autoRevealedIdxRef.current = idx;
+      void handleRoomControl('reveal');
+    }
+  }, [
+    activeRoom,
+    roomRole,
+    currentLiveQ,
+    timeLeft,
+    handleRoomControl,
+  ]);
+
+  // Submit bonus mini-game score once when student finishes 8s round
+  useEffect(() => {
+    if (
+      !activeRoom ||
+      activeRoom.status !== 'minigame' ||
+      roomRole !== 'student' ||
+      !participantKey ||
+      miniGameTimeLeft > 0 ||
+      miniGameSubmitted ||
+      miniGameScore <= 0
+    ) {
+      return;
+    }
+    setMiniGameSubmitted(true);
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/minigame-score`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ participantKey, bonusPoints: miniGameScore }),
+          }
+        );
+        const data = await res.json();
+        if (res.ok && data.room) setActiveRoom(data.room);
+      } catch {}
+    })();
+  }, [
+    activeRoom,
+    roomRole,
+    participantKey,
+    miniGameTimeLeft,
+    miniGameSubmitted,
+    miniGameScore,
+  ]);
 
   const handleStudentSubmitAnswer = async (payload: {
     optionIndex?: number;
@@ -720,9 +862,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     setSoloQIdx(0);
     setSoloAnswers([]);
     setSoloResult(null);
+    setSoloStepFeedback(null);
     setSoloStartedAt(Date.now());
     setSoloQStartedAt(Date.now());
     const firstQ = quiz.questions[0];
+    setSoloTimeLeft(firstQ?.timeLimitSec || 20);
     setSoloMultiSel([]);
     setSoloSeqSel(
       firstQ?.questionType === 'sequence'
@@ -732,27 +876,82 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     setScreen('solo_play');
   };
 
-  const advanceSoloQuestion = async (answerPayload: {
+  const advanceSoloQuestion = useCallback(async (answerPayload: {
     optionIndex?: number;
     selectedIndices?: number[];
     orderedItems?: string[];
   }) => {
-    if (!soloQuiz || soloSubmitting) return;
+    if (!soloQuiz || soloSubmitting || soloStepFeedback) return;
+    const currentQ = soloQuiz.questions[soloQIdx];
+    const timeTakenMs = Math.max(400, Date.now() - soloQStartedAt);
+
+    // Local immediate evaluation for Kahoot-style Green/Red feedback
+    let isCorrect = false;
+    let correctText = '';
+    if (currentQ) {
+      const qt = currentQ.questionType || 'multiple_choice';
+      if (qt === 'sequence') {
+        const expected = currentQ.sequenceItems?.length
+          ? currentQ.sequenceItems
+          : currentQ.options || [];
+        const given = answerPayload.orderedItems || [];
+        isCorrect =
+          given.length === expected.length &&
+          expected.every((val, i) => String(given[i]) === String(val));
+        correctText = expected.join(' → ');
+      } else if (qt === 'multi_select') {
+        const expectedSet = new Set(
+          currentQ.correctOptionIndices?.length
+            ? currentQ.correctOptionIndices
+            : [currentQ.correctOptionIndex]
+        );
+        const givenSet = new Set(answerPayload.selectedIndices || []);
+        isCorrect =
+          expectedSet.size === givenSet.size &&
+          Array.from(expectedSet).every((x) => givenSet.has(x));
+        correctText = Array.from(expectedSet)
+          .map((idx) => currentQ.options[idx])
+          .filter(Boolean)
+          .join(', ');
+      } else {
+        isCorrect = answerPayload.optionIndex === currentQ.correctOptionIndex;
+        correctText = currentQ.options[currentQ.correctOptionIndex] || '';
+      }
+    }
+
+    const limitMs = ((currentQ?.timeLimitSec || 20) * 1000) * 1.4;
+    const speedRatio = Math.max(0.15, Math.min(1, 1 - timeTakenMs / limitMs));
+    const pointsEarned = isCorrect
+      ? Math.round((currentQ?.points || 1000) * (0.5 + 0.5 * speedRatio))
+      : 0;
+
+    playLiteChime(isCorrect ? 'correct' : 'wrong', soundOn);
+    setSoloStepFeedback({
+      isCorrect,
+      pointsEarned,
+      correctText,
+      explanation: currentQ?.explanation,
+    });
+
     const nextAnswers = [
       ...soloAnswers,
       {
         questionIndex: soloQIdx,
-        timeTakenMs: Math.max(400, Date.now() - soloQStartedAt),
+        timeTakenMs,
         ...answerPayload,
       },
     ];
     setSoloAnswers(nextAnswers);
+
+    await new Promise((r) => setTimeout(r, 1350));
+    setSoloStepFeedback(null);
 
     const nextIdx = soloQIdx + 1;
     if (nextIdx < soloQuiz.questions.length) {
       const nextQ = soloQuiz.questions[nextIdx];
       setSoloQIdx(nextIdx);
       setSoloQStartedAt(Date.now());
+      setSoloTimeLeft(nextQ?.timeLimitSec || 20);
       setSoloMultiSel([]);
       setSoloSeqSel(
         nextQ?.questionType === 'sequence'
@@ -790,7 +989,47 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       }
     } catch {}
     setSoloSubmitting(false);
-  };
+  }, [
+    soloQuiz,
+    soloSubmitting,
+    soloStepFeedback,
+    soloQIdx,
+    soloQStartedAt,
+    soloAnswers,
+    soundOn,
+    currentUser?.name,
+    studentAvatar.emoji,
+    soloStartedAt,
+    soloMode,
+    soloTournamentId,
+    loadLeaderboard,
+    loadUserStats,
+    loadTournaments,
+  ]);
+
+  // Solo question live countdown timer
+  useEffect(() => {
+    if (screen !== 'solo_play' || !soloQuiz || soloResult || soloStepFeedback || soloSubmitting) {
+      return;
+    }
+    const q = soloQuiz.questions[soloQIdx];
+    if (!q) return;
+    if (soloTimeLeft <= 0) {
+      void advanceSoloQuestion({ optionIndex: -1 });
+      return;
+    }
+    const t = setTimeout(() => setSoloTimeLeft((p) => Math.max(0, p - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [
+    screen,
+    soloQuiz,
+    soloQIdx,
+    soloResult,
+    soloStepFeedback,
+    soloSubmitting,
+    soloTimeLeft,
+    advanceSoloQuestion,
+  ]);
 
   const handleSaveQuizGame = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -829,6 +1068,103 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       setQuizFormErr("Server bilan bog'lanishda xatolik.");
     } finally {
       setSavingQuiz(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!aiDraft || isGuestMode) return;
+    if (aiDraft.launchPin) {
+      void (async () => {
+        try {
+          const headers = await getKitestAuthHeaders();
+          const res = await fetch(
+            `/api/kitest-lite/rooms/${encodeURIComponent(aiDraft.launchPin!)}`,
+            { headers }
+          );
+          const data = await res.json();
+          if (res.ok && data.room) {
+            setActiveRoom(data.room);
+            setRoomRole('host');
+            setScreen('live_room');
+            playLiteChime('start', soundOn);
+            void loadQuizzes();
+          }
+        } catch {}
+      })();
+      onConsumeAiDraft?.();
+      return;
+    }
+
+    if (aiDraft.quizKey) setEditingQuizKey(aiDraft.quizKey);
+    if (aiDraft.title) setQTitle(aiDraft.title);
+    if (aiDraft.subject) setQSubject(aiDraft.subject);
+    if (aiDraft.topic) setQTopic(aiDraft.topic);
+    if (Array.isArray(aiDraft.questions) && aiDraft.questions.length > 0) {
+      setQItems(aiDraft.questions);
+    }
+    setQuizFormMsg("KITESTAI yordamchisi savollarni avtomatik yaratib yukladi!");
+    setQuizFormErr('');
+    setScreen('create');
+    void loadQuizzes();
+    onConsumeAiDraft?.();
+  }, [aiDraft, isGuestMode, soundOn, loadQuizzes, onConsumeAiDraft]);
+
+  const handleAiGenerateQuestions = async () => {
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
+    const topicVal = (aiGenTopic || qTopic || qTitle || qSubject).trim();
+    if (!topicVal || topicVal.length < 2) {
+      setAiGenErr("AI savol yaratishi uchun mavzu yoki topshiriq yozing.");
+      return;
+    }
+    setAiGenBusy(true);
+    setAiGenErr('');
+    setQuizFormErr('');
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/kitest-lite/ai-generate-questions', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          topic: topicVal,
+          subject: qSubject.trim() || 'Umumiy fanlar',
+          count: aiGenCount,
+          questionTypeMode: aiGenType,
+          difficulty: aiGenDiff,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAiGenErr(data.error || "AI savollar yarata olmadi.");
+        return;
+      }
+      const generated: LiteQuestion[] = Array.isArray(data.questions) ? data.questions : [];
+      if (generated.length === 0) {
+        setAiGenErr("AI bo'sh ro'yxat qaytardi. Qayta urining.");
+        return;
+      }
+      if (!qTitle.trim() && data.titleSuggested) {
+        setQTitle(data.titleSuggested);
+      }
+      if (!qTopic.trim()) {
+        setQTopic(topicVal);
+      }
+      setQItems((prev) => {
+        const hasOnlyEmptyStarter =
+          prev.length === 1 && !prev[0].text.trim() && prev[0].options.every((o) => !o.trim());
+        if (aiGenReplace || hasOnlyEmptyStarter) {
+          return generated;
+        }
+        return [...prev, ...generated];
+      });
+      setQuizFormMsg(`AI orqali ${generated.length} ta tayyor savol qo'shildi!`);
+      playLiteChime('correct', soundOn);
+    } catch {
+      setAiGenErr("Server bilan bog'lanishda xatolik.");
+    } finally {
+      setAiGenBusy(false);
     }
   };
 
@@ -929,6 +1265,10 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       desc: "Jonli xona oching va sinf bilan real vaqtda bellashing",
       icon: Users,
       accent: 'from-purple-600 to-pink-600',
+      onClick: () => {
+        setBrowseHint('live');
+        setScreen('browse');
+      },
     },
     {
       id: 'browse',
@@ -936,6 +1276,10 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       desc: "O'zingiz yoki AI botlarga qarshi mashq qiling",
       icon: Bot,
       accent: 'from-emerald-600 to-teal-600',
+      onClick: () => {
+        setBrowseHint('solo');
+        setScreen('browse');
+      },
     },
     {
       id: 'tournaments',
@@ -988,16 +1332,34 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           <button
             type="button"
             onClick={() => {
+              if (isGuestMode) {
+                if (screen === 'live_room') {
+                  setActiveRoom(null);
+                  setScreen('join_pin');
+                } else {
+                  onExit();
+                }
+                return;
+              }
               if (screen !== 'hub' && screen !== 'live_room') {
+                setBrowseHint('all');
                 setScreen('hub');
               } else {
                 onExit();
               }
             }}
-            className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>{screen === 'hub' ? 'KITESTga qaytish' : 'Bosh sahifa'}</span>
+            <span>
+              {isGuestMode
+                ? screen === 'live_room'
+                  ? 'PIN kirishga'
+                  : 'KITESTga qaytish'
+                : screen === 'hub'
+                ? 'KITESTga qaytish'
+                : 'Bosh sahifa'}
+            </span>
           </button>
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-white text-[#46178f] flex items-center justify-center shadow-[0_3px_0_rgba(0,0,0,0.2)]">
@@ -1013,14 +1375,16 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setScreen('join_pin')}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#46178f] hover:bg-purple-50 text-xs font-black shadow-[0_3px_0_rgba(0,0,0,0.2)] cursor-pointer"
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>PIN Kirish</span>
-          </button>
+          {!isGuestMode && (
+            <button
+              type="button"
+              onClick={() => setScreen('join_pin')}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#46178f] hover:bg-purple-50 text-xs font-black shadow-[0_3px_0_rgba(0,0,0,0.2)] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>PIN Kirish</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSoundOn((s) => !s)}
@@ -1032,7 +1396,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           <button
             type="button"
             onClick={onExit}
-            className="px-3.5 py-2 rounded-xl bg-[#E21B3C] hover:bg-[#cf1735] border-b-[3px] border-[#9e1028] text-white text-xs font-black cursor-pointer"
+            className="px-3.5 py-2 rounded-xl bg-[#E21B3C] hover:bg-[#cf1735] border-b-[3px] border-[#9e1028] text-white text-xs font-black cursor-pointer whitespace-nowrap shrink-0"
           >
             Chiqish
           </button>
@@ -1170,21 +1534,27 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleLaunchQuizRoom(q.quizKey)}
-                        className="py-2 px-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+                        className={`py-2 px-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer ${
+                          browseHint === 'live' ? 'ring-2 ring-amber-300' : ''
+                        }`}
                       >
                         Jonli Xona
                       </button>
                       <button
                         type="button"
                         onClick={() => startSoloQuiz(q, 'solo')}
-                        className="py-2 px-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                        className={`py-2 px-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer ${
+                          browseHint === 'solo' ? 'ring-2 ring-emerald-300' : ''
+                        }`}
                       >
                         Yakka
                       </button>
                       <button
                         type="button"
                         onClick={() => startSoloQuiz(q, 'bots')}
-                        className="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                        className={`py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer ${
+                          browseHint === 'solo' ? 'ring-2 ring-emerald-300' : ''
+                        }`}
                       >
                         AI Botlar
                       </button>
@@ -1219,19 +1589,27 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                             onRequireLogin();
                             return;
                           }
-                          const headers = await getKitestAuthHeaders({
-                            'Content-Type': 'application/json',
-                          });
-                          const res = await fetch('/api/kitest-lite/rooms', {
-                            method: 'POST',
-                            headers,
-                            body: JSON.stringify({ sourceTestId: t.id, mode: 'live' }),
-                          });
-                          const d = await res.json();
-                          if (res.ok && d.room) {
-                            setActiveRoom(d.room);
-                            setRoomRole('host');
-                            setScreen('live_room');
+                          setQuizFormErr('');
+                          try {
+                            const headers = await getKitestAuthHeaders({
+                              'Content-Type': 'application/json',
+                            });
+                            const res = await fetch('/api/kitest-lite/rooms', {
+                              method: 'POST',
+                              headers,
+                              body: JSON.stringify({ sourceTestId: t.id, mode: 'live' }),
+                            });
+                            const d = await res.json();
+                            if (res.ok && d.room) {
+                              setActiveRoom(d.room);
+                              setRoomRole('host');
+                              setScreen('live_room');
+                              playLiteChime('start', soundOn);
+                            } else {
+                              setQuizFormErr(d.error || 'Xona ochib bo‘lmadi.');
+                            }
+                          } catch {
+                            setQuizFormErr("Server bilan bog'lanishda xatolik.");
                           }
                         }}
                         className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold shrink-0 cursor-pointer"
@@ -1318,6 +1696,90 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 placeholder="O'yin tavsifi..."
                 className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white resize-none"
               />
+            </div>
+
+            {/* AI Question Generator Card */}
+            <div className="p-5 rounded-3xl bg-gradient-to-br from-[#161238] to-[#0e1429] border border-violet-500/40 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-violet-400" />
+                  <div>
+                    <h3 className="text-sm font-black text-white">AI bilan Savollar Yaratish</h3>
+                    <p className="text-[11px] text-slate-400">
+                      Mavzu yozing — AI Kahoot uslubidagi tayyor savollar, variantlar va izohlarni avtomatik tuzib beradi.
+                    </p>
+                  </div>
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiGenReplace}
+                    onChange={(e) => setAiGenReplace(e.target.checked)}
+                    className="accent-violet-500"
+                  />
+                  <span>Mavjudlarini almashtirish</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                <input
+                  type="text"
+                  value={aiGenTopic}
+                  onChange={(e) => setAiGenTopic(e.target.value)}
+                  placeholder="Mavzu yoki topshiriq (mas. Pifagor teoremasi va uchburchaklar)"
+                  className="md:col-span-5 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                />
+                <select
+                  value={aiGenCount}
+                  onChange={(e) => setAiGenCount(Number(e.target.value))}
+                  className="md:col-span-2 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                >
+                  {[3, 5, 8, 10].map((c) => (
+                    <option key={c} value={c}>
+                      {c} ta savol
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={aiGenType}
+                  onChange={(e) => setAiGenType(e.target.value)}
+                  className="md:col-span-3 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                >
+                  <option value="mixed">Aralash (5 xil tur)</option>
+                  <option value="multiple_choice">Oddiy test (4 variant)</option>
+                  <option value="true_false">Ha / Yo&apos;q</option>
+                  <option value="multi_select">Ko&apos;p tanlov</option>
+                  <option value="sequence">Ketma-ketlik</option>
+                </select>
+                <select
+                  value={aiGenDiff}
+                  onChange={(e) => setAiGenDiff(e.target.value)}
+                  className="md:col-span-2 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                >
+                  <option value="Oson">Oson</option>
+                  <option value="O'rta">O&apos;rta</option>
+                  <option value="Qiyin">Qiyin</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {aiGenErr ? (
+                  <span className="text-xs font-semibold text-rose-400">{aiGenErr}</span>
+                ) : (
+                  <span className="text-[11px] text-slate-400">
+                    Yaratilgan savollarni pastda tahrirlashingiz yoki darhol jonli xona ochishingiz mumkin.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={aiGenBusy}
+                  onClick={() => void handleAiGenerateQuestions()}
+                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Bot className={`w-4 h-4 ${aiGenBusy ? 'animate-spin' : ''}`} />
+                  <span>{aiGenBusy ? 'AI Yaratmoqda...' : 'AI Savol Yaratish'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Questions List */}
@@ -1661,6 +2123,18 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 >
                   {joinBusy ? 'Tekshirilmoqda...' : 'Kirish!'}
                 </button>
+
+                {isGuestMode && (
+                  <div className="pt-2 border-t border-slate-200 text-center">
+                    <button
+                      type="button"
+                      onClick={onRequireLogin}
+                      className="text-xs font-bold text-[#46178f] hover:underline cursor-pointer"
+                    >
+                      Ustoz / muallif sifatida xona ochish → Kirish
+                    </button>
+                  </div>
+                )}
               </form>
             ) : (
               <form
@@ -1818,7 +2292,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       onClick={() =>
                         void handleRoomControl(activeRoom.isLocked ? 'unlock' : 'lock')
                       }
-                      className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {activeRoom.isLocked ? (
                         <Unlock className="w-3.5 h-3.5 text-emerald-400" />
@@ -1829,31 +2303,54 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                     </button>
 
                     {activeRoom.status === 'lobby' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRoomControl('start')}
-                        className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Play className="w-4 h-4" />
-                        <span>Boshlash</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRoomControl('add_bots')}
+                          className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Bot className="w-4 h-4" />
+                          <span>Test botlar qo&apos;shish</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRoomControl('start')}
+                          className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Play className="w-4 h-4" />
+                          <span>Boshlash</span>
+                        </button>
+                      </>
                     )}
 
                     {activeRoom.status === 'question' && (
                       <button
                         type="button"
                         onClick={() => void handleRoomControl('reveal')}
-                        className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-black cursor-pointer"
+                        className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-black cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Natijani Ko&apos;rsatish
                       </button>
                     )}
 
-                    {(activeRoom.status === 'reveal' || activeRoom.status === 'question') && (
+                    {activeRoom.status === 'reveal' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRoomControl('minigame')}
+                        className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Star className="w-3.5 h-3.5" />
+                        <span>Mini-O&apos;yin (+Bonus)</span>
+                      </button>
+                    )}
+
+                    {(activeRoom.status === 'reveal' ||
+                      activeRoom.status === 'question' ||
+                      activeRoom.status === 'minigame') && (
                       <button
                         type="button"
                         onClick={() => void handleRoomControl('next')}
-                        className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black cursor-pointer"
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Keyingi Savol
                       </button>
@@ -1863,7 +2360,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleRoomControl('restart')}
-                        className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-black cursor-pointer"
+                        className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-black cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Qayta Boshlash
                       </button>
@@ -1885,78 +2382,121 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               </div>
             </div>
 
-            {/* Lobby Roster */}
+            {/* Lobby Stage with Kahoot White PIN Banner */}
             {activeRoom.status === 'lobby' && (
-              <div className="p-6 rounded-3xl bg-[#0e1429] border border-slate-800 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-extrabold">
-                    Kutish Xonasi ({activeRoom.participants.length} o&apos;quvchi)
-                  </h3>
-                  {roomRole === 'student' && participantKey && (
+              <div className="space-y-5">
+                <div className="p-6 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] flex flex-col sm:flex-row items-center justify-between gap-5">
+                  <div className="text-center sm:text-left">
+                    <div className="text-xs font-extrabold uppercase tracking-wider text-[#46178f]">
+                      O&apos;yinga qo&apos;shilish uchun Game PIN:
+                    </div>
                     <button
                       type="button"
-                      onClick={async () => {
-                        const nextEmoji =
-                          AVATAR_EMOJIS[Math.floor(Math.random() * AVATAR_EMOJIS.length)];
-                        const nextBg =
-                          AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
-                        const nextAv = { ...studentAvatar, emoji: nextEmoji, bg: nextBg };
-                        setStudentAvatar(nextAv);
-                        await fetch(
-                          `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/avatar`,
-                          {
-                            method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ participantKey, avatar: nextAv }),
-                          }
-                        );
+                      onClick={() => {
+                        navigator.clipboard?.writeText(activeRoom.pin);
+                        setCopiedPin(true);
+                        setTimeout(() => setCopiedPin(false), 1500);
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-violet-600 text-xs font-bold cursor-pointer"
+                      className="text-4xl sm:text-5xl font-black font-mono tracking-[0.22em] text-slate-900 hover:text-[#46178f] transition-colors cursor-pointer mt-1"
                     >
-                      Avatarni Almashtirish
+                      {activeRoom.pin}
                     </button>
+                    <div className="text-xs text-slate-500 mt-1">
+                      {copiedPin ? 'PIN nusxalandi!' : 'Nusxalash uchun bosing · QR-kodni skanerlang'}
+                    </div>
+                  </div>
+                  {qrDataUrl && (
+                    <img
+                      src={qrDataUrl}
+                      alt="Lobby QR"
+                      className="w-28 h-28 rounded-2xl border-2 border-slate-200 p-1 bg-white shrink-0"
+                    />
                   )}
                 </div>
 
-                {activeRoom.participants.length === 0 ? (
-                  <p className="text-sm text-slate-400 py-8 text-center">
-                    Ishtirokchilar PIN-kod ({activeRoom.pin}) orqali qo&apos;shilishini kuting...
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
-                    {activeRoom.participants.map((p) => (
-                      <div
-                        key={p.participantKey}
-                        className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col items-center gap-2 relative"
-                      >
-                        {roomRole === 'host' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleRoomControl('kick', { participantKey: p.participantKey })
+                <div className="p-6 rounded-3xl bg-[#0e1429] border border-slate-800 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-extrabold">
+                      Kutish Xonasi ({activeRoom.participants.length} o&apos;quvchi)
+                    </h3>
+                    {roomRole === 'student' && participantKey && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextEmoji =
+                            AVATAR_EMOJIS[Math.floor(Math.random() * AVATAR_EMOJIS.length)];
+                          const nextBg =
+                            AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+                          const nextAv = { ...studentAvatar, emoji: nextEmoji, bg: nextBg };
+                          setStudentAvatar(nextAv);
+                          await fetch(
+                            `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/avatar`,
+                            {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ participantKey, avatar: nextAv }),
                             }
-                            className="absolute top-1.5 right-1.5 text-slate-500 hover:text-rose-400 text-xs cursor-pointer"
-                            title="Chiqarib yuborish"
-                          >
-                            ×
-                          </button>
-                        )}
-                        <div
-                          className="w-12 h-12 rounded-2xl flex items-center justify-center text-2xl relative"
-                          style={{ backgroundColor: p.avatar?.bg || '#4F46E5' }}
-                        >
-                          <span>{p.avatar?.emoji || '🦊'}</span>
-                          {p.avatar?.accessory && (
-                            <span className="absolute -top-2 -right-1 text-sm">
-                              {p.avatar.accessory}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs font-bold truncate max-w-full">{p.name}</div>
-                      </div>
-                    ))}
+                          );
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-violet-600 text-xs font-bold cursor-pointer"
+                      >
+                        Avatarni Almashtirish
+                      </button>
+                    )}
                   </div>
-                )}
+
+                  {activeRoom.participants.length === 0 ? (
+                    <div className="py-8 text-center space-y-3">
+                      <p className="text-sm text-slate-400">
+                        Ishtirokchilar PIN-kod ({activeRoom.pin}) orqali qo&apos;shilishini kuting...
+                      </p>
+                      {roomRole === 'host' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRoomControl('add_bots')}
+                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Bot className="w-4 h-4" />
+                          <span>Mashq uchun AI botlarni qo&apos;shish</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
+                      {activeRoom.participants.map((p) => (
+                        <div
+                          key={p.participantKey}
+                          className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col items-center gap-2 relative"
+                        >
+                          {roomRole === 'host' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleRoomControl('kick', { participantKey: p.participantKey })
+                              }
+                              className="absolute top-1.5 right-1.5 text-slate-500 hover:text-rose-400 text-xs cursor-pointer"
+                              title="Chiqarib yuborish"
+                            >
+                              ×
+                            </button>
+                          )}
+                          <div
+                            className="w-12 h-12 rounded-2xl flex items-center justify-center text-2xl relative"
+                            style={{ backgroundColor: p.avatar?.bg || '#4F46E5' }}
+                          >
+                            <span>{p.avatar?.emoji || '🦊'}</span>
+                            {p.avatar?.accessory && (
+                              <span className="absolute -top-2 -right-1 text-sm">
+                                {p.avatar.accessory}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs font-bold truncate max-w-full">{p.name}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1987,7 +2527,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       {QUESTION_TYPE_LABELS[currentLiveQ.questionType || 'multiple_choice']}
                     </span>
                     <span className="w-12 h-12 rounded-full bg-[#46178f] text-white font-black text-lg flex items-center justify-center tabular-nums shadow-md">
-                      {timeLeft}
+                      {activeRoom.status === 'reveal' ? '0' : timeLeft}
                     </span>
                   </div>
 
@@ -2006,12 +2546,42 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       className="max-h-64 mx-auto rounded-2xl object-cover border border-slate-200 shadow-sm"
                     />
                   )}
+
+                  {(() => {
+                    const vid = getEmbedVideoUrl(currentLiveQ.videoUrl);
+                    if (!vid) return null;
+                    return vid.kind === 'iframe' ? (
+                      <div className="max-w-lg mx-auto aspect-video rounded-2xl overflow-hidden border border-slate-200">
+                        <iframe
+                          src={vid.src}
+                          title="Savol videosi"
+                          className="w-full h-full"
+                          allowFullScreen
+                        />
+                      </div>
+                    ) : (
+                      <video
+                        src={vid.src}
+                        controls
+                        className="max-h-64 mx-auto rounded-2xl border border-slate-200"
+                      />
+                    );
+                  })()}
                 </div>
 
-                {/* Interaction Controls */}
+                {/* Question Answer Controls */}
                 {activeRoom.status === 'question' && (
                   <>
-                    {currentLiveQ.questionType === 'sequence' ? (
+                    {roomRole === 'student' && answerFeedback ? (
+                      <div className="p-8 rounded-3xl bg-[#0e1429] border border-indigo-500/40 text-center space-y-2">
+                        <Sparkles className="w-10 h-10 text-amber-400 mx-auto" />
+                        <div className="text-xl font-black text-white">Javobingiz qabul qilindi!</div>
+                        <p className="text-xs text-slate-300">
+                          Barcha o&apos;yinchilar javob berishini kuting ({activeRoom.answeredCount} /{' '}
+                          {activeRoom.participants.length})...
+                        </p>
+                      </div>
+                    ) : currentLiveQ.questionType === 'sequence' ? (
                       <div className="space-y-3 max-w-2xl mx-auto">
                         {sequenceOrder.map((val, idx) => (
                           <div
@@ -2118,21 +2688,119 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   </>
                 )}
 
-                {answerFeedback && (
-                  <div
-                    className={`p-5 rounded-2xl border text-center space-y-1 ${
-                      answerFeedback.isCorrect
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                        : 'bg-rose-500/20 border-rose-400 text-rose-200'
-                    }`}
-                  >
-                    <div className="text-xl font-black">
-                      {answerFeedback.isCorrect
-                        ? `To'g'ri! +${answerFeedback.pointsEarned} ball`
-                        : "Noto'g'ri javob"}
-                    </div>
-                    {answerFeedback.explanation && (
-                      <p className="text-xs opacity-90">{answerFeedback.explanation}</p>
+                {/* KAHOOT REVEAL STAGE: STUDENT GREEN/RED FEEDBACK + VERTICAL BAR CHART */}
+                {activeRoom.status === 'reveal' && (
+                  <div className="space-y-4">
+                    {roomRole === 'student' && (
+                      <div
+                        className={`p-6 rounded-3xl text-center space-y-2 shadow-[0_8px_0_rgba(0,0,0,0.2)] ${
+                          answerFeedback?.isCorrect
+                            ? 'bg-[#26890C] text-white'
+                            : 'bg-[#E21B3C] text-white'
+                        }`}
+                      >
+                        <div className="text-2xl sm:text-3xl font-black">
+                          {answerFeedback?.isCorrect
+                            ? `To'g'ri! +${answerFeedback.pointsEarned} ball`
+                            : answerFeedback
+                            ? "Noto'g'ri javob!"
+                            : 'Vaqt tugadi!'}
+                        </div>
+                        {(() => {
+                          const me = activeRoom.participants.find(
+                            (p) => p.participantKey === participantKey
+                          );
+                          if (!me) return null;
+                          return (
+                            <div className="text-xs font-mono font-bold opacity-95">
+                              Jami ball: {me.score} · Seriya: {me.streak}x
+                            </div>
+                          );
+                        })()}
+                        {currentLiveQ.explanation && (
+                          <p className="text-xs opacity-90 max-w-xl mx-auto">
+                            {currentLiveQ.explanation}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Kahoot Vertical Bar Chart */}
+                    {currentLiveQ.questionType === 'sequence' ? (
+                      <div className="p-5 rounded-3xl bg-white text-slate-900 shadow-[0_6px_0_rgba(0,0,0,0.2)] space-y-2">
+                        <div className="text-xs font-black uppercase text-emerald-700">
+                          To&apos;g&apos;ri ketma-ketlik:
+                        </div>
+                        {(currentLiveQ.sequenceItems?.length
+                          ? currentLiveQ.sequenceItems
+                          : currentLiveQ.options
+                        ).map((it, idx) => (
+                          <div
+                            key={idx}
+                            className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-sm font-bold text-emerald-950"
+                          >
+                            {idx + 1}. {it}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-6 rounded-3xl bg-white text-slate-900 shadow-[0_6px_0_rgba(0,0,0,0.2)] space-y-5">
+                        {(() => {
+                          const counts = activeRoom.optionCounts || [];
+                          const maxVal = Math.max(1, ...counts);
+                          const correctSet = new Set(
+                            currentLiveQ.questionType === 'multi_select' &&
+                            Array.isArray(currentLiveQ.correctOptionIndices)
+                              ? currentLiveQ.correctOptionIndices
+                              : [currentLiveQ.correctOptionIndex]
+                          );
+                          return (
+                            <>
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end h-44 pt-4">
+                                {currentLiveQ.options.map((opt, idx) => {
+                                  const st = KAHOOT_OPTIONS_STYLE[idx % 4];
+                                  const count = counts[idx] || 0;
+                                  const pct = Math.max(12, Math.round((count / maxVal) * 100));
+                                  const isCorr = correctSet.has(idx);
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className="h-full flex flex-col justify-end items-center gap-1.5"
+                                    >
+                                      <div className="text-sm font-black font-mono tabular-nums text-slate-800 flex items-center gap-1">
+                                        <span>{count}</span>
+                                        {isCorr && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+                                      </div>
+                                      <motion.div
+                                        initial={{ height: '10%' }}
+                                        animate={{ height: `${pct}%` }}
+                                        transition={{ duration: 0.45, ease: 'easeOut' }}
+                                        className={`w-full rounded-t-xl ${st.bg} flex items-end justify-center pb-2 text-white font-black ${
+                                          !isCorr ? 'opacity-45' : 'ring-4 ring-emerald-400'
+                                        }`}
+                                      >
+                                        <span className="text-lg">{st.shape}</span>
+                                      </motion.div>
+                                      <div
+                                        className={`text-xs text-center font-bold line-clamp-2 ${
+                                          isCorr ? 'text-emerald-700' : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {opt}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                              {currentLiveQ.explanation && (
+                                <div className="p-3 rounded-xl bg-slate-100 text-xs text-slate-700 font-medium text-center">
+                                  Izoh: {currentLiveQ.explanation}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
                     )}
                   </div>
                 )}
@@ -2163,34 +2831,124 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               </div>
             )}
 
-            {/* Finished Animated Podium (1st - 5th) */}
+            {/* Bonus Mini-Game Round */}
+            {activeRoom.status === 'minigame' && (
+              <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-black uppercase text-[#46178f]">
+                      Bonus Mini-O&apos;yin!
+                    </div>
+                    <h3 className="text-xl font-black">
+                      Yulduzlarni tez bosing (+50 ball har biri, max 350)
+                    </h3>
+                  </div>
+                  <div className="text-right font-mono">
+                    <div className="text-2xl font-black text-[#46178f] tabular-nums">
+                      {miniGameTimeLeft}s
+                    </div>
+                    {roomRole === 'student' && (
+                      <div className="text-xs font-bold text-emerald-700">
+                        +{miniGameScore} ball
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {roomRole === 'student' ? (
+                  <div className="relative h-64 rounded-2xl bg-gradient-to-br from-[#25076b] to-[#46178f] overflow-hidden select-none">
+                    {miniGameTimeLeft > 0 ? (
+                      miniGameStars.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => {
+                            playLiteChime('correct', soundOn);
+                            setMiniGameScore((prev) => Math.min(350, prev + 50));
+                            setMiniGameStars((prev) =>
+                              prev.map((item) =>
+                                item.id === st.id
+                                  ? {
+                                      ...item,
+                                      x: 10 + Math.floor(Math.random() * 80),
+                                      y: 12 + Math.floor(Math.random() * 72),
+                                    }
+                                  : item
+                              )
+                            );
+                          }}
+                          style={{ left: `${st.x}%`, top: `${st.y}%` }}
+                          className="absolute -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center shadow-lg cursor-pointer transition-transform active:scale-90"
+                        >
+                          <Star className="w-6 h-6 fill-current" />
+                        </button>
+                      ))
+                    ) : (
+                      <div className="h-full flex flex-col items-center justify-center text-white space-y-2">
+                        <Trophy className="w-10 h-10 text-amber-400" />
+                        <div className="text-xl font-black">
+                          Mini-o&apos;yin tugadi! +{miniGameScore} bonus ball qo&apos;shildi
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-6 rounded-2xl bg-slate-100 text-center space-y-3">
+                    <p className="text-sm font-bold text-slate-700">
+                      O&apos;quvchilar bonus yulduzlarni to&apos;plamoqda... Tayyor bo&apos;lgach keyingi
+                      savolga o&apos;ting.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleRoomControl('next')}
+                      className="px-6 py-3 rounded-xl bg-[#46178f] hover:bg-[#381075] text-white text-sm font-black cursor-pointer"
+                    >
+                      Keyingi Savolga O&apos;tish
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Finished Animated 3-Step Kahoot Podium (2nd - 1st - 3rd) */}
             {activeRoom.status === 'finished' && (
               <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-b from-[#1a1345] to-[#0b1024] border border-amber-500/40 space-y-6 text-center">
                 <Trophy className="w-12 h-12 text-amber-400 mx-auto" />
                 <h2 className="text-2xl sm:text-3xl font-black">G&apos;oliblar Podiumi</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto">
-                  {activeRoom.participants.slice(0, 3).map((p, i) => (
-                    <motion.div
-                      key={p.participantKey}
-                      initial={{ y: 20, opacity: 0 }}
-                      animate={{ y: 0, opacity: 1 }}
-                      transition={{ delay: i * 0.15 }}
-                      className={`p-5 rounded-2xl border ${
-                        i === 0
-                          ? 'bg-amber-500/20 border-amber-400'
-                          : i === 1
-                          ? 'bg-slate-400/15 border-slate-300'
-                          : 'bg-orange-600/20 border-orange-400'
-                      }`}
-                    >
-                      <div className="text-3xl mb-1">{i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}</div>
-                      <div className="text-3xl mb-1">{p.avatar?.emoji || '🦊'}</div>
-                      <div className="text-base font-black">{p.name}</div>
-                      <div className="text-lg font-mono font-black text-amber-300 tabular-nums mt-1">
-                        {p.score} ball
-                      </div>
-                    </motion.div>
-                  ))}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto items-end pt-4">
+                  {[1, 0, 2].map((rankIdx) => {
+                    const p = activeRoom.participants[rankIdx];
+                    if (!p) return <div key={rankIdx} className="hidden sm:block" />;
+                    const heightClass =
+                      rankIdx === 0 ? 'sm:min-h-[210px]' : rankIdx === 1 ? 'sm:min-h-[170px]' : 'sm:min-h-[145px]';
+                    const cardTheme =
+                      rankIdx === 0
+                        ? 'bg-amber-500/25 border-amber-400 order-1 sm:order-none'
+                        : rankIdx === 1
+                        ? 'bg-slate-400/15 border-slate-300 order-2 sm:order-none'
+                        : 'bg-orange-600/20 border-orange-400 order-3 sm:order-none';
+                    return (
+                      <motion.div
+                        key={p.participantKey}
+                        initial={{ y: 35, opacity: 0 }}
+                        animate={{ y: 0, opacity: 1 }}
+                        transition={{ delay: rankIdx === 2 ? 0.1 : rankIdx === 1 ? 0.35 : 0.65 }}
+                        className={`p-5 rounded-2xl border flex flex-col justify-between ${heightClass} ${cardTheme}`}
+                      >
+                        <div>
+                          {rankIdx === 0 && <Crown className="w-7 h-7 text-amber-300 mx-auto mb-1" />}
+                          <div className="text-3xl mb-1">
+                            {rankIdx === 0 ? '🥇' : rankIdx === 1 ? '🥈' : '🥉'}
+                          </div>
+                          <div className="text-3xl mb-1">{p.avatar?.emoji || '🦊'}</div>
+                          <div className="text-base font-black">{p.name}</div>
+                        </div>
+                        <div className="text-lg font-mono font-black text-amber-300 tabular-nums mt-2">
+                          {p.score} ball
+                        </div>
+                      </motion.div>
+                    );
+                  })}
                 </div>
                 {activeRoom.participants.slice(3, 5).length > 0 && (
                   <div className="max-w-md mx-auto space-y-2 text-xs">
@@ -2297,13 +3055,24 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 return (
                   <div className="space-y-5">
                     <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-3">
-                      <div className="flex justify-between text-xs font-mono">
+                      <div className="flex items-center justify-between text-xs font-mono">
                         <span className="px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] font-extrabold">
                           {soloQuiz.title} · Savol {soloQIdx + 1}/{soloQuiz.questions.length}
                         </span>
-                        <span className="px-3 py-1 rounded-lg bg-amber-100 text-amber-800 font-black">
-                          {q.points} ball
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="px-3 py-1 rounded-lg bg-amber-100 text-amber-800 font-black">
+                            {q.points} ball
+                          </span>
+                          <span
+                            className={`w-10 h-10 rounded-full font-black text-sm flex items-center justify-center tabular-nums shadow ${
+                              soloTimeLeft <= 5
+                                ? 'bg-[#E21B3C] text-white'
+                                : 'bg-[#46178f] text-white'
+                            }`}
+                          >
+                            {soloTimeLeft}
+                          </span>
+                        </div>
                       </div>
                       <h3 className="text-xl sm:text-2xl font-black text-center text-slate-900">
                         {q.text}
@@ -2317,7 +3086,29 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       )}
                     </div>
 
-                    {q.questionType === 'sequence' ? (
+                    {soloStepFeedback ? (
+                      <div
+                        className={`p-7 rounded-3xl text-center space-y-2 shadow-[0_8px_0_rgba(0,0,0,0.22)] ${
+                          soloStepFeedback.isCorrect
+                            ? 'bg-[#26890C] text-white'
+                            : 'bg-[#E21B3C] text-white'
+                        }`}
+                      >
+                        <div className="text-2xl font-black">
+                          {soloStepFeedback.isCorrect
+                            ? `To'g'ri! +${soloStepFeedback.pointsEarned} ball`
+                            : "Noto'g'ri javob!"}
+                        </div>
+                        {!soloStepFeedback.isCorrect && soloStepFeedback.correctText && (
+                          <div className="text-xs font-bold opacity-95">
+                            To&apos;g&apos;ri javob: {soloStepFeedback.correctText}
+                          </div>
+                        )}
+                        {soloStepFeedback.explanation && (
+                          <p className="text-xs opacity-90">{soloStepFeedback.explanation}</p>
+                        )}
+                      </div>
+                    ) : q.questionType === 'sequence' ? (
                       <div className="space-y-2.5">
                         {soloSeqSel.map((val, idx) => (
                           <div
@@ -2696,10 +3487,10 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
                     {[
                       { id: 'first_win', label: "Birinchi G'alaba" },
-                      { id: 'streak_3', label: '3x Seriya' },
-                      { id: 'perfect_100', label: '100% Aniqlik' },
-                      { id: 'lightning_answer', label: 'Chaqmoq Javob' },
-                      { id: 'veteran_10', label: '10+ O‘yin' },
+                      { id: 'streak_5', label: '5x Seriya' },
+                      { id: 'scholar', label: 'Bilimdon (85%+)' },
+                      { id: 'fastest', label: 'Chaqmoq Javob' },
+                      { id: 'champion', label: 'Turnir Chempioni' },
                     ].map((b) => {
                       const earned = (userStats?.badges || []).some((x: any) => x.id === b.id);
                       return (

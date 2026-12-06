@@ -217,7 +217,6 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [emailVerificationProof, setEmailVerificationProof] = useState('');
   const [resetVerificationProof, setResetVerificationProof] = useState('');
   const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -560,11 +559,6 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       return;
     }
 
-    if (mode === 'register' && !emailVerificationProof) {
-      setError("Ro'yxatdan o'tishdan oldin emailingizga yuborilgan 6 xonali kodni tasdiqlang!");
-      return;
-    }
-
     setLoading(true);
     try {
       const endpoint =
@@ -595,7 +589,6 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
               name: cleanName,
               username: cleanUsername,
               email: cleanEmail,
-              emailVerificationProof,
               password,
               confirmPassword: confirmPassword || undefined,
               region,
@@ -1494,7 +1487,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                     <label className="block text-xs font-medium text-slate-300 mb-1">
                       {mode === 'login'
                         ? 'Email, @username yoki Ism *'
-                        : 'Email (tasdiqlash kodi yuboriladi) *'}
+                        : 'Email manzilingiz *'}
                     </label>
                     <div className="relative">
                       <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1503,10 +1496,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                         type="text"
                         required={mode === 'login' || mode === 'register'}
                         value={emailOrUsername}
-                        onChange={(e) => {
-                          setEmailOrUsername(e.target.value);
-                          if (mode === 'register') setEmailVerificationProof('');
-                        }}
+                        onChange={(e) => setEmailOrUsername(e.target.value)}
                         placeholder={
                           mode === 'login'
                             ? 'username, ism yoki email@kitest.uz'
@@ -1515,19 +1505,6 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                         className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-sky-500"
                       />
                     </div>
-                    {mode === 'register' && (
-                      <EmailOtpVerificationBlock
-                        email={emailOrUsername}
-                        purpose="register"
-                        variant="dark"
-                        verifiedProof={emailVerificationProof}
-                        onVerified={(proof) => {
-                          setEmailVerificationProof(proof);
-                          setError('');
-                        }}
-                        onResetVerification={() => setEmailVerificationProof('')}
-                      />
-                    )}
                   </div>
 
                   <div className={mode === 'register' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : ''}>

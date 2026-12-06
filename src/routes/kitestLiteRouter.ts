@@ -1,5 +1,6 @@
 import express from 'express';
 import crypto from 'crypto';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { and, desc, eq } from 'drizzle-orm';
 import { db as sqlDb } from '../db/index.ts';
 import {
@@ -44,6 +45,7 @@ export interface KitestLiteRouterDeps {
   verifyAdminSession: (token?: string) => { valid: boolean; actor?: string };
   broadcastWs: (payload: Record<string, any>) => void;
   adminEmail: string;
+  getGeminiClient?: () => GoogleGenAI | null;
 }
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -55,7 +57,7 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-function normalizeQuestion(q: any, idx: number): KitestLiteQuestion | null {
+export function normalizeQuestion(q: any, idx: number): KitestLiteQuestion | null {
   if (!q || !String(q.text || '').trim()) return null;
   const qType: QuizQuestionType = (
     ['multiple_choice', 'true_false', 'multi_select', 'image_quiz', 'sequence'].includes(
@@ -174,6 +176,134 @@ function evaluateQuestionSubmission(
   }
 
   return Number(payload.optionIndex) === q.correctOptionIndex;
+}
+
+export async function generateQuizQuestionsWithAi(
+  ai: GoogleGenAI,
+  params: {
+    topic: string;
+    subject?: string;
+    count?: number;
+    difficulty?: string;
+    questionTypeMode?: string;
+    timeLimitSec?: number;
+    points?: number;
+  }
+): Promise<{ titleSuggested: string; questions: KitestLiteQuestion[] }> {
+  const count = Math.min(15, Math.max(1, Number(params.count) || 5));
+  const subject = String(params.subject || 'Umumiy fanlar').trim() || 'Umumiy fanlar';
+  const topic = String(params.topic || subject).trim().slice(0, 400);
+  const difficulty = String(params.difficulty || "O'rta").trim();
+  const questionTypeMode = String(params.questionTypeMode || 'mixed').trim();
+  const timeLimitSec = Math.min(120, Math.max(10, Number(params.timeLimitSec) || 20));
+  const points = Math.min(2000, Math.max(100, Number(params.points) || 1000));
+
+  const typeRule =
+    questionTypeMode === 'mixed'
+      ? `Savol turlarini rang-barang qil ("multiple_choice", "true_false", "multi_select", "sequence" turlaridan foydalan).`
+      : `Barcha savollarni "${questionTypeMode}" turida yarat.`;
+
+  const prompt = `KITEST QUIZ (Kahoot uslubidagi interaktiv o'yin) uchun aniq, qiziqarli va ilmiy jihatdan 100% to'g'ri ${count} ta savol yarat.
+Fan: "${subject}"
+Mavzu / Topshiriq: "${topic}"
+Qiyinlik darajasi: "${difficulty}"
+${typeRule}
+
+QAT'IY FORMAT QOIDALARI:
+1. "titleSuggested": ushbu viktorina uchun chiroyli qisqa o'zbekcha sarlavha (4-8 so'z).
+2. "questions": roppa-rosa ${count} ta savoldan iborat massiv. Har bir elementda:
+   - "questionType": faqat "multiple_choice", "true_false", "multi_select" yoki "sequence"
+   - "text": savol matni (o'zbek tilida, aniq va tushunarli)
+   - "options":
+     * "multiple_choice" va "multi_select" uchun: 4 ta aniq javob varianti (A/B/C/D harflarisiz!)
+     * "true_false" uchun: ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"]
+     * "sequence" uchun: 3-4 ta element TO'G'RI tartibda
+   - "correctOptionIndex": 0..3 (to'g'ri javob indeksi; "true_false" uchun 0=Ha, 1=Yo'q)
+   - "correctOptionIndices": agar "multi_select" bo'lsa, to'g'ri variantlar indekslari massivi (kamida 2 ta, masalan [0, 2]), boshqa turlar uchun [correctOptionIndex]
+   - "sequenceItems": agar "sequence" bo'lsa, "options" bilan bir xil to'g'ri tartibdagi elementlar massivi
+   - "explanation": 1-2 gapli qisqa ilmiy izoh (o'zbek tilida).`;
+
+  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  let rawJson = '';
+  let lastErr: any = null;
+
+  for (const modelName of candidateModels) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              titleSuggested: { type: Type.STRING },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    questionType: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    correctOptionIndex: { type: Type.INTEGER },
+                    correctOptionIndices: {
+                      type: Type.ARRAY,
+                      items: { type: Type.INTEGER },
+                    },
+                    sequenceItems: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    explanation: { type: Type.STRING },
+                  },
+                  required: ['questionType', 'text', 'options', 'correctOptionIndex', 'explanation'],
+                },
+              },
+            },
+            required: ['titleSuggested', 'questions'],
+          },
+        },
+      });
+      rawJson = String(response.text || '').trim();
+      if (rawJson) {
+        lastErr = null;
+        break;
+      }
+    } catch (err: any) {
+      lastErr = err;
+    }
+  }
+
+  if (!rawJson && lastErr) throw lastErr;
+  const parsed = safeJsonParse<{ titleSuggested?: string; questions?: any[] }>(rawJson, {});
+  const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
+  const normalized = rawList
+    .map((q, idx) =>
+      normalizeQuestion(
+        {
+          ...q,
+          id: `aiq_${Date.now()}_${idx}_${crypto.randomBytes(2).toString('hex')}`,
+          timeLimitSec,
+          points,
+        },
+        idx
+      )
+    )
+    .filter((x): x is KitestLiteQuestion => Boolean(x));
+
+  if (normalized.length === 0) {
+    throw new Error("AI savollar tuza olmadi. Mavzuni aniqroq yozib qayta urinib ko'ring.");
+  }
+
+  return {
+    titleSuggested: String(parsed.titleSuggested || `${subject}: ${topic}`).trim().slice(0, 110),
+    questions: normalized,
+  };
 }
 
 const DEFAULT_DEMO_QUIZZES = [
@@ -590,10 +720,17 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     }
 
     if (adminCheck.valid) {
+      const adminAppUser = deps
+        .getAppUsers()
+        .find(
+          (u) =>
+            String(u.email || '').trim().toLowerCase() === deps.adminEmail.toLowerCase() ||
+            u.role === 'admin'
+        );
       return {
-        id: 'usr_admin_founder',
-        name: 'Bosh Admin',
-        email: deps.adminEmail,
+        id: String(adminAppUser?.id || 'usr_admin_founder'),
+        name: String(adminAppUser?.name || 'Bosh Admin'),
+        email: String(adminAppUser?.email || deps.adminEmail),
         role: 'admin',
         isPremium: true,
       };
@@ -717,6 +854,107 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       });
     }
     return publicPayload;
+  }
+
+  function scheduleBotAnswersForQuestion(pin: string, qIndex: number) {
+    sqlDb
+      .select()
+      .from(kitestLiteRooms)
+      .where(eq(kitestLiteRooms.pin, pin))
+      .limit(1)
+      .then(async (roomRows) => {
+        const room = roomRows[0];
+        if (!room || room.status !== 'question' || room.currentQuestionIndex !== qIndex) return;
+        const questions = safeJsonParse<KitestLiteQuestion[]>(room.questionsJson, []);
+        const q = questions[qIndex];
+        if (!q) return;
+
+        const parts = await sqlDb
+          .select()
+          .from(kitestLiteParticipants)
+          .where(eq(kitestLiteParticipants.roomPin, pin));
+        const bots = parts.filter((p) => p.participantKey.startsWith('bot_'));
+        if (bots.length === 0) return;
+
+        const maxDelayMs = Math.max(2500, Math.min(7000, ((q.timeLimitSec || 20) - 2) * 1000));
+        bots.forEach((bot, bIdx) => {
+          const delay = 1400 + Math.floor((maxDelayMs - 1400) * ((bIdx + 1) / (bots.length + 1))) + crypto.randomInt(0, 600);
+          setTimeout(async () => {
+            try {
+              const latestRoomRows = await sqlDb
+                .select()
+                .from(kitestLiteRooms)
+                .where(eq(kitestLiteRooms.pin, pin))
+                .limit(1);
+              const latestRoom = latestRoomRows[0];
+              if (!latestRoom || latestRoom.status !== 'question' || latestRoom.currentQuestionIndex !== qIndex) return;
+
+              const [freshBot] = await sqlDb
+                .select()
+                .from(kitestLiteParticipants)
+                .where(eq(kitestLiteParticipants.id, bot.id))
+                .limit(1);
+              if (!freshBot) return;
+              const answeredMap = safeJsonParse<Record<string, any>>(freshBot.answeredJson, {});
+              if (answeredMap[String(qIndex)] !== undefined) return;
+
+              // Determine simulated answer (~72% accuracy)
+              const willBeCorrect = crypto.randomInt(0, 100) < 74;
+              const qType = q.questionType || 'multiple_choice';
+              let optIdx = q.correctOptionIndex;
+              let selIndices = q.correctOptionIndices || [q.correctOptionIndex];
+              let ordItems = q.sequenceItems || q.options;
+
+              if (!willBeCorrect) {
+                if (qType === 'sequence') {
+                  ordItems = [...(q.sequenceItems || q.options)].reverse();
+                } else if (qType === 'multi_select') {
+                  selIndices = [0];
+                } else {
+                  const wrongChoices = (q.options || []).map((_, idx) => idx).filter((idx) => idx !== q.correctOptionIndex);
+                  optIdx = wrongChoices.length > 0 ? wrongChoices[crypto.randomInt(0, wrongChoices.length)] : 0;
+                }
+              }
+
+              const isCorrect = evaluateQuestionSubmission(q, {
+                optionIndex: optIdx,
+                selectedIndices: selIndices,
+                orderedItems: ordItems,
+              });
+              const speedRatio = Math.max(0.25, Math.min(0.95, 1 - delay / ((q.timeLimitSec || 20) * 1200)));
+              const newStreak = isCorrect ? freshBot.streak + 1 : 0;
+              const streakBonus = isCorrect ? Math.min(300, (newStreak - 1) * 75) : 0;
+              const pointsEarned = isCorrect ? Math.round((q.points || 1000) * (0.5 + 0.5 * speedRatio)) + streakBonus : 0;
+
+              answeredMap[String(qIndex)] = {
+                optionIndex: optIdx,
+                selectedIndices: selIndices,
+                orderedItems: ordItems,
+                isCorrect,
+                pointsEarned,
+                answeredAt: new Date().toISOString(),
+              };
+
+              await sqlDb
+                .update(kitestLiteParticipants)
+                .set({
+                  score: freshBot.score + pointsEarned,
+                  streak: newStreak,
+                  correctCount: freshBot.correctCount + (isCorrect ? 1 : 0),
+                  lastAnswerIndex: optIdx,
+                  lastAnswerCorrect: isCorrect,
+                  lastPointsEarned: pointsEarned,
+                  answeredJson: JSON.stringify(answeredMap),
+                  updatedAt: new Date(),
+                })
+                .where(eq(kitestLiteParticipants.id, freshBot.id));
+
+              await broadcastRoomUpdate(pin);
+            } catch {}
+          }, delay);
+        });
+      })
+      .catch(() => {});
   }
 
   // ==========================================
@@ -860,6 +1098,65 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ==========================================
+  // 1B. AI QUESTION GENERATOR FOR KITEST QUIZ
+  // ==========================================
+  router.post('/ai-generate-questions', async (req, res) => {
+    const caller = await resolveTeacherCaller(req);
+    if (!caller) {
+      return res.status(401).json({
+        error: 'AI savol yaratish uchun avval KITEST hisobingizga kiring!',
+      });
+    }
+
+    const ai = deps.getGeminiClient?.();
+    if (!ai) {
+      return res.status(503).json({
+        error: "GEMINI_API_KEY sozlanmagan. AI savol generatsiyasi uchun kalit kerak.",
+      });
+    }
+
+    const subject = String(req.body?.subject || 'Umumiy fanlar').trim();
+    const topic = String(req.body?.topic || req.body?.prompt || subject).trim();
+    if (!topic || topic.length < 2) {
+      return res.status(400).json({
+        error: "Savol yaratish uchun mavzu yoki fan nomini kiriting!",
+      });
+    }
+
+    try {
+      const generated = await generateQuizQuestionsWithAi(ai, {
+        topic,
+        subject,
+        count: Number(req.body?.count) || 5,
+        difficulty: String(req.body?.difficulty || "O'rta"),
+        questionTypeMode: String(req.body?.questionTypeMode || 'mixed'),
+        timeLimitSec: Number(req.body?.timeLimitSec) || 20,
+        points: Number(req.body?.points) || 1000,
+      });
+
+      await logPlatformActivity({
+        actorAppUserId: caller.id,
+        actorEmail: caller.email,
+        category: 'quiz',
+        action: 'ai_questions_generated',
+        message: `AI orqali ${generated.questions.length} ta KITEST QUIZ savoli yaratildi: ${topic.slice(0, 60)}`,
+      });
+
+      return res.json({
+        success: true,
+        titleSuggested: generated.titleSuggested,
+        questions: generated.questions,
+        count: generated.questions.length,
+      });
+    } catch (err: any) {
+      console.error('[KITEST QUIZ AI Generate Error]:', err);
+      return res.status(502).json({
+        error: err?.message || "AI savollar yaratishda xatolik yuz berdi.",
+      });
     }
   });
 
@@ -1228,6 +1525,35 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         .update(kitestLiteRooms)
         .set({ isLocked: action === 'lock', updatedAt: new Date() })
         .where(eq(kitestLiteRooms.pin, pin));
+    } else if (action === 'add_bots') {
+      const existingParts = await sqlDb
+        .select()
+        .from(kitestLiteParticipants)
+        .where(eq(kitestLiteParticipants.roomPin, pin));
+      const existingKeys = new Set(existingParts.map((p) => p.participantKey));
+      const sampleBots = [
+        { key: 'bot_alisher', name: 'Alisher (AI)', avatar: { emoji: '🤖', bg: '#1368CE', accessory: '⚡' } },
+        { key: 'bot_madina', name: 'Madina (AI)', avatar: { emoji: '🦉', bg: '#9333EA', accessory: '👑' } },
+        { key: 'bot_sardor', name: 'Sardor (AI)', avatar: { emoji: '🦁', bg: '#26890C', accessory: '🔥' } },
+        { key: 'bot_zarina', name: 'Zarina (AI)', avatar: { emoji: '🐼', bg: '#D89E00', accessory: '🎓' } },
+      ];
+      for (const b of sampleBots) {
+        if (!existingKeys.has(b.key)) {
+          await sqlDb.insert(kitestLiteParticipants).values({
+            roomPin: pin,
+            participantKey: b.key,
+            name: b.name,
+            avatarJson: JSON.stringify(b.avatar),
+            score: 0,
+            streak: 0,
+            correctCount: 0,
+            lastAnswerIndex: -1,
+            lastAnswerCorrect: false,
+            lastPointsEarned: 0,
+            answeredJson: '{}',
+          });
+        }
+      }
     } else if (action === 'kick' && req.body?.participantKey) {
       await sqlDb
         .delete(kitestLiteParticipants)
@@ -1266,10 +1592,12 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
               })
               .where(eq(kitestLiteRooms.pin, pin));
             await broadcastRoomUpdate(pin);
+            scheduleBotAnswersForQuestion(pin, 0);
           }
         } catch {}
       }, 3200);
-      return res.json({ success: true, room: countdownPayload });
+      const teacherCountdown = await buildRoomPayload(pin, true);
+      return res.json({ success: true, room: teacherCountdown || countdownPayload });
     } else if (action === 'reveal') {
       await sqlDb
         .update(kitestLiteRooms)
@@ -1297,6 +1625,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
             updatedAt: new Date(),
           })
           .where(eq(kitestLiteRooms.pin, pin));
+        scheduleBotAnswersForQuestion(pin, nextIdx);
       }
     } else if (action === 'finish') {
       await sqlDb

@@ -73,6 +73,7 @@ import {
   Terminal,
   Image as ImageIcon,
   Bot,
+  Brain,
 } from 'lucide-react';
 import { OFFICIAL_YOUTUBE_URL } from '../types';
 import { KIDTEST_LOGO_DATA_URL } from './KitestEmblem';
@@ -119,6 +120,7 @@ type AdminSectionTab =
   | 'external_links'
   | 'security_audit'
   | 'kitest_lite_admin'
+  | 'memory_games_admin'
   | 'ai_apps_admin';
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -713,6 +715,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [securityUsersSummary, setSecurityUsersSummary] = useState<any[]>([]);
   const [adminLiteRooms, setAdminLiteRooms] = useState<any[]>([]);
   const [adminAiApps, setAdminAiApps] = useState<any[]>([]);
+  const [adminMemoryOverview, setAdminMemoryOverview] = useState<any | null>(null);
   const [secSectionLoading, setSecSectionLoading] = useState(false);
   const [governanceData, setGovernanceData] = useState<any | null>(null);
   const [quizReports, setQuizReports] = useState<any[]>([]);
@@ -819,10 +822,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch {}
   };
 
+  const fetchMemoryGamesAdmin = async () => {
+    if (!activeAdminToken) return;
+    setSecSectionLoading(true);
+    try {
+      const res = await fetch('/api/memory-games/admin/overview', { headers: adminHeaders });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setAdminMemoryOverview(data);
+      }
+    } catch {}
+    setSecSectionLoading(false);
+  };
+
   useEffect(() => {
     if (!hasAdminAccess) return;
     if (activeSection === 'security_audit') void fetchSecurityOverview();
     if (activeSection === 'kitest_lite_admin') void fetchLiteRoomsAdmin();
+    if (activeSection === 'memory_games_admin') void fetchMemoryGamesAdmin();
     if (activeSection === 'ai_apps_admin') void fetchAiAppsAdmin();
     if (activeSection === 'governance') void fetchGovernanceOverview();
   }, [activeSection, hasAdminAccess]);
@@ -2171,14 +2188,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         <button
           onClick={() => setActiveSection('kitest_lite_admin')}
-          className={`py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+          className={`py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
             activeSection === 'kitest_lite_admin'
               ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
               : 'bg-slate-900 text-violet-300 hover:text-white border border-violet-500/40'
           }`}
         >
           <Gamepad2 className="w-4 h-4 text-violet-400" />
-          <span>⚡ KITEST QUIZ Xonalar</span>
+          <span>KITEST QUIZ Xonalar</span>
+        </button>
+
+        <button
+          onClick={() => setActiveSection('memory_games_admin')}
+          className={`py-2.5 px-4 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+            activeSection === 'memory_games_admin'
+              ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/30'
+              : 'bg-slate-900 text-cyan-300 hover:text-white border border-cyan-500/40'
+          }`}
+        >
+          <Brain className="w-4 h-4 text-cyan-400" />
+          <span>Xotira O&apos;yinlari</span>
         </button>
 
         <button
@@ -5545,6 +5574,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               ))
             )}
           </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION: MEMORY GAMES & AI COACH ADMIN OVERSIGHT                      */}
+      {/* ===================================================================== */}
+      {activeSection === 'memory_games_admin' && (
+        <div className="p-5 rounded-2xl bg-slate-900 border border-cyan-500/30 space-y-5">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                <Brain className="w-5 h-5 text-cyan-400" />
+                <span>Xotira O&apos;yinlari &amp; AI Murabbiy Nazorati</span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                Platforma bo&apos;yicha 6 ta xotira o&apos;yini natijalari va aniqlik ko&apos;rsatkichlari (Cloud SQL).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fetchMemoryGamesAdmin}
+              className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              Yangilash
+            </button>
+          </div>
+
+          {adminMemoryOverview ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono tabular-nums">
+                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
+                  <div className="text-xs text-slate-400">Jami partiyalar</div>
+                  <div className="text-2xl font-black text-white mt-1">{adminMemoryOverview.totalPlays || 0}</div>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
+                  <div className="text-xs text-slate-400">O&apos;rtacha aniqlik</div>
+                  <div className="text-2xl font-black text-emerald-400 mt-1">{adminMemoryOverview.avgAccuracy || 0}%</div>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
+                  <div className="text-xs text-slate-400">Faol o&apos;yinchilar</div>
+                  <div className="text-2xl font-black text-cyan-400 mt-1">{adminMemoryOverview.uniquePlayers || 0}</div>
+                </div>
+              </div>
+
+              {adminMemoryOverview.gameCounts && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {Object.entries(adminMemoryOverview.gameCounts).map(([gKey, stats]: [string, any]) => (
+                    <div key={gKey} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
+                      <div className="font-bold text-white uppercase">{gKey.replace('_', ' ')}</div>
+                      <div className="font-mono tabular-nums text-slate-400">
+                        {stats.plays} o&apos;yin · O&apos;rt. {stats.avgScore} ball · {stats.avgAccuracy}%
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-300">So&apos;nggi natijalar</div>
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {(adminMemoryOverview.recentResults || []).map((r: any) => (
+                    <div
+                      key={r.id}
+                      className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">{r.userName}</div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          {r.gameType} · {r.difficulty} · {r.levelReached}-bosqich
+                        </div>
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <div className="font-bold text-emerald-400">{r.score} ball</div>
+                        <div className="text-[11px] text-slate-400">{r.accuracyPct}%</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-slate-400">Statistika yuklanmoqda...</p>
+          )}
         </div>
       )}
 

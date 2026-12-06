@@ -113,6 +113,8 @@ interface ChatMessageItem {
   attachmentPreviewUrl?: string;
   usedMemories?: UsedMemoryRef[];
   ragSources?: RagSourceRef[];
+  executedActions?: Array<{ type: string; label?: string; raw?: any }>;
+  autoSavedMemoryCount?: number;
   isError?: boolean;
 }
 
@@ -121,6 +123,16 @@ interface ConversationSummary {
   title: string;
   activeTask: string;
   updatedAt: string;
+}
+
+interface UserMemoryItem {
+  id: number;
+  category: string;
+  title: string;
+  content: string;
+  isEnabled: boolean;
+  source?: string;
+  updatedAt?: string;
 }
 
 interface PendingAttachment {
@@ -482,6 +494,17 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<number | null>(null);
   const [enabledMemoryCount, setEnabledMemoryCount] = useState<number>(0);
+  const [userMemories, setUserMemories] = useState<UserMemoryItem[]>([]);
+  const [memoriesLoading, setMemoriesLoading] = useState<boolean>(false);
+  const [showChatMemoryPanel, setShowChatMemoryPanel] = useState<boolean>(true);
+  const [newMemTitle, setNewMemTitle] = useState<string>('');
+  const [newMemCategory, setNewMemCategory] = useState<string>('goal');
+  const [newMemContent, setNewMemContent] = useState<string>('');
+  const [editingMemId, setEditingMemId] = useState<number | null>(null);
+  const [editingMemContent, setEditingMemContent] = useState<string>('');
+  const [memoryFeedback, setMemoryFeedback] = useState<string>('');
+  const [allowAutoMemory, setAllowAutoMemory] = useState<boolean>(true);
+  const [savedMsgIds, setSavedMsgIds] = useState<Record<string, boolean>>({});
   const [messages, setMessages] = useState<ChatMessageItem[]>(() => {
     try {
       const saved = localStorage.getItem('kitest_studio_chat_history_v1');
@@ -494,7 +517,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       {
         id: 'msg_welcome',
         role: 'model',
-        text: `Assalomu alaykum, **${currentUser?.name || "Foydalanuvchi"}**! Men **KITEST AI Studio** yordamchisiman (yaratuvchi: **Jumaqulov Behruz**).\n\nHar qanday savol bering yoki chap menyudan **Website / App / Game / Code Builder** ga o'tib to'liq loyihalar yarating.`,
+        text: `Assalomu alaykum, **${currentUser?.name || "Foydalanuvchi"}**! Men **KITEST AI Studio** yordamchisiman (yaratuvchi: **Jumaqulov Behruz**).\n\nHar qanday savol bering, bilimingizni tahlil qiling yoki chap menyudan **Website / App / Game / Code Builder** ga o'tib to'liq loyihalar yarating.`,
         timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
       },
     ];
@@ -506,7 +529,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatMessagesBoxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     try {
@@ -581,27 +604,94 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     } catch {}
   }, []);
 
+  const loadMemories = useCallback(async () => {
+    if (!currentUser || currentUser.isIncognito) {
+      setUserMemories([]);
+      return;
+    }
+    setMemoriesLoading(true);
+    try {
+      const headers = await getKitestAuthHeaders();
+      const res = await fetch('/api/ai/memories', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.memories)) {
+          setUserMemories(data.memories);
+          setEnabledMemoryCount(data.memories.filter((m: any) => m.isEnabled).length);
+        }
+      }
+    } catch {}
+    setMemoriesLoading(false);
+  }, [currentUser]);
+
+  const loadConversationMessages = useCallback(async (convId: number) => {
+    try {
+      const headers = await getKitestAuthHeaders();
+      const res = await fetch(`/api/ai/conversations/${convId}/messages`, { headers });
+      const d = await res.json();
+      if (res.ok && Array.isArray(d.messages) && d.messages.length > 0) {
+        setActiveConversationId(convId);
+        setMessages(
+          d.messages.map((m: any) => ({
+            id: `m_${m.id}`,
+            serverId: Number(m.id),
+            role: m.role === 'user' ? 'user' : 'model',
+            text: m.content,
+            timestamp: m.createdAt
+              ? new Date(m.createdAt).toLocaleTimeString('uz-UZ', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : '',
+          }))
+        );
+      }
+    } catch {}
+  }, []);
+
   const loadConversations = useCallback(async () => {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.isIncognito) return;
     try {
       const headers = await getKitestAuthHeaders();
       const res = await fetch('/api/ai/conversations', { headers });
       if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data.conversations)) setConversations(data.conversations);
+      if (Array.isArray(data.conversations)) {
+        setConversations(data.conversations);
+        if (activeConversationId === null && data.conversations.length > 0) {
+          void loadConversationMessages(data.conversations[0].id);
+        }
+      }
       if (typeof data.enabledMemoryCount === 'number') setEnabledMemoryCount(data.enabledMemoryCount);
     } catch {}
-  }, [currentUser]);
+  }, [currentUser, activeConversationId, loadConversationMessages]);
 
   useEffect(() => {
     void loadStudioProjects();
     void loadUploadedFiles();
     void loadShowcaseApps();
+    void loadMemories();
     void loadConversations();
-  }, [loadStudioProjects, loadUploadedFiles, loadShowcaseApps, loadConversations]);
+  }, [loadStudioProjects, loadUploadedFiles, loadShowcaseApps, loadMemories, loadConversations]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const onSyncReady = () => {
+      void loadMemories();
+      void loadConversations();
+    };
+    window.addEventListener('kitest:auth_ready', onSyncReady);
+    window.addEventListener('kitest:memories_changed', onSyncReady);
+    return () => {
+      window.removeEventListener('kitest:auth_ready', onSyncReady);
+      window.removeEventListener('kitest:memories_changed', onSyncReady);
+    };
+  }, [loadMemories, loadConversations]);
+
+  useEffect(() => {
+    const box = chatMessagesBoxRef.current;
+    if (box) {
+      box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+    }
   }, [messages, streamingText]);
 
   useEffect(() => {
@@ -973,6 +1063,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       let acc = '';
       let nextConvId = activeConversationId;
       let streamOk = false;
+      const executedActions: Array<{ type: string; label?: string; raw?: any }> = [];
+      let autoSavedMemCount = 0;
 
       try {
         const res = await fetch('/api/ai/chat-stream', {
@@ -983,6 +1075,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             conversationId: activeConversationId,
             message: q,
             useRag: true,
+            allowAutoMemory,
             history: historyPayload,
             userName: currentUser?.name || "Foydalanuvchi",
             attachment: attachCopy
@@ -1003,16 +1096,34 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             for (const blk of blocks) {
               for (const line of blk.split('\n')) {
                 if (!line.startsWith('data: ')) continue;
+                let evt: any = null;
                 try {
-                  const evt = JSON.parse(line.slice(6));
-                  if (evt.conversationId) nextConvId = evt.conversationId;
-                  if (evt.type === 'delta') {
-                    acc += evt.text || '';
-                    setStreamingText(acc);
-                  } else if (evt.type === 'done') {
-                    acc = evt.answer || acc;
-                  }
-                } catch {}
+                  evt = JSON.parse(line.slice(6));
+                } catch {
+                  continue;
+                }
+                if (evt.conversationId) nextConvId = evt.conversationId;
+                if (evt.type === 'delta') {
+                  acc += evt.text || '';
+                  setStreamingText(acc);
+                } else if (evt.type === 'memory_updated') {
+                  autoSavedMemCount += 1;
+                  void loadMemories();
+                  window.dispatchEvent(new Event('kitest:memories_changed'));
+                } else if (evt.type === 'ui_action' && evt.action) {
+                  executedActions.push({
+                    type: String(evt.action.type || 'action'),
+                    label: evt.action.label,
+                    raw: evt.action,
+                  });
+                  window.dispatchEvent(
+                    new CustomEvent('kitest:ai_action', { detail: evt.action })
+                  );
+                } else if (evt.type === 'done') {
+                  acc = evt.answer || acc;
+                } else if (evt.type === 'error') {
+                  throw new Error(evt.error || 'AI xatosi');
+                }
               }
             }
           }
@@ -1047,6 +1158,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           id: `m_${Date.now()}`,
           role: 'model',
           text: acc.trim() || 'Javob tayyorlandi.',
+          executedActions: executedActions.length > 0 ? executedActions : undefined,
+          autoSavedMemoryCount: autoSavedMemCount > 0 ? autoSavedMemCount : undefined,
           timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -1070,6 +1183,93 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     }
   };
 
+  const handleCreateMemory = async (e?: React.FormEvent, customPayload?: { title: string; category: string; content: string; msgId?: string }) => {
+    e?.preventDefault();
+    if (!currentUser || currentUser.isIncognito) {
+      setMemoryFeedback("Shaxsiy xotirani saqlash uchun hisobingizga kiring.");
+      return;
+    }
+    const title = (customPayload?.title ?? newMemTitle).trim();
+    const content = (customPayload?.content ?? newMemContent).trim();
+    const category = customPayload?.category ?? newMemCategory;
+    if (!title || !content) {
+      setMemoryFeedback("Xotira sarlavhasi va mazmunini kiriting.");
+      return;
+    }
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/ai/memories', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title, category, content, isEnabled: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (!customPayload) {
+          setNewMemTitle('');
+          setNewMemContent('');
+        } else if (customPayload.msgId) {
+          setSavedMsgIds((p) => ({ ...p, [customPayload.msgId!]: true }));
+        }
+        setMemoryFeedback("Xotiraga saqlandi.");
+        setTimeout(() => setMemoryFeedback(''), 2500);
+        void loadMemories();
+        window.dispatchEvent(new Event('kitest:memories_changed'));
+      } else {
+        setMemoryFeedback(data.error || "Xotiraga saqlashda xatolik yuz berdi.");
+      }
+    } catch {
+      setMemoryFeedback("Server bilan bog'lanishda xatolik.");
+    }
+  };
+
+  const handleToggleMemory = async (mem: UserMemoryItem) => {
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`/api/ai/memories/${mem.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ isEnabled: !mem.isEnabled }),
+      });
+      if (res.ok) {
+        void loadMemories();
+        window.dispatchEvent(new Event('kitest:memories_changed'));
+      }
+    } catch {}
+  };
+
+  const handleSaveEditedMemory = async (id: number) => {
+    if (!editingMemContent.trim()) return;
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`/api/ai/memories/${id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ content: editingMemContent.trim() }),
+      });
+      if (res.ok) {
+        setEditingMemId(null);
+        setEditingMemContent('');
+        void loadMemories();
+        window.dispatchEvent(new Event('kitest:memories_changed'));
+      }
+    } catch {}
+  };
+
+  const handleDeleteMemory = async (id: number) => {
+    try {
+      const headers = await getKitestAuthHeaders();
+      const res = await fetch(`/api/ai/memories/${id}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (res.ok) {
+        void loadMemories();
+        window.dispatchEvent(new Event('kitest:memories_changed'));
+      }
+    } catch {}
+  };
+
   const isDark = studioTheme === 'dark';
   const surfaceBg = isDark ? 'bg-[#090d16] text-slate-100 border-slate-800' : 'bg-slate-50 text-slate-900 border-slate-200';
   const panelBg = isDark ? 'bg-[#0f1523] border-slate-800' : 'bg-white border-slate-200';
@@ -1086,7 +1286,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   ].includes(sidebarSection);
 
   return (
-    <div className={`rounded-2xl border overflow-hidden flex flex-col min-h-[780px] ${surfaceBg}`}>
+    <div className={`rounded-2xl border overflow-hidden flex flex-col h-[calc(100dvh-7.5rem)] max-h-[calc(100dvh-7.5rem)] min-h-[560px] ${surfaceBg}`}>
       {/* Top Studio Bar */}
       <header className={`h-14 px-4 border-b flex items-center justify-between gap-3 shrink-0 ${panelBg}`}>
         <div className="flex items-center gap-3 min-w-0">
@@ -1214,9 +1414,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
         {/* 2. CENTER + RIGHT WORKSPACE */}
         {isBuilderView && (
-          <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 min-w-0">
+          <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 min-w-0 min-h-0 overflow-hidden">
             {/* CENTER COMPOSER & BUILD STATUS */}
-            <section className={`xl:col-span-5 border-b xl:border-b-0 xl:border-r p-4 flex flex-col gap-4 ${panelBg}`}>
+            <section className={`xl:col-span-5 border-b xl:border-b-0 xl:border-r p-4 flex flex-col gap-4 min-h-0 overflow-y-auto ${panelBg}`}>
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-extrabold">AI Loyiha Yaratuvchi</h2>
@@ -1433,7 +1633,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             </section>
 
             {/* RIGHT 6-TAB INSPECTOR */}
-            <section className="xl:col-span-7 flex flex-col min-h-[620px] min-w-0">
+            <section className="xl:col-span-7 flex flex-col min-h-0 overflow-hidden min-w-0">
               <div className={`px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${panelBg}`}>
                 <div className="flex flex-wrap items-center gap-1">
                   {(
@@ -1901,8 +2101,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
         {/* AI CHAT */}
         {sidebarSection === 'ai_chat' && (
-          <div className="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-[640px]">
-            <div className={`md:col-span-3 border-b md:border-b-0 md:border-r p-3 space-y-2 ${panelBg}`}>
+          <div className="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0 overflow-hidden">
+            <div className={`md:col-span-3 border-b md:border-b-0 md:border-r p-3 flex flex-col gap-2 min-h-0 overflow-hidden ${panelBg}`}>
               <button
                 type="button"
                 onClick={() => {
@@ -1916,32 +2116,20 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     },
                   ]);
                 }}
-                className="w-full py-2 px-3 rounded-lg bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2 px-3 rounded-lg bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" />
                 <span>Yangi Suhbat</span>
               </button>
-              <div className="space-y-1 max-h-[520px] overflow-y-auto">
+              <div className="text-[11px] font-semibold text-slate-400 px-1 pt-1">
+                Suhbatlar tarixi ({conversations.length})
+              </div>
+              <div className="flex-1 space-y-1 min-h-0 overflow-y-auto">
                 {conversations.map((c) => (
                   <button
                     key={c.id}
                     type="button"
-                    onClick={async () => {
-                      setActiveConversationId(c.id);
-                      const headers = await getKitestAuthHeaders();
-                      const res = await fetch(`/api/ai/conversations/${c.id}/messages`, { headers });
-                      const d = await res.json();
-                      if (res.ok && Array.isArray(d.messages)) {
-                        setMessages(
-                          d.messages.map((m: any) => ({
-                            id: `m_${m.id}`,
-                            role: m.role === 'user' ? 'user' : 'model',
-                            text: m.content,
-                            timestamp: '',
-                          }))
-                        );
-                      }
-                    }}
+                    onClick={() => void loadConversationMessages(c.id)}
                     className={`w-full text-left px-2.5 py-2 rounded-lg text-xs truncate cursor-pointer ${
                       activeConversationId === c.id ? 'bg-blue-600/20 text-blue-400 font-bold' : 'hover:bg-slate-800/40'
                     }`}
@@ -1952,8 +2140,30 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
               </div>
             </div>
 
-            <div className="md:col-span-9 flex flex-col p-4 gap-3">
-              <div className="flex-1 overflow-y-auto space-y-3 max-h-[540px] pr-1">
+            <div className={`${showChatMemoryPanel ? 'md:col-span-6' : 'md:col-span-9'} flex flex-col p-4 gap-3 min-h-0 overflow-hidden`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-700/30 shrink-0">
+                <div className="text-xs font-bold flex items-center gap-2">
+                  <Bot className="w-4 h-4 text-blue-400" />
+                  <span>KITEST AI Ustoz · {enabledMemoryCount} ta shaxsiy xotira faol</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowChatMemoryPanel((s) => !s)}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      showChatMemoryPanel ? 'bg-indigo-600 text-white border-indigo-500' : inputBg
+                    }`}
+                  >
+                    <Brain className="w-3.5 h-3.5" />
+                    <span>Xotira ({userMemories.length})</span>
+                  </button>
+                </div>
+              </div>
+
+              <div
+                ref={chatMessagesBoxRef}
+                className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1"
+              >
                 {messages.map((m) => (
                   <div
                     key={m.id}
@@ -1966,8 +2176,36 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     }`}
                   >
                     <div className="whitespace-pre-wrap leading-relaxed">{m.text}</div>
+                    {((m.executedActions && m.executedActions.length > 0) ||
+                      (m.autoSavedMemoryCount && m.autoSavedMemoryCount > 0)) && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {m.autoSavedMemoryCount && m.autoSavedMemoryCount > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[11px] font-bold">
+                            <Brain className="w-3 h-3" />
+                            <span>Xotiraga avtomatik saqlandi</span>
+                          </span>
+                        )}
+                        {m.executedActions?.map((act, aIdx) => (
+                          <button
+                            key={aIdx}
+                            type="button"
+                            onClick={() => {
+                              if (act.raw) {
+                                window.dispatchEvent(
+                                  new CustomEvent('kitest:ai_action', { detail: act.raw })
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>{act.label || 'Amal bajarildi'}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {m.role === 'model' && (
-                      <div className="flex items-center gap-2 mt-2 pt-1.5 border-t border-slate-700/20 text-xs opacity-75">
+                      <div className="flex flex-wrap items-center gap-3 mt-2 pt-1.5 border-t border-slate-700/20 text-xs opacity-80">
                         <button
                           type="button"
                           onClick={() => {
@@ -1975,7 +2213,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                             setCopiedMsgId(m.id);
                             setTimeout(() => setCopiedMsgId(null), 1500);
                           }}
-                          className="inline-flex items-center gap-1 cursor-pointer"
+                          className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
                           {copiedMsgId === m.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                           <span>Nusxalash</span>
@@ -1996,11 +2234,29 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                               window.speechSynthesis.speak(utt);
                             }
                           }}
-                          className="inline-flex items-center gap-1 cursor-pointer"
+                          className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
                           {speakingMsgId === m.id ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                           <span>O&apos;qib berish</span>
                         </button>
+                        {currentUser && !currentUser.isIncognito && m.id !== 'msg_welcome' && !m.isError && (
+                          <button
+                            type="button"
+                            disabled={savedMsgIds[m.id]}
+                            onClick={() =>
+                              void handleCreateMemory(undefined, {
+                                title: m.text.slice(0, 48).replace(/\s+/g, ' '),
+                                category: 'interest',
+                                content: m.text.slice(0, 320),
+                                msgId: m.id,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-indigo-400 hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            <Brain className="w-3.5 h-3.5" />
+                            <span>{savedMsgIds[m.id] ? 'Xotiraga saqlandi' : 'Xotiraga saqlash'}</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2010,11 +2266,28 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     <div className="whitespace-pre-wrap leading-relaxed">{streamingText}</div>
                   </div>
                 )}
-                <div ref={messagesEndRef} />
               </div>
 
-              <div className="flex items-end gap-2 pt-2 border-t border-slate-700/30">
-                <label className="p-2.5 rounded-xl border border-slate-700/50 cursor-pointer">
+              <div className="flex flex-wrap gap-1.5 shrink-0">
+                {[
+                  { label: 'Dars tushuntirish', text: "Menga kvadrat tenglama va diskriminant mavzusini noldan oddiy misollar bilan tushuntir." },
+                  { label: 'Test tuzish', text: "Matematika fanidan 5 ta test savoli va to'g'ri javoblar kalitini tuzib ber." },
+                  { label: 'Bilim tahlili', text: "Mening avvalgi suhbatlarim va qiziqishlarim asosida o'rganish rejamni tuzib ber." },
+                  { label: "O'yin yaratish", text: "HTML5 va JavaScriptda oddiy matematik Viktorina o'yini kodini yozib ber." },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => setChatInput(chip.text)}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${inputBg}`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-end gap-2 pt-2 border-t border-slate-700/30 shrink-0">
+                <label className="p-2.5 rounded-xl border border-slate-700/50 cursor-pointer shrink-0">
                   <Paperclip className="w-4 h-4" />
                   <input
                     type="file"
@@ -2050,7 +2323,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   <button
                     type="button"
                     onClick={() => chatAbortRef.current?.abort()}
-                    className="px-4 py-3 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                    className="px-4 py-3 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     Stop
                   </button>
@@ -2058,25 +2331,163 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   <button
                     type="button"
                     onClick={() => void handleSendChat()}
-                    className="px-4 py-3 rounded-xl bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-4 py-3 rounded-xl bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
                     <Send className="w-4 h-4" />
                   </button>
                 )}
               </div>
             </div>
+
+            {showChatMemoryPanel && (
+              <aside className={`md:col-span-3 border-t md:border-t-0 md:border-l p-3 flex flex-col gap-2.5 min-h-0 overflow-hidden ${panelBg}`}>
+                <div className="flex items-center justify-between shrink-0">
+                  <span className="text-xs font-extrabold">Shaxsiy AI Xotira</span>
+                  <span className="text-[11px] font-mono text-indigo-400">{enabledMemoryCount} faol</span>
+                </div>
+                <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={allowAutoMemory}
+                    onChange={(e) => setAllowAutoMemory(e.target.checked)}
+                    className="accent-indigo-500"
+                  />
+                  <span>Suhbatdan rozilik bilan avtomatik eslab qolish</span>
+                </label>
+                <p className="text-[11px] text-slate-400 leading-snug shrink-0">
+                  Ma&apos;lumotlar faqat sizning hisobingizga bog&apos;lanadi.
+                </p>
+
+                {!currentUser || currentUser.isIncognito ? (
+                  <div className="p-3 rounded-lg border border-slate-700/40 text-xs text-slate-400">
+                    Xotirani saqlash va ko&apos;rish uchun hisobingizga kiring.
+                  </div>
+                ) : (
+                  <>
+                    <form onSubmit={(e) => void handleCreateMemory(e)} className="space-y-1.5 shrink-0">
+                      <input
+                        type="text"
+                        value={newMemTitle}
+                        onChange={(e) => setNewMemTitle(e.target.value)}
+                        placeholder="Sarlavha (mas. Matematika maqsadi)"
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputBg}`}
+                      />
+                      <select
+                        value={newMemCategory}
+                        onChange={(e) => setNewMemCategory(e.target.value)}
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputBg}`}
+                      >
+                        <option value="goal">O&apos;quv maqsadi</option>
+                        <option value="interest">Qiziqish</option>
+                        <option value="level">Bilim darajasi</option>
+                        <option value="mistake">Xato va zaif mavzu</option>
+                        <option value="preference">Afzallik</option>
+                      </select>
+                      <textarea
+                        rows={2}
+                        value={newMemContent}
+                        onChange={(e) => setNewMemContent(e.target.value)}
+                        placeholder="AI eslab qolishi kerak bo'lgan ma'lumot..."
+                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs resize-none ${inputBg}`}
+                      />
+                      <button
+                        type="submit"
+                        className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Rozilik bilan saqlash
+                      </button>
+                      {memoryFeedback && (
+                        <div className="text-[11px] text-emerald-400 font-semibold">{memoryFeedback}</div>
+                      )}
+                    </form>
+
+                    <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pt-1">
+                      {memoriesLoading ? (
+                        <div className="text-xs text-slate-400">Yuklanmoqda...</div>
+                      ) : userMemories.length === 0 ? (
+                        <div className="text-xs text-slate-400">Hali xotira yozuvi yo&apos;q.</div>
+                      ) : (
+                        userMemories.map((mem) => (
+                          <div key={mem.id} className={`p-2.5 rounded-lg border space-y-1.5 text-xs ${inputBg}`}>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold truncate">{mem.title}</span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleMemory(mem)}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                    mem.isEnabled ? 'bg-emerald-600/20 text-emerald-400' : 'bg-slate-700/40 text-slate-400'
+                                  }`}
+                                >
+                                  {mem.isEnabled ? 'Faol' : "O'chiq"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteMemory(mem.id)}
+                                  className="text-rose-400 cursor-pointer"
+                                  title="O'chirish"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            {editingMemId === mem.id ? (
+                              <div className="space-y-1">
+                                <textarea
+                                  rows={2}
+                                  value={editingMemContent}
+                                  onChange={(e) => setEditingMemContent(e.target.value)}
+                                  className={`w-full p-1.5 rounded border text-[11px] ${inputBg}`}
+                                />
+                                <div className="flex gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveEditedMemory(mem.id)}
+                                    className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Saqlash
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingMemId(null)}
+                                    className="px-2 py-0.5 rounded bg-slate-700 text-white text-[11px] cursor-pointer"
+                                  >
+                                    Bekor
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div
+                                onClick={() => {
+                                  setEditingMemId(mem.id);
+                                  setEditingMemContent(mem.content);
+                                }}
+                                className="text-[11px] text-slate-400 leading-snug cursor-pointer hover:text-slate-200"
+                                title="Tahrirlash uchun bosing"
+                              >
+                                {mem.content}
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </>
+                )}
+              </aside>
+            )}
           </div>
         )}
 
         {/* FILE MANAGER */}
         {sidebarSection === 'file_manager' && (
-          <div className="flex-1 p-5 space-y-4">
+          <div className="flex-1 p-5 space-y-4 min-h-0 overflow-y-auto">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-extrabold">Global Media &amp; Fayl Boshqaruvi</h2>
                 <p className="text-xs text-slate-400">Yuklangan barcha rasmlar va fayllar Cloud SQL bazada saqlanadi.</p>
               </div>
-              <label className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              <label className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
                 <Upload className="w-4 h-4" />
                 <span>Yangi Fayl Yuklash</span>
                 <input type="file" className="hidden" onChange={(e) => void handleUploadMediaFile(e, false)} />
@@ -2123,27 +2534,29 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
         {/* AI MEMORY & PUBLISHED SHOWCASE */}
         {sidebarSection === 'ai_memory' && (
-          <div className="flex-1 p-5 space-y-5">
+          <div className="flex-1 p-5 space-y-6 min-h-0 overflow-y-auto">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-extrabold">AI Xotira &amp; Nashr Qilingan Ilovalar ({showcaseApps.length})</h2>
-                <p className="text-xs text-slate-400">Faol shaxsiy xotira yozuvlari: {enabledMemoryCount} ta</p>
+                <h2 className="text-lg font-extrabold">Shaxsiy AI Xotira &amp; Nashr Qilingan Ilovalar</h2>
+                <p className="text-xs text-slate-400">
+                  Faol shaxsiy xotira yozuvlari: {enabledMemoryCount} ta · Shaxsiy ma&apos;lumotlar faqat sizga ko&apos;rinadi
+                </p>
               </div>
               <div className="flex gap-2">
                 {onNavigateToMemoryCenter && (
                   <button
                     type="button"
                     onClick={onNavigateToMemoryCenter}
-                    className="px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
                   >
-                    Xotira Markazi
+                    Xotira O&apos;yinlari
                   </button>
                 )}
                 {onNavigateToTestMaker && (
                   <button
                     type="button"
                     onClick={onNavigateToTestMaker}
-                    className="px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
                   >
                     Test Yaratish
                   </button>
@@ -2151,42 +2564,157 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {showcaseApps.map((app) => (
-                <div key={app.slug} className={`p-4 rounded-xl border space-y-2 ${panelBg}`}>
-                  <div className="text-[11px] font-mono text-blue-400">
-                    kitest.ai.studio/{app.slug}/
+            {/* Persistent User Memory CRUD Card */}
+            <div className={`p-4 rounded-xl border space-y-4 ${panelBg}`}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Brain className="w-4 h-4 text-indigo-400" />
+                  <span>Uzoq Muddatli AI Xotira (Cloud SQL)</span>
+                </h3>
+                <span className="text-xs font-mono text-slate-400">{userMemories.length} yozuv</span>
+              </div>
+
+              {currentUser && !currentUser.isIncognito ? (
+                <>
+                  <form onSubmit={(e) => void handleCreateMemory(e)} className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                    <input
+                      type="text"
+                      value={newMemTitle}
+                      onChange={(e) => setNewMemTitle(e.target.value)}
+                      placeholder="Xotira sarlavhasi..."
+                      className={`md:col-span-3 px-3 py-2 rounded-lg border text-xs ${inputBg}`}
+                    />
+                    <select
+                      value={newMemCategory}
+                      onChange={(e) => setNewMemCategory(e.target.value)}
+                      className={`md:col-span-2 px-3 py-2 rounded-lg border text-xs ${inputBg}`}
+                    >
+                      <option value="goal">Maqsad</option>
+                      <option value="interest">Qiziqish</option>
+                      <option value="level">Bilim darajasi</option>
+                      <option value="mistake">Zaif mavzu</option>
+                      <option value="preference">Afzallik</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={newMemContent}
+                      onChange={(e) => setNewMemContent(e.target.value)}
+                      placeholder="Rozilik asosida AI eslab qolishi kerak bo'lgan ma'lumot..."
+                      className={`md:col-span-5 px-3 py-2 rounded-lg border text-xs ${inputBg}`}
+                    />
+                    <button
+                      type="submit"
+                      className="md:col-span-2 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Saqlash
+                    </button>
+                  </form>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {userMemories.map((mem) => (
+                      <div key={mem.id} className={`p-3 rounded-xl border space-y-2 text-xs ${inputBg}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold truncate">
+                            {mem.title} <span className="text-[11px] font-normal text-slate-400">· {mem.category}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleMemory(mem)}
+                              className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                                mem.isEnabled ? 'bg-emerald-600/20 text-emerald-400' : 'bg-slate-700/40 text-slate-400'
+                              }`}
+                            >
+                              {mem.isEnabled ? 'Faol' : "O'chiq"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMemId(mem.id);
+                                setEditingMemContent(mem.content);
+                              }}
+                              className="text-blue-400 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Tahrir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteMemory(mem.id)}
+                              className="text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        {editingMemId === mem.id ? (
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={editingMemContent}
+                              onChange={(e) => setEditingMemContent(e.target.value)}
+                              className={`flex-1 px-2.5 py-1.5 rounded border text-xs ${inputBg}`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveEditedMemory(mem.id)}
+                              className="px-3 py-1 rounded bg-blue-600 text-white font-bold cursor-pointer"
+                            >
+                              OK
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="text-slate-400 leading-relaxed">{mem.content}</p>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                  <h3 className="text-sm font-extrabold truncate">{app.title}</h3>
-                  <p className="text-xs text-slate-400 line-clamp-2">{app.description}</p>
-                  <div className="flex gap-2 pt-2">
-                    {onOpenPublishedApp && (
+                </>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  Shaxsiy AI xotirasidan foydalanish uchun tizimga kiring.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold">Nashr Qilingan Ilovalar ({showcaseApps.length})</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {showcaseApps.map((app) => (
+                  <div key={app.slug} className={`p-4 rounded-xl border space-y-2 ${panelBg}`}>
+                    <div className="text-[11px] font-mono text-blue-400">
+                      kitest.ai.studio/{app.slug}/
+                    </div>
+                    <h3 className="text-sm font-extrabold truncate">{app.title}</h3>
+                    <p className="text-xs text-slate-400 line-clamp-2">{app.description}</p>
+                    <div className="flex gap-2 pt-2">
+                      {onOpenPublishedApp && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPublishedApp(app.slug)}
+                          className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Ochish
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onOpenPublishedApp(app.slug)}
-                        className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                        onClick={() => {
+                          setProjectTitle(app.title);
+                          setProjectDesc(app.description || '');
+                          setProjectFiles([
+                            { path: 'index.html', language: 'html', content: app.htmlCode, isEntry: true },
+                          ]);
+                          setSidebarSection('website_builder');
+                          setInspectorTab('preview');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer"
                       >
-                        Ochish
+                        Remix
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProjectTitle(app.title);
-                        setProjectDesc(app.description || '');
-                        setProjectFiles([
-                          { path: 'index.html', language: 'html', content: app.htmlCode, isEntry: true },
-                        ]);
-                        setSidebarSection('website_builder');
-                        setInspectorTab('preview');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Remix
-                    </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           </div>
         )}

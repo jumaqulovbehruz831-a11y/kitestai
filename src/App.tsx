@@ -22,9 +22,14 @@ import {
   TwoFactorChallengeData,
   TwoFactorChallengeModal,
 } from './components/SecurityVerificationWidgets';
+import { MemoryGamesView } from './components/MemoryGamesView';
 import {
+  clearInMemoryUserContext,
+  clearInMemoryUserSessionToken,
+  getInMemoryUserSessionToken,
   getKitestAuthHeaders,
   setInMemoryAdminSessionToken,
+  setInMemoryUserContext,
   setInMemoryUserSessionToken,
 } from './utils/authHeaders';
 import {
@@ -155,6 +160,7 @@ import {
   ShoppingBag,
   Code2,
   Cloud,
+  Brain,
 } from 'lucide-react';
 
 const AUTH_STORAGE_KEY = 'kitest_clean_user_v3';
@@ -197,6 +203,7 @@ export const TAB_TO_HASH: Record<NavTab, string> = {
   workspace: '#/workspace',
   auth_portal: '#/portal',
   kitest_lite: '#/kitest-quiz',
+  memory_games: '#/memory-games',
   ai_apps: '#/ai-apps',
 };
 
@@ -240,6 +247,8 @@ export const HASH_TO_TAB: Record<string, NavTab> = {
   '#/portal': 'auth_portal',
   '#/kitest-quiz': 'kitest_lite',
   '#/kitest-lite': 'kitest_lite',
+  '#/memory-games': 'memory_games',
+  '#/memory': 'memory_games',
   '#/ai-apps': 'ai_apps',
 };
 
@@ -397,6 +406,14 @@ export default function App() {
       return 'portal';
     }
   });
+  const [liteAiDraft, setLiteAiDraft] = useState<{
+    quizKey?: string;
+    title?: string;
+    subject?: string;
+    topic?: string;
+    questions?: any[];
+    launchPin?: string;
+  } | null>(null);
   const [isQuizCurtainActive, setIsQuizCurtainActive] = useState<boolean>(false);
   const [quizCurtainPhase, setQuizCurtainPhase] = useState<'expanding' | 'fading'>('expanding');
   const pendingKitestLiteTeacherRef = useRef<boolean>(false);
@@ -873,27 +890,52 @@ export default function App() {
             localStorage.removeItem(AUTH_STORAGE_KEY);
           } else if (!prev.isIncognito) {
             localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(found));
+            const existingToken = getInMemoryUserSessionToken();
+            fetch('/api/auth/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                user: found,
+                sessionToken: existingToken,
+                restoreOnly: true,
+              }),
+            })
+              .then((r) => r.json())
+              .then((syncData) => {
+                if (syncData?.sessionToken) {
+                  setInMemoryUserSessionToken(syncData.sessionToken);
+                }
+                window.dispatchEvent(new Event('kitest:auth_ready'));
+              })
+              .catch(() => {});
           }
+          setInMemoryUserContext(found);
           return found;
         } else {
           // Automatically sync existing client session into server db.users so they are added to Foydalanuvchilar
+          const existingToken = getInMemoryUserSessionToken();
           fetch('/api/auth/sync', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user: prev }),
+            body: JSON.stringify({ user: prev, sessionToken: existingToken, restoreOnly: true }),
           })
             .then((r) => r.json())
             .then((syncData) => {
+              if (syncData?.sessionToken && !prev.isIncognito && prev.role !== 'admin') {
+                setInMemoryUserSessionToken(syncData.sessionToken);
+              }
               if (syncData?.user) {
                 localStorage.setItem(
                   AUTH_STORAGE_KEY,
                   JSON.stringify(syncData.user)
                 );
+                setInMemoryUserContext(syncData.user);
                 setCurrentUser(syncData.user);
               }
               if (Array.isArray(syncData?.users)) {
                 setUsers(dedupeList<User>(syncData.users, (u) => u?.id));
               }
+              window.dispatchEvent(new Event('kitest:auth_ready'));
             })
             .catch(() => {});
           return prev;
@@ -901,6 +943,14 @@ export default function App() {
       });
     } catch {}
   }, []);
+
+  useEffect(() => {
+    if (currentUser && !currentUser.isIncognito) {
+      setInMemoryUserContext(currentUser);
+    } else {
+      clearInMemoryUserContext();
+    }
+  }, [currentUser]);
 
   useEffect(() => {
     fetchPlatformState();
@@ -921,7 +971,12 @@ export default function App() {
       Boolean(adminTokenFromServer);
 
     if (sessionToken) {
-      setInMemoryUserSessionToken(sessionToken);
+      setInMemoryUserSessionToken(sessionToken, { ephemeralOnly: isAdminAccount });
+    }
+    if (!user.isIncognito) {
+      setInMemoryUserContext(user);
+    } else {
+      clearInMemoryUserContext();
     }
 
     try {
@@ -931,9 +986,7 @@ export default function App() {
       } else {
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
       }
-      if (sessionToken && !isAdminAccount) {
-        sessionStorage.setItem('kitest_session_token', sessionToken);
-      } else if (isAdminAccount) {
+      if (isAdminAccount) {
         sessionStorage.removeItem('kitest_session_token');
       }
       sessionStorage.setItem('kitest_entered_session_v1', 'true');
@@ -975,6 +1028,7 @@ export default function App() {
     }
     setCurrentTab(adminTokenFromServer ? 'admin' : 'home');
     fetchPlatformState();
+    window.dispatchEvent(new Event('kitest:auth_ready'));
     try {
       const seenTour = localStorage.getItem('kitest_onboarding_seen_v2');
       if (!seenTour) {
@@ -996,6 +1050,7 @@ export default function App() {
     setHasEnteredPortal(true);
     if (adminUser) {
       setCurrentUser(adminUser);
+      setInMemoryUserContext(adminUser);
     }
     if (Array.isArray(allUsers) && allUsers.length > 0) {
       setUsers(dedupeList<User>(allUsers, (u) => u?.id));
@@ -1013,6 +1068,7 @@ export default function App() {
       setIsKitestLiteOpen(true);
     }
     setCurrentTab('admin');
+    window.dispatchEvent(new Event('kitest:auth_ready'));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1042,17 +1098,18 @@ export default function App() {
     setCurrentUser(null);
     setAdminSessionToken('');
     setInMemoryAdminSessionToken('');
-    setInMemoryUserSessionToken('');
+    clearInMemoryUserSessionToken();
+    clearInMemoryUserContext();
     setHasEnteredPortal(false);
     void signOutGoogleAccount();
     try {
       localStorage.removeItem(AUTH_STORAGE_KEY);
-      sessionStorage.removeItem('kitest_session_token');
       sessionStorage.removeItem('kitest_entered_session_v1');
     } catch {}
     setSelectedTest(null);
     setAuthPortalMode('login');
     setCurrentTab('home');
+    window.dispatchEvent(new Event('kitest:auth_ready'));
   };
 
   const handleDirectGoogleSignIn = async () => {
@@ -1345,6 +1402,81 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  useEffect(() => {
+    const handleAiAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<any>)?.detail;
+      if (!detail || typeof detail !== 'object') return;
+
+      if (detail.type === 'open_kitest_quiz') {
+        setIsAiSideDrawerOpen(false);
+        if (detail.role === 'student' && detail.launchPin) {
+          setLiteJoinPin(String(detail.launchPin));
+          setLiteAiDraft(null);
+          openKitestQuizWithCurtain('student');
+        } else {
+          setLiteAiDraft({
+            quizKey: detail.quizKey,
+            title: detail.title,
+            subject: detail.subject,
+            topic: detail.topic,
+            questions: Array.isArray(detail.questions) ? detail.questions : undefined,
+            launchPin: detail.launchPin,
+          });
+          openKitestQuizWithCurtain('teacher');
+        }
+        return;
+      }
+
+      if (detail.type === 'navigate') {
+        const sec = String(detail.section || '').trim();
+        setIsAiSideDrawerOpen(false);
+        if (sec === 'kitest_lite') {
+          openKitestQuizWithCurtain('portal');
+        } else if (sec === 'kitest_lite_create') {
+          openKitestQuizWithCurtain('teacher');
+        } else if (sec === 'kitest_lite_join') {
+          openKitestQuizWithCurtain('student');
+        } else if (sec === 'profile') {
+          if (currentUser && !currentUser.isIncognito) {
+            setViewingUser(null);
+            setIsProfileOpen(true);
+          }
+        } else if (sec === 'admin') {
+          if (isAdminUnlocked) {
+            navigateTab('admin');
+          }
+        } else if (sec === 'memory_games') {
+          navigateTab('memory_games');
+          if (detail.gameType) {
+            setTimeout(() => {
+              window.dispatchEvent(
+                new CustomEvent('kitest:memory_game_select', { detail: detail.gameType })
+              );
+            }, 120);
+          }
+        } else {
+          const validTabs: NavTab[] = [
+            'home',
+            'books_3d',
+            'courses',
+            'kitestgram',
+            'tests_list',
+            'create_test',
+            'contests',
+            'leaderboard',
+            'gemini_ai',
+          ];
+          if (validTabs.includes(sec as NavTab)) {
+            navigateTab(sec as NavTab);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('kitest:ai_action', handleAiAction);
+    return () => window.removeEventListener('kitest:ai_action', handleAiAction);
+  }, [currentUser, isAdminUnlocked]);
+
   // KITEST Standard Hash-Based URL Routing Listener
   useEffect(() => {
     const handleHashChange = () => {
@@ -1413,14 +1545,14 @@ export default function App() {
             const data = JSON.parse(event.data);
             if (data.type === 'auth:force_logout') {
               if (currentUser && data.userId === currentUser.id) {
-                const currentStoredToken = sessionStorage.getItem('kitest_session_token');
+                const currentStoredToken = getInMemoryUserSessionToken();
                 if (data.newSessionToken && data.newSessionToken !== currentStoredToken) {
                   playKitestSound('warning', soundEnabled);
                   setCurrentUser(null);
                   setHasEnteredPortal(false);
+                  clearInMemoryUserSessionToken();
                   try {
                     localStorage.removeItem(AUTH_STORAGE_KEY);
-                    sessionStorage.removeItem('kitest_session_token');
                   } catch {}
                   setSecurityAlertMessage(
                     data.reason ||
@@ -1509,7 +1641,7 @@ export default function App() {
   // Periodic active session validation (every 7 seconds)
   useEffect(() => {
     if (!currentUser || currentUser.isIncognito) return;
-    const currentStoredToken = sessionStorage.getItem('kitest_session_token');
+    const currentStoredToken = getInMemoryUserSessionToken();
     if (!currentStoredToken) return;
 
     const interval = setInterval(async () => {
@@ -1524,9 +1656,9 @@ export default function App() {
           playKitestSound('warning', soundEnabled);
           setCurrentUser(null);
           setHasEnteredPortal(false);
+          clearInMemoryUserSessionToken();
           try {
             localStorage.removeItem(AUTH_STORAGE_KEY);
-            sessionStorage.removeItem('kitest_session_token');
           } catch {}
           setSecurityAlertMessage(
             body.reason ||
@@ -1891,6 +2023,19 @@ export default function App() {
                     <Swords className="w-4 h-4 shrink-0" />
                     <span>1v1 Duellar</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('memory_games')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'memory_games' && !selectedTest
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Brain className="w-4 h-4 shrink-0" />
+                    <span>Xotira O&apos;yinlari</span>
+                  </button>
                 </div>
 
                 {/* AI & BULUT */}
@@ -2179,7 +2324,7 @@ export default function App() {
                     className="sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
                     <Settings className="w-4 h-4 shrink-0" />
-                    <span>Dizayn sozlamalari</span>
+                    <span>Sozlamalar va Xavfsizlik</span>
                   </button>
 
                   <button
@@ -2681,6 +2826,17 @@ export default function App() {
                         soundEnabled={soundEnabled}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                       />
+                    ) : currentTab === 'memory_games' ? (
+                      <MemoryGamesView
+                        currentUser={currentUser}
+                        soundEnabled={soundEnabled}
+                        onRequireLogin={() => openDedicatedAuthPage('login')}
+                        onUpdateUser={(updated) => {
+                          setCurrentUser(updated);
+                          saveUserToLocalStorage(updated);
+                        }}
+                        onRefreshState={fetchPlatformState}
+                      />
                     ) : null}
                 </motion.div>
               </AnimatePresence>
@@ -2825,6 +2981,7 @@ export default function App() {
         config={bgConfig}
         soundEnabled={soundEnabled}
         currentUser={currentUser}
+        isAdminUnlocked={isAdminUnlocked}
         onToggleSound={handleToggleSound}
         onChangeConfig={handleChangeBgConfig}
         onReset={handleResetBgConfig}
@@ -2832,6 +2989,15 @@ export default function App() {
         onOpenFullProfile={() => {
           setIsBgCustomizerOpen(false);
           setIsProfileOpen(true);
+        }}
+        onRequireLogin={() => openDedicatedAuthPage('login')}
+        onForceLogout={handleLogout}
+        onDeleteAccount={(remainingUsers) => {
+          setIsBgCustomizerOpen(false);
+          if (Array.isArray(remainingUsers)) {
+            setUsers(dedupeList<User>(remainingUsers, (u) => u?.id));
+          }
+          handleLogout();
         }}
         onUpdateUser={(updated, allUsers) => {
           setCurrentUser(updated);
@@ -3236,10 +3402,13 @@ export default function App() {
             tests={tests}
             initialPin={liteJoinPin}
             initialRole={liteInitialRole}
+            aiDraft={liteAiDraft}
+            onConsumeAiDraft={() => setLiteAiDraft(null)}
             onExit={() => {
               setIsKitestLiteOpen(false);
               setLiteJoinPin('');
               setLiteInitialRole('portal');
+              setLiteAiDraft(null);
               if (window.location.search.includes('pin=')) {
                 window.history.replaceState({}, '', '/');
               }

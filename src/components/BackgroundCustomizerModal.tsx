@@ -11,6 +11,8 @@ import {
 } from './KitestEmblem';
 import { REGIONS_LIST, UZBEKISTAN_LOCATIONS } from '../constants/uzbekistanLocations';
 import { readAndOptimizeAvatarFile } from './ProfileModal';
+import { SecuritySettingsPanel } from './SecuritySettingsPanel';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
   X,
   Image as ImageIcon,
@@ -34,6 +36,7 @@ import {
   Building2,
   Mail,
   AtSign,
+  ShieldCheck,
 } from 'lucide-react';
 
 export interface CustomBackgroundConfig {
@@ -153,10 +156,14 @@ interface BackgroundCustomizerModalProps {
   config: CustomBackgroundConfig;
   soundEnabled?: boolean;
   currentUser?: User | null;
+  isAdminUnlocked?: boolean;
   onUpdateUser?: (updated: User, allUsers?: User[]) => void;
   onToggleSound?: () => void;
   onChangeConfig: (newConfig: CustomBackgroundConfig) => void;
   onOpenFullProfile?: () => void;
+  onRequireLogin?: () => void;
+  onForceLogout?: () => void;
+  onDeleteAccount?: (remainingUsers?: User[]) => void;
   onReset: () => void;
   onClose: () => void;
 }
@@ -166,15 +173,21 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
   config,
   soundEnabled = true,
   currentUser,
+  isAdminUnlocked = false,
   onUpdateUser,
   onToggleSound,
   onChangeConfig,
+  onRequireLogin,
+  onForceLogout,
+  onDeleteAccount,
   onReset,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
-  const [activeTab, setActiveTab] = useState<'design' | 'animations' | 'profile_edit' | 'system'>('design');
+  const [activeTab, setActiveTab] = useState<
+    'design' | 'animations' | 'profile_edit' | 'security' | 'system'
+  >('design');
   const [textEffect, setTextEffect] = useTextEffectMode();
   const [imageUrlInput, setImageUrlInput] = useState(
     config.mode === 'image' && !config.imageUrl.startsWith('data:')
@@ -342,9 +355,10 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
 
     setProfileSaving(true);
     try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(`/api/auth/profile/${currentUser.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           name: editName.trim(),
           username: editUsername.trim().replace(/^@+/, ''),
@@ -495,6 +509,19 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
             >
               <UserIcon className="w-3.5 h-3.5" />
               <span>👤 Profil, Username va Parol Edit</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('security')}
+              className={`py-2 px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all border ${
+                activeTab === 'security'
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-md'
+                  : 'bg-slate-900 text-slate-300 border-slate-800 hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>🛡️ Xavfsizlik va Parol</span>
             </button>
 
             <button
@@ -1201,6 +1228,30 @@ export const BackgroundCustomizerModal: React.FC<BackgroundCustomizerModalProps>
                   </form>
                 )}
               </div>
+            )}
+
+            {/* =========================================================
+                TAB: SECURITY (PASSWORD, SESSIONS, 2FA, FACE ID)
+               ========================================================= */}
+            {activeTab === 'security' && (
+              <SecuritySettingsPanel
+                currentUser={currentUser || null}
+                isAdminUnlocked={isAdminUnlocked}
+                soundEnabled={soundEnabled}
+                onRequireLogin={() => {
+                  onClose();
+                  onRequireLogin?.();
+                }}
+                onUpdateUser={onUpdateUser}
+                onForceLogout={() => {
+                  onClose();
+                  onForceLogout?.();
+                }}
+                onDeleteAccount={(remainingUsers) => {
+                  onClose();
+                  onDeleteAccount?.(remainingUsers);
+                }}
+              />
             )}
 
             {/* =========================================================

@@ -55,6 +55,7 @@ export type NavTab =
   | 'raqamli_ustoz'
   | 'workspace'
   | 'kitest_lite'
+  | 'memory_games'
   | 'ai_apps'
   | 'admin';
 

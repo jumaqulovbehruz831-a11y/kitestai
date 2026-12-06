@@ -72,7 +72,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [faceScannerMode, setFaceScannerMode] = useState<'login' | 'enroll' | 'forgot' | null>(null);
   const [enrolledFaceDataUrl, setEnrolledFaceDataUrl] = useState('');
   const [enrolledFaceDescriptor, setEnrolledFaceDescriptor] = useState<number[]>([]);
-  const [emailVerificationProof, setEmailVerificationProof] = useState('');
   const [resetVerificationProof, setResetVerificationProof] = useState('');
   const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
 
@@ -81,7 +80,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError('');
     setPassword('');
     setConfirmPassword('');
-    setEmailVerificationProof('');
     setResetVerificationProof('');
     setTwoFaChallenge(null);
   }, [initialMode, isOpen]);
@@ -320,11 +318,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      if (!emailVerificationProof) {
-        setError("Hisob ochishdan oldin emailingizga yuborilgan 6 xonali tasdiqlash kodini kiriting!");
-        return;
-      }
-
       if (password.length < 4) {
         setError('Parol kamida 4 ta belgidan iborat bo‘lishi kerak');
         return;
@@ -349,7 +342,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             name: name.trim(),
             username: username.trim().replace(/^@+/, ''),
             email: email.trim().toLowerCase(),
-            emailVerificationProof,
             password,
             region,
             district,
@@ -486,10 +478,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 </div>
 
-                {/* 3. Email manzilingiz + Google-style OTP */}
-                <div className="space-y-2">
+                {/* 3. Email manzilingiz */}
+                <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Email manzilingiz (tasdiqlash shart)
+                    Email manzilingiz
                   </label>
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -497,25 +489,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="email"
                       required
                       value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        setEmailVerificationProof('');
-                      }}
+                      onChange={(e) => setEmail(e.target.value)}
                       placeholder="ism.familiya@gmail.com"
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 text-sm text-slate-900 placeholder-slate-400 outline-none transition-all"
                     />
                   </div>
-                  <EmailOtpVerificationBlock
-                    email={email}
-                    purpose="register"
-                    variant="light"
-                    verifiedProof={emailVerificationProof}
-                    onVerified={(proof) => {
-                      setEmailVerificationProof(proof);
-                      setError('');
-                    }}
-                    onResetVerification={() => setEmailVerificationProof('')}
-                  />
                 </div>
 
                 {/* 4. Parol */}

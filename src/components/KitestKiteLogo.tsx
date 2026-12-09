@@ -1,5 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
+import { KitestAnimatedRibbonEmblem } from './KitestAiEmblem';
 
 /**
  * Official KITEST Kite Logo matching the design pictures:
@@ -268,22 +269,27 @@ export const KitestSplashScreen: React.FC<{
   onFinish?: () => void;
 }> = ({ progress = 67 }) => {
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-50 dark:bg-[#0B1120] px-6 select-none overflow-hidden">
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-white dark:bg-[#0B1120] px-6 select-none overflow-hidden">
       <div className="flex flex-col items-center max-w-sm w-full text-center">
-        <div className="w-20 h-20 rounded-2xl bg-blue-600/10 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 flex items-center justify-center mb-6 shadow-sm">
-          <KitestKiteLogo size={48} variant="flying" />
-        </div>
+        <motion.div
+          initial={{ scale: 0.85, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={{ duration: 0.4, ease: 'easeOut' }}
+          className="w-28 h-28 rounded-3xl bg-white dark:bg-slate-900 border-2 border-amber-300/85 dark:border-amber-500/45 flex items-center justify-center mb-6 shadow-[0_14px_40px_rgba(245,158,11,0.22)]"
+        >
+          <KitestAnimatedRibbonEmblem size={82} loop />
+        </motion.div>
 
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mb-1">
-          KITEST<span className="text-blue-600 dark:text-sky-400">.UZ</span>
+          KITEST<span className="text-amber-500 dark:text-amber-400">.UZ</span>
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-6">
-          Zamonaviy kasblar, fanlar va AI ustoz platformasi
+          Zamonaviy kasblar, fanlar va KITESTAI ustoz platformasi
         </p>
 
         <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mb-2.5">
           <motion.div
-            className="h-full rounded-full bg-blue-600 dark:bg-sky-500"
+            className="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600"
             initial={{ width: '0%' }}
             animate={{ width: `${Math.max(8, Math.min(100, progress))}%` }}
             transition={{ duration: 0.25, ease: 'easeOut' }}
@@ -292,7 +298,7 @@ export const KitestSplashScreen: React.FC<{
 
         <div className="flex items-center justify-between w-full text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
           <span>Yuklanmoqda...</span>
-          <span className="font-bold text-blue-600 dark:text-sky-400">{Math.round(progress)}%</span>
+          <span className="font-bold text-amber-600 dark:text-amber-400">{Math.round(progress)}%</span>
         </div>
       </div>
     </div>

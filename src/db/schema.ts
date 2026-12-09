@@ -73,6 +73,8 @@ export const aiMessages = pgTable('ai_messages', {
   attachmentName: text('attachment_name').default(''),
   attachmentMime: text('attachment_mime').default(''),
   sourcesJson: text('sources_json').notNull().default('[]'),
+  contentHash: text('content_hash').notNull().default(''),
+  clientMutationId: text('client_mutation_id').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -87,6 +89,13 @@ export const userMemories = pgTable('user_memories', {
   isEnabled: boolean('is_enabled').notNull().default(true),
   source: text('source').notNull().default('user'),
   conversationId: integer('conversation_id'),
+  embedding: vector('embedding', { dimensions: 768 }),
+  importance: integer('importance').notNull().default(5),
+  isPinned: boolean('is_pinned').notNull().default(false),
+  contentHash: text('content_hash').notNull().default(''),
+  projectKey: text('project_key').notNull().default(''),
+  sourceMessageId: integer('source_message_id'),
+  lastRecalledAt: timestamp('last_recalled_at'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
@@ -341,6 +350,10 @@ export const uploadedFiles = pgTable('uploaded_files', {
   sizeBytes: integer('size_bytes').notNull().default(0),
   category: text('category').notNull().default('general'),
   dataBase64: text('data_base64').notNull().default(''),
+  contentHash: text('content_hash').notNull().default(''),
+  storageProvider: text('storage_provider').notNull().default('cloudsql'),
+  storagePath: text('storage_path').notNull().default(''),
+  extractedText: text('extracted_text').notNull().default(''),
   deletedAt: timestamp('deleted_at'),
   createdAt: timestamp('created_at').defaultNow(),
 });
@@ -556,4 +569,121 @@ export const memoryCoachPlans = pgTable('memory_coach_plans', {
   recommendedGame: text('recommended_game').notNull().default('word_memory'),
   dailyChallengeJson: text('daily_challenge_json').notNull().default('{}'),
   updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const memoryNodes = pgTable('memory_nodes', {
+  id: serial('id').primaryKey(),
+  nodeKey: text('node_key').notNull().unique(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  appUserId: text('app_user_id').notNull().default(''),
+  nodeType: text('node_type').notNull().default('fact'),
+  title: text('title').notNull(),
+  summary: text('summary').notNull().default(''),
+  content: text('content').notNull().default(''),
+  tagsJson: text('tags_json').notNull().default('[]'),
+  metadataJson: text('metadata_json').notNull().default('{}'),
+  sourceRefType: text('source_ref_type').notNull().default(''),
+  sourceRefId: text('source_ref_id').notNull().default(''),
+  contentHash: text('content_hash').notNull().default(''),
+  clientMutationId: text('client_mutation_id').notNull().default(''),
+  embedding: vector('embedding', { dimensions: 768 }),
+  importance: integer('importance').notNull().default(5),
+  isPinned: boolean('is_pinned').notNull().default(false),
+  isArchived: boolean('is_archived').notNull().default(false),
+  syncTarget: text('sync_target').notNull().default('cloudsql'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const memoryLinks = pgTable('memory_links', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  fromNodeId: integer('from_node_id')
+    .references(() => memoryNodes.id, { onDelete: 'cascade' })
+    .notNull(),
+  toNodeId: integer('to_node_id')
+    .references(() => memoryNodes.id, { onDelete: 'cascade' })
+    .notNull(),
+  relationType: text('relation_type').notNull().default('related_to'),
+  weight: integer('weight').notNull().default(1),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const memoryBackups = pgTable('memory_backups', {
+  id: serial('id').primaryKey(),
+  backupKey: text('backup_key').notNull().unique(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  appUserId: text('app_user_id').notNull().default(''),
+  backupType: text('backup_type').notNull().default('manual'),
+  title: text('title').notNull().default('KITEST Memory Snapshot'),
+  itemCount: integer('item_count').notNull().default(0),
+  sizeBytes: integer('size_bytes').notNull().default(0),
+  checksumSha256: text('checksum_sha256').notNull().default(''),
+  storageProvider: text('storage_provider').notNull().default('cloudsql'),
+  snapshotJson: text('snapshot_json').notNull().default('{}'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const memoryNodesRelations = relations(memoryNodes, ({ one }) => ({
+  user: one(users, {
+    fields: [memoryNodes.userId],
+    references: [users.id],
+  }),
+}));
+
+export const memoryBackupsRelations = relations(memoryBackups, ({ one }) => ({
+  user: one(users, {
+    fields: [memoryBackups.userId],
+    references: [users.id],
+  }),
+}));
+
+export const platformTests = pgTable('platform_tests', {
+  id: serial('id').primaryKey(),
+  testKey: text('test_key').notNull().unique(),
+  numericId: integer('numeric_id').notNull().default(1),
+  title: text('title').notNull(),
+  subject: text('subject').notNull().default('Umumiy fanlar'),
+  difficulty: text('difficulty').notNull().default("O'rta"),
+  authorId: text('author_id').notNull().default('admin'),
+  authorName: text('author_name').notNull().default('KITEST Muallifi'),
+  authorEmail: text('author_email').notNull().default(''),
+  totalAttempts: integer('total_attempts').notNull().default(0),
+  passedAttempts: integer('passed_attempts').notNull().default(0),
+  payloadJson: text('payload_json').notNull().default('{}'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const platformSubmissions = pgTable('platform_submissions', {
+  id: serial('id').primaryKey(),
+  submissionKey: text('submission_key').notNull().unique(),
+  testId: text('test_id').notNull(),
+  userId: text('user_id').notNull(),
+  username: text('username').notNull().default(''),
+  verdict: text('verdict').notNull().default('Accepted'),
+  earnedPoints: integer('earned_points').notNull().default(0),
+  addedPoints: integer('added_points').notNull().default(0),
+  isFirstAttempt: boolean('is_first_attempt').notNull().default(true),
+  payloadJson: text('payload_json').notNull().default('{}'),
+  submittedAt: timestamp('submitted_at').defaultNow(),
+});
+
+export const platformNotifications = pgTable('platform_notifications', {
+  id: serial('id').primaryKey(),
+  notifKey: text('notif_key').notNull().unique(),
+  userId: text('user_id').notNull().default('all'),
+  title: text('title').notNull(),
+  text: text('text').notNull().default(''),
+  icon: text('icon').notNull().default('🔔'),
+  tab: text('tab').notNull().default('home'),
+  linkUrl: text('link_url').notNull().default(''),
+  readByJson: text('read_by_json').notNull().default('[]'),
+  createdAt: timestamp('created_at').defaultNow(),
 });

@@ -8,6 +8,9 @@ import {
   books3d,
   kitestgramMessages,
   knowledgeDocuments,
+  platformNotifications,
+  platformSubmissions,
+  platformTests,
   projectFiles,
   projectVersions,
   quizGames,
@@ -882,3 +885,189 @@ export async function loadRecentKitestgramMessagesFromSql(limitCount = 300): Pro
   }
 }
 
+export async function upsertPlatformTestToSql(test: any): Promise<void> {
+  if (!test || !test.id) return;
+  try {
+    const testKey = String(test.id);
+    const existing = await sqlDb
+      .select({ id: platformTests.id })
+      .from(platformTests)
+      .where(eq(platformTests.testKey, testKey))
+      .limit(1);
+
+    const payload = {
+      testKey,
+      numericId: Number(test.numericId) || parseInt(testKey, 10) || 1,
+      title: String(test.title || 'KITEST Test'),
+      subject: String(test.subject || 'Umumiy fanlar'),
+      difficulty: String(test.difficulty || "O'rta"),
+      authorId: String(test.authorId || 'admin'),
+      authorName: String(test.authorName || 'KITEST Muallifi'),
+      authorEmail: String(test.authorEmail || ''),
+      totalAttempts: Number(test.totalAttempts) || 0,
+      passedAttempts: Number(test.passedAttempts) || 0,
+      payloadJson: JSON.stringify(test),
+      updatedAt: new Date(),
+    };
+
+    if (existing.length > 0) {
+      await sqlDb.update(platformTests).set(payload).where(eq(platformTests.id, existing[0].id));
+    } else {
+      await sqlDb.insert(platformTests).values(payload);
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] upsertPlatformTestToSql warning:', err);
+  }
+}
+
+export async function deletePlatformTestFromSql(testKey: string): Promise<void> {
+  if (!testKey) return;
+  try {
+    await sqlDb.delete(platformTests).where(eq(platformTests.testKey, String(testKey)));
+  } catch {}
+}
+
+export async function loadAllPlatformTestsFromSql(): Promise<any[]> {
+  try {
+    const rows = await sqlDb
+      .select()
+      .from(platformTests)
+      .orderBy(platformTests.numericId, platformTests.id);
+    return rows
+      .map((r) => {
+        try {
+          const parsed = JSON.parse(r.payloadJson || '{}');
+          if (!parsed || !parsed.id) return null;
+          return parsed;
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } catch (err) {
+    console.warn('[GlobalMemory] loadAllPlatformTestsFromSql warning:', err);
+    return [];
+  }
+}
+
+export async function upsertPlatformSubmissionToSql(submission: any): Promise<void> {
+  if (!submission || !submission.id) return;
+  try {
+    const submissionKey = String(submission.id);
+    const existing = await sqlDb
+      .select({ id: platformSubmissions.id })
+      .from(platformSubmissions)
+      .where(eq(platformSubmissions.submissionKey, submissionKey))
+      .limit(1);
+
+    const payload = {
+      submissionKey,
+      testId: String(submission.testId || ''),
+      userId: String(submission.userId || ''),
+      username: String(submission.username || ''),
+      verdict: String(submission.verdict || 'Accepted'),
+      earnedPoints: Number(submission.earnedPoints) || 0,
+      addedPoints: Number(submission.addedPoints) || 0,
+      isFirstAttempt: Boolean(submission.isFirstAttempt),
+      payloadJson: JSON.stringify(submission),
+    };
+
+    if (existing.length > 0) {
+      await sqlDb
+        .update(platformSubmissions)
+        .set(payload)
+        .where(eq(platformSubmissions.id, existing[0].id));
+    } else {
+      await sqlDb.insert(platformSubmissions).values(payload);
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] upsertPlatformSubmissionToSql warning:', err);
+  }
+}
+
+export async function loadAllPlatformSubmissionsFromSql(limitCount = 1500): Promise<any[]> {
+  try {
+    const rows = await sqlDb
+      .select()
+      .from(platformSubmissions)
+      .orderBy(desc(platformSubmissions.id))
+      .limit(limitCount);
+    return rows
+      .map((r) => {
+        try {
+          const parsed = JSON.parse(r.payloadJson || '{}');
+          return parsed && parsed.id ? parsed : null;
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } catch (err) {
+    console.warn('[GlobalMemory] loadAllPlatformSubmissionsFromSql warning:', err);
+    return [];
+  }
+}
+
+export async function upsertPlatformNotificationToSql(notif: any): Promise<void> {
+  if (!notif || !notif.id) return;
+  try {
+    const notifKey = String(notif.id);
+    const existing = await sqlDb
+      .select({ id: platformNotifications.id })
+      .from(platformNotifications)
+      .where(eq(platformNotifications.notifKey, notifKey))
+      .limit(1);
+
+    const payload = {
+      notifKey,
+      userId: String(notif.userId || 'all'),
+      title: String(notif.title || 'Bildirishnoma'),
+      text: String(notif.text || ''),
+      icon: String(notif.icon || '🔔'),
+      tab: String(notif.tab || 'home'),
+      linkUrl: String(notif.linkUrl || ''),
+      readByJson: JSON.stringify(Array.isArray(notif.readBy) ? notif.readBy : []),
+    };
+
+    if (existing.length > 0) {
+      await sqlDb
+        .update(platformNotifications)
+        .set(payload)
+        .where(eq(platformNotifications.id, existing[0].id));
+    } else {
+      await sqlDb.insert(platformNotifications).values(payload);
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] upsertPlatformNotificationToSql warning:', err);
+  }
+}
+
+export async function loadRecentPlatformNotificationsFromSql(limitCount = 200): Promise<any[]> {
+  try {
+    const rows = await sqlDb
+      .select()
+      .from(platformNotifications)
+      .orderBy(desc(platformNotifications.id))
+      .limit(limitCount);
+    return rows.map((r) => ({
+      id: r.notifKey,
+      userId: r.userId && r.userId !== 'all' ? r.userId : undefined,
+      title: r.title,
+      text: r.text,
+      icon: r.icon || '🔔',
+      tab: r.tab || 'home',
+      linkUrl: r.linkUrl || undefined,
+      readBy: (() => {
+        try {
+          return JSON.parse(r.readByJson || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
+    }));
+  } catch (err) {
+    console.warn('[GlobalMemory] loadRecentPlatformNotificationsFromSql warning:', err);
+    return [];
+  }
+}

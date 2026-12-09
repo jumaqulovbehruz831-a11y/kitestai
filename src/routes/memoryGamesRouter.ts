@@ -5,6 +5,7 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import { db as sqlDb } from '../db/index.ts';
 import { memoryCoachPlans, memoryGameResults } from '../db/schema.ts';
 import { recordLearningActivity, resolveSqlUserRecord } from '../db/kitestAiRepo.ts';
+import { resilientGenerateContent } from '../services/geminiResilientService.ts';
 
 export type MemoryGameType =
   | 'card_memory'
@@ -355,12 +356,10 @@ export function createMemoryGamesRouter(deps: MemoryGamesRouterDeps) {
 
     const ai = deps.getGeminiClient();
     if (ai && recalledInput.length > 0) {
-      const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      for (const modelName of models) {
-        try {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: `Foydalanuvchi xotira mashqida quyidagi so'zlarni eslab qolishi kerak edi:
+      try {
+        const { response } = await resilientGenerateContent(ai, {
+          preferredModel: 'gemini-4-hydrogen',
+          contents: `Foydalanuvchi xotira mashqida quyidagi so'zlarni eslab qolishi kerak edi:
 Maqsadli so'zlar (${targetWords.length} ta): ${targetWords.join(', ')}
 
 Foydalanuvchi eslab yozgan matn:
@@ -371,48 +370,47 @@ QOIDALAR:
 2. Har bir maqsadli so'z uchun topilgan ("matchedWords") va topilmagan ("missedWords") ro'yxatini aniq chiqar.
 3. "accuracyPct" ni 0..100 orasida hisobla.
 4. "feedbackUz" da o'zbek tilida 1-2 gaplik qisqa, dalda beruvchi tahlil yoz.`,
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  matchedWords: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  missedWords: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  accuracyPct: { type: Type.INTEGER },
-                  feedbackUz: { type: Type.STRING },
-                },
-                required: ['matchedWords', 'missedWords', 'accuracyPct', 'feedbackUz'],
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                matchedWords: { type: Type.ARRAY, items: { type: Type.STRING } },
+                missedWords: { type: Type.ARRAY, items: { type: Type.STRING } },
+                accuracyPct: { type: Type.INTEGER },
+                feedbackUz: { type: Type.STRING },
               },
+              required: ['matchedWords', 'missedWords', 'accuracyPct', 'feedbackUz'],
             },
-          });
+          },
+        });
 
-          const parsed = JSON.parse(String(response.text || '{}'));
-          if (Array.isArray(parsed.matchedWords)) {
-            const matchedSet = new Set(
-              parsed.matchedWords.map((w: any) => String(w).trim()).filter(Boolean)
-            );
-            const matched = targetWords.filter((tw: string) =>
-              Array.from(matchedSet).some(
-                (mw) => normalizeUzWord(String(mw)) === normalizeUzWord(tw)
-              )
-            );
-            const missed = targetWords.filter((tw: string) => !matched.includes(tw));
-            const accuracyPct = Math.round((matched.length / targetWords.length) * 100);
-            return res.json({
-              success: true,
-              gradedBy: 'gemini-ai',
-              matchedWords: matched,
-              missedWords: missed,
-              accuracyPct,
-              feedbackUz:
-                String(parsed.feedbackUz || '').trim() ||
-                `${targetWords.length} ta so'zdan ${matched.length} tasini to'g'ri eslab qoldingiz.`,
-            });
-          }
-        } catch (err: any) {
-          console.warn(`[WordCheck] ${modelName} error:`, err?.message || err);
+        const parsed = JSON.parse(String(response.text || '{}'));
+        if (Array.isArray(parsed.matchedWords)) {
+          const matchedSet = new Set(
+            parsed.matchedWords.map((w: any) => String(w).trim()).filter(Boolean)
+          );
+          const matched = targetWords.filter((tw: string) =>
+            Array.from(matchedSet).some(
+              (mw) => normalizeUzWord(String(mw)) === normalizeUzWord(tw)
+            )
+          );
+          const missed = targetWords.filter((tw: string) => !matched.includes(tw));
+          const accuracyPct = Math.round((matched.length / targetWords.length) * 100);
+          return res.json({
+            success: true,
+            gradedBy: 'gemini-ai',
+            matchedWords: matched,
+            missedWords: missed,
+            accuracyPct,
+            feedbackUz:
+              String(parsed.feedbackUz || '').trim() ||
+              `${targetWords.length} ta so'zdan ${matched.length} tasini to'g'ri eslab qoldingiz.`,
+          });
         }
+      } catch (err: any) {
+        console.warn('[WordCheck] Resilient error:', err?.message || err);
       }
     }
 
@@ -547,7 +545,6 @@ QOIDALAR:
       let coachSummary: any = null;
 
       if (ai) {
-        const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
         const gameSummaryLines = Object.entries(stats.byGame).map(
           ([g, v]) =>
             `${g}: ${v.plays} marta, eng yaxshi ball ${v.bestScore}, o'rtacha aniqlik ${v.avgAccuracy}%, max bosqich ${v.maxLevel}`
@@ -562,11 +559,10 @@ QOIDALAR:
           sec: r.durationSec,
         }));
 
-        for (const modelName of models) {
-          try {
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents: `Sen KITEST platformasining "AI Xotira Murabbiysi"san.
+        try {
+          const { response } = await resilientGenerateContent(ai, {
+            preferredModel: 'gemini-4-hydrogen',
+            contents: `Sen KITEST platformasining "AI Xotira Murabbiysi"san.
 O'quvchi: ${caller.sqlUser.name}
 Jami o'yinlar: ${stats.totalPlays}
 O'rtacha aniqlik: ${stats.overallAccuracy}%
@@ -587,53 +583,51 @@ VAZIFA: O'quvchi uchun haqiqiy raqamlarga asoslangan, aniq va foydali o'zbekcha 
 6. "recommendedGame" - quyidagilardan BITTA aniq kod: card_memory | word_memory | number_memory | image_memory | speed_memory | grid_memory
 7. "dailyChallenge" - bugungi kunlik maqsad (title, gameType, targetScore, targetLevel, description).
 8. "tips" - 3 ta qisqa amaliy xotira mashqi maslahati.`,
-              config: {
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                responseMimeType: 'application/json',
-                responseSchema: {
-                  type: Type.OBJECT,
-                  properties: {
-                    headline: { type: Type.STRING },
-                    strongestArea: { type: Type.STRING },
-                    focusArea: { type: Type.STRING },
-                    digitSpanNote: { type: Type.STRING },
-                    growthNote: { type: Type.STRING },
-                    recommendedGame: { type: Type.STRING },
-                    dailyChallenge: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        gameType: { type: Type.STRING },
-                        targetScore: { type: Type.INTEGER },
-                        targetLevel: { type: Type.INTEGER },
-                        description: { type: Type.STRING },
-                      },
-                      required: ['title', 'gameType', 'targetScore', 'targetLevel', 'description'],
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  headline: { type: Type.STRING },
+                  strongestArea: { type: Type.STRING },
+                  focusArea: { type: Type.STRING },
+                  digitSpanNote: { type: Type.STRING },
+                  growthNote: { type: Type.STRING },
+                  recommendedGame: { type: Type.STRING },
+                  dailyChallenge: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      gameType: { type: Type.STRING },
+                      targetScore: { type: Type.INTEGER },
+                      targetLevel: { type: Type.INTEGER },
+                      description: { type: Type.STRING },
                     },
-                    tips: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    required: ['title', 'gameType', 'targetScore', 'targetLevel', 'description'],
                   },
-                  required: [
-                    'headline',
-                    'strongestArea',
-                    'focusArea',
-                    'digitSpanNote',
-                    'growthNote',
-                    'recommendedGame',
-                    'dailyChallenge',
-                    'tips',
-                  ],
+                  tips: { type: Type.ARRAY, items: { type: Type.STRING } },
                 },
+                required: [
+                  'headline',
+                  'strongestArea',
+                  'focusArea',
+                  'digitSpanNote',
+                  'growthNote',
+                  'recommendedGame',
+                  'dailyChallenge',
+                  'tips',
+                ],
               },
-            });
+            },
+          });
 
-            const parsed = JSON.parse(String(response.text || '{}'));
-            if (parsed.headline && parsed.dailyChallenge) {
-              coachSummary = parsed;
-              break;
-            }
-          } catch (err: any) {
-            console.warn(`[MemoryCoach] ${modelName} error:`, err?.message || err);
+          const parsed = JSON.parse(String(response.text || '{}'));
+          if (parsed.headline && parsed.dailyChallenge) {
+            coachSummary = parsed;
           }
+        } catch (err: any) {
+          console.warn('[MemoryCoach] Resilient error:', err?.message || err);
         }
       }
 

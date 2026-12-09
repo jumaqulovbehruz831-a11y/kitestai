@@ -21,6 +21,14 @@ import {
   saveUploadedMediaFile,
   softDeleteAiProject,
 } from '../db/globalMemoryRepo.ts';
+import {
+  indexMemoryNode,
+  saveUploadedFileWithMemoryCore,
+} from '../services/memoryCoreService.ts';
+import {
+  extractReadableGeminiError,
+  resilientGenerateContent,
+} from '../services/geminiResilientService.ts';
 
 export interface AiStudioRouterDeps {
   getGeminiClient: () => GoogleGenAI | null;
@@ -310,6 +318,31 @@ export function createAiStudioRouter(deps: AiStudioRouterDeps) {
         details: { projectKey: saved?.project?.projectKey, filesCount: files.length },
       });
 
+      if (saved?.project) {
+        const filesDigest = files
+          .slice(0, 8)
+          .map((f: any) => `${f.path} (${f.language || 'text'})`)
+          .join(', ');
+        await indexMemoryNode({
+          sqlUserId: caller.sqlUser.id,
+          appUserId: caller.appUserId,
+          nodeType: 'project',
+          title: saved.project.title,
+          summary: `${saved.project.projectType} loyihasi · ${files.length} ta fayl (${filesDigest})`,
+          content: `${saved.project.description || ''}\nFayllar: ${filesDigest}\nOxirgi o'zgarish: ${summary || promptUsed || 'Yangilandi'}`,
+          tags: ['ai_studio', saved.project.projectType],
+          metadata: {
+            projectKey: saved.project.projectKey,
+            filesCount: files.length,
+            latestVersion: saved.versions?.[0]?.versionNumber || 1,
+          },
+          sourceRefType: 'ai_project',
+          sourceRefId: saved.project.projectKey,
+          importance: 8,
+          aiClient: deps.getGeminiClient(),
+        }).catch(() => {});
+      }
+
       return res.status(201).json({
         success: true,
         savedAt: new Date().toISOString(),
@@ -508,69 +541,64 @@ QOIDALAR:
     let usedModel = candidates[0];
     let lastErr: any = null;
 
-    for (const modelName of candidates) {
-      if (clientAborted) return;
-      try {
-        usedModel = modelName;
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: [{ role: 'user', parts }],
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                description: { type: Type.STRING },
-                summary: { type: Type.STRING },
-                steps: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                updatedFiles: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      path: { type: Type.STRING },
-                      language: { type: Type.STRING },
-                      content: { type: Type.STRING },
-                      isEntry: { type: Type.BOOLEAN },
-                    },
-                    required: ['path', 'language', 'content'],
+    try {
+      const result = await resilientGenerateContent(ai, {
+        models: candidates,
+        contents: [{ role: 'user', parts }],
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              summary: { type: Type.STRING },
+              steps: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              updatedFiles: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    path: { type: Type.STRING },
+                    language: { type: Type.STRING },
+                    content: { type: Type.STRING },
+                    isEntry: { type: Type.BOOLEAN },
                   },
+                  required: ['path', 'language', 'content'],
                 },
               },
-              required: ['title', 'summary', 'updatedFiles'],
             },
+            required: ['title', 'summary', 'updatedFiles'],
           },
-        });
-
-        if (clientAborted) return;
-        const rawText = String(response.text || '{}').trim();
-        const cleaned = rawText
-          .replace(/^```json\s*/i, '')
-          .replace(/^```\s*/i, '')
-          .replace(/```$/i, '')
-          .trim();
-        try {
-          parsedResult = JSON.parse(cleaned);
-        } catch {
-          const startIdx = cleaned.indexOf('{');
-          const endIdx = cleaned.lastIndexOf('}');
-          if (startIdx >= 0 && endIdx > startIdx) {
-            parsedResult = JSON.parse(cleaned.slice(startIdx, endIdx + 1));
-          } else {
-            throw new Error('AI JSON javobi toliq kelmadi.');
-          }
+        },
+      });
+      usedModel = result.usedModel;
+      if (clientAborted) return;
+      const rawText = String(result.response.text || '{}').trim();
+      const cleaned = rawText
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      try {
+        parsedResult = JSON.parse(cleaned);
+      } catch {
+        const startIdx = cleaned.indexOf('{');
+        const endIdx = cleaned.lastIndexOf('}');
+        if (startIdx >= 0 && endIdx > startIdx) {
+          parsedResult = JSON.parse(cleaned.slice(startIdx, endIdx + 1));
+        } else {
+          throw new Error('AI JSON javobi toliq kelmadi.');
         }
-        break;
-      } catch (err: any) {
-        lastErr = err;
-        console.warn(`[AI Studio] Model ${modelName} error:`, err?.message || err);
       }
+    } catch (err: any) {
+      lastErr = err;
+      console.warn('[AI Studio] Resilient generate error:', err?.message || err);
     }
 
     if (clientAborted) return;
@@ -584,9 +612,7 @@ QOIDALAR:
         message: String(lastErr?.message || 'AI generatsiyada xatolik'),
       });
       return res.status(502).json({
-        error:
-          lastErr?.message ||
-          "AI loyihani yaratishda xatolik yuz berdi. Qaytadan urinib ko'ring.",
+        error: extractReadableGeminiError(lastErr),
       });
     }
 
@@ -940,21 +966,27 @@ QOIDALAR:
       if (!fileName || !dataBase64) {
         return res.status(400).json({ error: 'Fayl nomi va ma’lumoti kerak!' });
       }
-      const saved = await saveUploadedMediaFile({
-        ownerAppUserId: caller.appUserId,
+      const result = await saveUploadedFileWithMemoryCore({
+        sqlUserId: caller.sqlUser.id,
+        appUserId: caller.appUserId,
         fileName: String(fileName),
         mimeType: String(mimeType || 'application/octet-stream'),
         category: String(category || 'general'),
         dataBase64: String(dataBase64),
+        aiClient: deps.getGeminiClient(),
       });
+      const saved = result.file;
       return res.status(201).json({
         success: true,
+        deduplicated: result.deduplicated,
         file: {
           fileKey: saved.fileKey,
           fileName: saved.fileName,
           mimeType: saved.mimeType,
           sizeBytes: saved.sizeBytes,
           category: saved.category,
+          contentHash: saved.contentHash,
+          storageProvider: saved.storageProvider,
           url: `/api/ai/studio/files/${encodeURIComponent(saved.fileKey)}/raw`,
           createdAt: saved.createdAt,
         },

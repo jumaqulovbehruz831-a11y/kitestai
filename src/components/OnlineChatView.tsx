@@ -11,6 +11,7 @@ import {
   ADMIN_EMAIL,
 } from '../types';
 import { playKitestSound } from './KitestEmblem';
+import { KitestAiAvatar, KitestAiEmblemMark } from './KitestAiEmblem';
 import {
   MessageSquare,
   Send,
@@ -24,7 +25,6 @@ import {
   BookOpen,
   ShieldCheck,
   MapPin,
-  Bot,
   Circle,
   ArrowRight,
   LogIn,
@@ -1046,7 +1046,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                     }`}
                   >
                     {activeChannel?.isAiRoom ? (
-                      <Bot className="w-5 h-5" />
+                      <KitestAiAvatar size="md" variant="squircle" surface="auto" />
                     ) : (
                       <Hash className="w-5 h-5" />
                     )}
@@ -1264,7 +1264,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                       <div className="flex items-center justify-between gap-3 mb-1.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {isAiMsg ? (
-                            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                            <KitestAiEmblemMark size={16} />
                           ) : isSenderAdmin ? (
                             <Crown className="w-4 h-4 text-amber-400" />
                           ) : null}

@@ -14,6 +14,7 @@ import {
   Download,
   Shuffle,
   BookOpen,
+  Gamepad2,
 } from 'lucide-react';
 
 interface ProblemListProps {
@@ -25,6 +26,7 @@ interface ProblemListProps {
   externalSearchQuery?: string;
   onSelectTest: (test: TestItem) => void;
   onOpenCreateTest: () => void;
+  onPlayTestAsQuiz?: (test: TestItem, mode: 'solo' | 'bots' | 'live' | 'minigame') => void;
 }
 
 export const ProblemList: React.FC<ProblemListProps> = ({
@@ -36,6 +38,7 @@ export const ProblemList: React.FC<ProblemListProps> = ({
   externalSearchQuery = '',
   onSelectTest,
   onOpenCreateTest,
+  onPlayTestAsQuiz,
 }) => {
   const [searchQuery, setSearchQuery] = useState(externalSearchQuery);
   const [selectedSubject, setSelectedSubject] = useState('all');
@@ -398,15 +401,15 @@ export const ProblemList: React.FC<ProblemListProps> = ({
                     </div>
                   </div>
 
-                  {/* 🟢 CHSB PASTIDAGI "YECHISH" TUGMASI (Prominent Bottom Button) */}
-                  <div className="p-3.5 sm:p-4 bg-slate-950 border-t border-slate-800">
+                  {/* 🟢 CHSB PASTIDAGI "YECHISH" VA "QUIZ" TUGMALARI */}
+                  <div className="p-3.5 sm:p-4 bg-slate-950 border-t border-slate-800 flex items-center gap-2">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectTest(t);
                       }}
-                      className={`w-full py-3 px-4 rounded-xl text-sm font-black text-white flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg ${
+                      className={`flex-1 py-3 px-3.5 rounded-xl text-sm font-black text-white flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg ${
                         isSolved
                           ? 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 shadow-slate-900/50'
                           : 'bg-gradient-to-r from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 shadow-emerald-600/25 active:scale-[0.99]'
@@ -415,7 +418,7 @@ export const ProblemList: React.FC<ProblemListProps> = ({
                       {isSolved ? (
                         <>
                           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                          <span>Qayta Ko‘rish / Yechish</span>
+                          <span>Qayta Ko‘rish</span>
                         </>
                       ) : (
                         <>
@@ -425,6 +428,21 @@ export const ProblemList: React.FC<ProblemListProps> = ({
                         </>
                       )}
                     </button>
+
+                    {onPlayTestAsQuiz && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPlayTestAsQuiz(t, 'bots');
+                        }}
+                        title="KITEST QUIZ (Kahoot) shaklida o'ynash"
+                        className="py-3 px-3.5 rounded-xl bg-gradient-to-r from-[#46178f] to-indigo-600 hover:from-[#5720b0] hover:to-indigo-500 border-b-[3px] border-[#25076b] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-lg whitespace-nowrap shrink-0"
+                      >
+                        <Gamepad2 className="w-4 h-4" />
+                        <span>Quiz</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );

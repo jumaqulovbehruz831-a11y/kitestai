@@ -4,7 +4,6 @@ import {
   X,
   Send,
   Sparkles,
-  Bot,
   User as UserIcon,
   Copy,
   Check,
@@ -19,10 +18,16 @@ import {
   ArrowUpRight,
   Brain,
   Trash2,
+  LayoutGrid,
 } from 'lucide-react';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
+import { KitestAiAvatar, KitestAnimatedRibbonEmblem } from './KitestAiEmblem';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
+import {
+  enqueueMemoryMutation,
+  sendMemoryMutationWithQueue,
+} from '../utils/memoryOfflineQueue';
 
 interface ChatMessage {
   id: string;
@@ -31,6 +36,9 @@ interface ChatMessage {
   timestamp: string;
   executedActions?: Array<{ label?: string; raw?: any }>;
   autoSavedMemory?: boolean;
+  confirmedSaved?: boolean;
+  queuedOffline?: boolean;
+  retrievedCount?: number;
 }
 
 interface DrawerMemoryItem {
@@ -122,6 +130,13 @@ const PLATFORM_QUICK_LINKS: Array<{
     icon: Sparkles,
     accent: 'from-indigo-600 to-cyan-600',
   },
+  {
+    id: 'memory_core',
+    label: 'Memory Core',
+    desc: "Cheksiz xotira va zaxira",
+    icon: Database,
+    accent: 'from-amber-600 to-orange-600',
+  },
 ];
 
 const createWelcomeMessage = (userName?: string): ChatMessage => ({
@@ -158,6 +173,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [streamingText, setStreamingText] = useState('');
+  const [streamingStatus, setStreamingStatus] = useState('');
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [enabledMemoryCount, setEnabledMemoryCount] = useState<number>(0);
   const [memoriesList, setMemoriesList] = useState<DrawerMemoryItem[]>([]);
@@ -168,6 +184,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [memFeedback, setMemFeedback] = useState('');
   const [savedMemIds, setSavedMemIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showQuickExplorer, setShowQuickExplorer] = useState<boolean>(false);
   const drawerScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -295,6 +312,8 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
     setStreamingText('');
+    setStreamingStatus('KITESTAI ulanmoqda...');
+    setStreamingStatus('KITESTAI ulanmoqda...');
 
     const historyPayload = messages
       .filter((m) => m.id !== 'msg_welcome' && !m.id.startsWith('msg_welcome_'))
@@ -309,15 +328,54 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         'Content-Type': 'application/json',
       });
 
+      const clientMutationId = `drawer_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       let accumulated = '';
       let streamSucceeded = false;
       const executedActions: Array<{ label?: string; raw?: any }> = [];
       let autoSavedMemory = false;
+      let confirmedSaved = false;
+      let retrievedCount = 0;
 
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (currentUser && !currentUser.isIncognito) {
+          await enqueueMemoryMutation({
+            userId: currentUser.id,
+            kind: 'chat_message',
+            endpoint: '/api/memory-core/nodes',
+            method: 'POST',
+            body: {
+              nodeType: 'conversation',
+              title: textToSend.slice(0, 100),
+              content: `FOYDALANUVCHI XABARI (Oflayn saqlangan):\n${textToSend}`,
+              tags: ['chat', 'offline_prompt'],
+              clientMutationId,
+            },
+            lastError: 'Oflayn rejim',
+          });
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `off_${Date.now()}`,
+            role: 'model',
+            text: "Internet aloqasi uzilgan. Xabaringiz oflayn xotira navbatiga saqlandi va tarmoq tiklanishi bilan avtomatik sinxronlanadi.",
+            queuedOffline: Boolean(currentUser && !currentUser.isIncognito),
+            timestamp: new Date().toLocaleTimeString('uz-UZ', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          },
+        ]);
+        return;
+      }
+
+      const streamController = new AbortController();
+      const streamTimeoutId = window.setTimeout(() => streamController.abort(), 45000);
       try {
         const res = await fetch('/api/ai/chat-stream', {
           method: 'POST',
           headers,
+          signal: streamController.signal,
           body: JSON.stringify({
             conversationId,
             message: textToSend,
@@ -325,6 +383,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             history: historyPayload,
             useRag: true,
             allowAutoMemory,
+            clientMutationId,
           }),
         });
 
@@ -348,11 +407,22 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
               for (const raw of dataLines) {
                 try {
                   const evt = JSON.parse(raw);
-                  if (evt.type === 'meta' && evt.conversationId) {
-                    setConversationId(evt.conversationId);
+                  if (evt.type === 'status') {
+                    setStreamingStatus(String(evt.text || 'KITESTAI ishlamoqda...'));
+                  } else if (evt.type === 'meta') {
+                    if (evt.conversationId) setConversationId(evt.conversationId);
+                    if (evt.retrievedContext) {
+                      const rc = evt.retrievedContext;
+                      retrievedCount =
+                        (Number(rc.conversationCount) || 0) +
+                        (Number(rc.nodeCount) || 0) +
+                        (Number(rc.fileCount) || 0) +
+                        (Number(rc.projectCount) || 0);
+                    }
                   } else if (evt.type === 'delta') {
                     accumulated += evt.text || '';
                     setStreamingText(accumulated);
+                    setStreamingStatus('');
                   } else if (evt.type === 'memory_updated') {
                     autoSavedMemory = true;
                     void refreshDrawerMemoriesAndConv();
@@ -364,6 +434,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                     );
                   } else if (evt.type === 'done') {
                     accumulated = evt.answer || accumulated;
+                    if (evt.confirmedSavedAiMsg) confirmedSaved = true;
                   } else if (evt.type === 'error') {
                     throw new Error(evt.error || 'AI xatosi');
                   }
@@ -381,9 +452,12 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         }
       } catch {
         // Fallback smoothly to REST endpoint below
+      } finally {
+        window.clearTimeout(streamTimeoutId);
       }
 
       if (!streamSucceeded) {
+        setStreamingStatus('Tezkor javob tayyorlanmoqda...');
         accumulated = await askGeminiRestFallback(textToSend, historyPayload);
       }
 
@@ -397,6 +471,8 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           text: accumulated || "Javob bo'sh qaytdi.",
           executedActions: executedActions.length > 0 ? executedActions : undefined,
           autoSavedMemory,
+          confirmedSaved,
+          retrievedCount: retrievedCount > 0 ? retrievedCount : undefined,
           timestamp: new Date().toLocaleTimeString('uz-UZ', {
             hour: '2-digit',
             minute: '2-digit',
@@ -404,12 +480,30 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         },
       ]);
     } catch (err: any) {
+      let queued = false;
+      if (currentUser && !currentUser.isIncognito) {
+        await enqueueMemoryMutation({
+          userId: currentUser.id,
+          kind: 'chat_message',
+          endpoint: '/api/memory-core/nodes',
+          method: 'POST',
+          body: {
+            nodeType: 'conversation',
+            title: textToSend.slice(0, 100),
+            content: `FOYDALANUVCHI XABARI (Tarmoq xatosidan keyin navbatga olindi):\n${textToSend}`,
+            tags: ['chat', 'retry_queue'],
+          },
+          lastError: err?.message || 'Tarmoq xatosi',
+        });
+        queued = true;
+      }
       setMessages((prev) => [
         ...prev,
         {
           id: `err_${Date.now()}`,
           role: 'model',
-          text: `Xatolik: ${err?.message || "Server bilan bog'lanib bo'lmadi."}`,
+          queuedOffline: queued,
+          text: `Xatolik: ${err?.message || "Server bilan bog'lanib bo'lmadi."}${queued ? '\n\n(Xabaringiz oflayn xotira navbatiga saqlandi va ulanish tiklanishi bilan bazaga yoziladi.)' : ''}`,
           timestamp: new Date().toLocaleTimeString('uz-UZ', {
             hour: '2-digit',
             minute: '2-digit',
@@ -419,6 +513,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     } finally {
       setIsLoading(false);
       setStreamingText('');
+      setStreamingStatus('');
     }
   };
 
@@ -473,28 +568,47 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         >
           <header className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0">
-                <Bot className="w-5 h-5" />
-              </div>
+              <KitestAiAvatar size="md" variant="squircle" surface="auto" />
 
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-1.5">
                   <span>KITESTAI Yordamchi</span>
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400" />
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                   <Database className="w-3 h-3 text-emerald-500" />
                   <span>
                     {enabledMemoryCount > 0
                       ? `${enabledMemoryCount} ta shaxsiy xotira faol`
-                      : 'Saqlanadigan xotira'}{' '}
-                    · Platforma bo&apos;yicha gid
+                      : 'Cheksiz xotira tizimi'}
                   </span>
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowQuickExplorer((s) => !s)}
+                title="Bo'limlarga tezkor o'tish"
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                  showQuickExplorer
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Bo&apos;limlar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenFeature('memory_core')}
+                title="Memory Core Boshqaruv Markazi"
+                className="p-2 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <Database className="w-4 h-4" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowMemoryPanel((s) => !s)}
@@ -586,24 +700,34 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                           setMemFeedback("Sarlavha va matn kiriting");
                           return;
                         }
-                        const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-                        const res = await fetch('/api/ai/memories', {
+                        const out = await sendMemoryMutationWithQueue({
+                          userId: currentUser.id,
+                          kind: 'memory',
+                          endpoint: '/api/ai/memories',
                           method: 'POST',
-                          headers,
-                          body: JSON.stringify({
+                          body: {
                             title: newMemTitle.trim(),
                             category: 'goal',
                             content: newMemContent.trim(),
                             isEnabled: true,
-                          }),
+                          },
+                          getHeaders: () => getKitestAuthHeaders(),
                         });
-                        if (res.ok) {
+                        if (out.ok || out.queued) {
                           setNewMemTitle('');
                           setNewMemContent('');
-                          setMemFeedback('Saqlandi');
-                          setTimeout(() => setMemFeedback(''), 2000);
-                          void refreshDrawerMemoriesAndConv();
-                          window.dispatchEvent(new Event('kitest:memories_changed'));
+                          setMemFeedback(
+                            out.queued
+                              ? 'Oflayn navbatga olindi'
+                              : 'Bazaga saqlandi'
+                          );
+                          setTimeout(() => setMemFeedback(''), 2500);
+                          if (out.ok) {
+                            void refreshDrawerMemoriesAndConv();
+                            window.dispatchEvent(new Event('kitest:memories_changed'));
+                          }
+                        } else {
+                          setMemFeedback(out.error || 'Xatolik');
                         }
                       }}
                       className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
@@ -644,48 +768,37 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             </div>
           )}
 
-          {/* Platform Features Quick Explorer */}
-          <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 space-y-2.5 shrink-0">
-            <div className="grid grid-cols-3 gap-1.5">
-              {PLATFORM_QUICK_LINKS.map((item) => {
-                const IconComp = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleOpenFeature(item.id)}
-                    className="group flex flex-col items-start p-2 rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 hover:border-indigo-400 dark:hover:border-indigo-500 text-left transition-all cursor-pointer"
-                    title={item.desc}
-                  >
-                    <div className="flex items-center justify-between w-full mb-1">
-                      <span
-                        className={`w-6 h-6 rounded-lg bg-gradient-to-br ${item.accent} text-white flex items-center justify-center`}
-                      >
-                        <IconComp className="w-3.5 h-3.5" />
+          {/* Collapsible Platform Features Quick Explorer */}
+          {showQuickExplorer && (
+            <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 shrink-0">
+              <div className="grid grid-cols-3 gap-1.5">
+                {PLATFORM_QUICK_LINKS.map((item) => {
+                  const IconComp = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleOpenFeature(item.id)}
+                      className="group flex flex-col items-start p-2 rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 hover:border-indigo-400 dark:hover:border-indigo-500 text-left transition-all cursor-pointer"
+                      title={item.desc}
+                    >
+                      <div className="flex items-center justify-between w-full mb-1">
+                        <span
+                          className={`w-6 h-6 rounded-lg bg-gradient-to-br ${item.accent} text-white flex items-center justify-center`}
+                        >
+                          <IconComp className="w-3.5 h-3.5" />
+                        </span>
+                        <ArrowUpRight className="w-3 h-3 text-slate-400 group-hover:text-indigo-500 transition-colors" />
+                      </div>
+                      <span className="text-[11px] font-bold text-slate-900 dark:text-white leading-tight truncate w-full">
+                        {item.label}
                       </span>
-                      <ArrowUpRight className="w-3 h-3 text-slate-400 group-hover:text-indigo-500 transition-colors" />
-                    </div>
-                    <span className="text-[11px] font-bold text-slate-900 dark:text-white leading-tight truncate w-full">
-                      {item.label}
-                    </span>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {DEFAULT_PROMPTS.map((p, idx) => (
-                <button
-                  key={`drawer_prompt_${idx}`}
-                  type="button"
-                  onClick={() => handleSend(p.prompt)}
-                  className="text-[11px] font-semibold py-1 px-2.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
 
           <div
             ref={drawerScrollRef}
@@ -693,6 +806,14 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           >
             {messages.map((msg, idx) => {
               const isUser = msg.role === 'user';
+              const metaParts: string[] = [];
+              if (msg.confirmedSaved) metaParts.push('Saqlandi');
+              if (msg.queuedOffline) metaParts.push('Oflayn navbatda');
+              if (msg.retrievedCount && msg.retrievedCount > 0) {
+                metaParts.push(`${msg.retrievedCount} ta xotira`);
+              }
+              if (msg.autoSavedMemory) metaParts.push('Eslab qolindi');
+
               return (
                 <motion.div
                   key={`drawer_msg_${msg.id}_${idx}`}
@@ -701,9 +822,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                   className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   {!isUser && (
-                    <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 mt-1">
-                      <Bot className="w-4 h-4" />
-                    </div>
+                    <KitestAiAvatar size="sm" variant="squircle" surface="auto" className="mt-1" />
                   )}
 
                   <div
@@ -730,12 +849,11 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                       {msg.text}
                     </div>
 
-                    {((msg.executedActions && msg.executedActions.length > 0) || msg.autoSavedMemory) && (
-                      <div className="flex flex-wrap gap-1.5 mt-2">
-                        {msg.autoSavedMemory && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
-                            <Brain className="w-3 h-3" />
-                            <span>Xotiraga saqlandi</span>
+                    {(metaParts.length > 0 || (msg.executedActions && msg.executedActions.length > 0)) && (
+                      <div className="flex flex-wrap items-center gap-2 mt-2 text-[10px] opacity-75">
+                        {metaParts.length > 0 && (
+                          <span className={isUser ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}>
+                            {metaParts.join(' · ')}
                           </span>
                         )}
                         {msg.executedActions?.map((act, aIdx) => (
@@ -751,7 +869,6 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                             }}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-600 dark:text-sky-300 text-[10px] font-bold cursor-pointer"
                           >
-                            <Sparkles className="w-3 h-3" />
                             <span>{act.label || 'Amal bajarildi'}</span>
                           </button>
                         ))}
@@ -809,12 +926,26 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
             {isLoading && (
               <div className="flex gap-3 items-start">
-                <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                  <Bot className="w-4 h-4 animate-spin" />
-                </div>
+                <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-white dark:bg-slate-800 border border-amber-300/80 dark:border-amber-400/50 shrink-0 shadow-xs">
+                  <KitestAnimatedRibbonEmblem size={24} loop />
+                </span>
                 <div className="max-w-[85%] py-2.5 px-4 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">
-                  {streamingText || 'KITESTAI javob tayyorlamoqda...'}
+                  {streamingText || streamingStatus || 'KITESTAI javob tayyorlamoqda...'}
                 </div>
+              </div>
+            )}
+            {messages.length <= 1 && !isLoading && (
+              <div className="pt-2 flex flex-wrap gap-1.5">
+                {DEFAULT_PROMPTS.map((p, idx) => (
+                  <button
+                    key={`drawer_prompt_${idx}`}
+                    type="button"
+                    onClick={() => handleSend(p.prompt)}
+                    className="text-[11px] font-semibold py-1.5 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    {p.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>

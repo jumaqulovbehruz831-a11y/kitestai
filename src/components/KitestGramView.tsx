@@ -29,9 +29,12 @@ import {
   Play,
   Pause,
   ArrowLeft,
+  UserPlus,
 } from 'lucide-react';
 import { User, ChatMessage, computeRankClass, RANK_CLASS_META, ADMIN_EMAIL } from '../types';
 import { playKitestSound } from './KitestEmblem';
+import { KitestAiAvatar } from './KitestAiEmblem';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 
 interface KitestGramViewProps {
   currentUser: User | null;
@@ -39,6 +42,10 @@ interface KitestGramViewProps {
   soundEnabled?: boolean;
   onRequireLogin: () => void;
   onOpenMajlis?: () => void;
+  onOpenInviteModal?: (opts?: {
+    defaultType?: 'quiz' | 'duel' | 'majlis' | 'kitestgram' | 'test' | 'trade' | 'custom';
+    targetUserId?: string;
+  }) => void;
 }
 
 interface TelegramChat {
@@ -122,6 +129,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
   soundEnabled = true,
   onRequireLogin,
   onOpenMajlis,
+  onOpenInviteModal,
 }) => {
   const [activeChatId, setActiveChatId] = useState<string>('gram_olimpiada');
   const [activeFolder, setActiveFolder] = useState<'all' | 'groups' | 'dms' | 'channels' | 'saved'>('all');
@@ -135,14 +143,30 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [mobileShowChat, setMobileShowChat] = useState<boolean>(false);
+  const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
+  const [typingUsers, setTypingUsers] = useState<Record<string, { name: string; expiresAt: number }>>({});
+  const [statusNotice, setStatusNotice] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
   const timerRef = useRef<any>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const activeChatIdRef = useRef<string>(activeChatId);
+  const lastTypingSentRef = useRef<number>(0);
 
-  // Live messages polled from server
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+    setUnreadByRoom((prev) => {
+      if (!prev[activeChatId]) return prev;
+      const copy = { ...prev };
+      delete copy[activeChatId];
+      return copy;
+    });
+  }, [activeChatId]);
+
+  // Live messages synced via WebSocket + background fallback
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   // Build full chats list including real users for DMs
@@ -191,7 +215,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
     return allChats.find((c) => c.id === activeChatId) || DEFAULT_CHATS[0];
   }, [allChats, activeChatId]);
 
-  // Fetch messages every 1.5s for real-time live synchronization
+  // Fetch messages from server as initial load + 12s safety sync
   const fetchMessages = async () => {
     try {
       const res = await fetch('/api/chat/messages');
@@ -217,9 +241,136 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
       }
     } catch {}
     fetchMessages();
-    const interval = setInterval(fetchMessages, 1500);
+    const interval = setInterval(fetchMessages, 12000);
     return () => clearInterval(interval);
   }, []);
+
+  // Real-time WebSocket (<100ms) synchronization for messages, reactions, deletions & typing
+  useEffect(() => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let reconnectTimer: any = null;
+    let closedByCleanup = false;
+
+    const connectWs = () => {
+      try {
+        const ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat`);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          if (currentUser) {
+            ws.send(
+              JSON.stringify({
+                type: 'presence:identify',
+                user: currentUser,
+                currentTab: 'kitestgram',
+                currentActivity: 'KitestGram Chatda faol',
+              })
+            );
+          }
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'chat:init' && Array.isArray(data.messages)) {
+              setMessages((prev) => {
+                const map = new Map<string, ChatMessage>();
+                for (const m of prev) if (m?.id) map.set(m.id, m);
+                for (const m of data.messages) if (m?.id) map.set(m.id, m);
+                return Array.from(map.values()).slice(-500);
+              });
+            } else if (data.type === 'chat:message_created' && data.message) {
+              const incoming: ChatMessage = data.message;
+              setMessages((prev) => {
+                const exists = prev.some((m) => m.id === incoming.id);
+                if (exists) {
+                  return prev.map((m) => (m.id === incoming.id ? incoming : m));
+                }
+                // Drop matching optimistic temp bubble from same sender
+                const filtered = prev.filter(
+                  (m) =>
+                    !(
+                      m.id.startsWith('temp_gram_') &&
+                      m.senderId === incoming.senderId &&
+                      m.roomId === incoming.roomId &&
+                      m.text === incoming.text
+                    )
+                );
+                return [...filtered, incoming].slice(-500);
+              });
+
+              if (incoming.senderId !== currentUser?.id) {
+                setTypingUsers((prev) => {
+                  if (!prev[incoming.senderId]) return prev;
+                  const next = { ...prev };
+                  delete next[incoming.senderId];
+                  return next;
+                });
+
+                const targetRoomKey = String(incoming.roomId || 'global');
+                if (targetRoomKey !== activeChatIdRef.current) {
+                  setUnreadByRoom((prev) => ({
+                    ...prev,
+                    [targetRoomKey]: (prev[targetRoomKey] || 0) + 1,
+                  }));
+                  playKitestSound('coin', soundEnabled);
+                } else {
+                  playKitestSound('click', soundEnabled);
+                }
+              }
+            } else if (data.type === 'chat:message_updated' && data.message) {
+              const updated: ChatMessage = data.message;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === updated.id ? updated : m))
+              );
+            } else if (data.type === 'chat:message_deleted' && data.messageId) {
+              setMessages((prev) => prev.filter((m) => m.id !== data.messageId));
+            } else if (data.type === 'chat:typing' && data.userId) {
+              if (
+                data.roomId === activeChatIdRef.current &&
+                data.userId !== currentUser?.id
+              ) {
+                setTypingUsers((prev) => ({
+                  ...prev,
+                  [data.userId]: {
+                    name: data.userName || 'Foydalanuvchi',
+                    expiresAt: Date.now() + 3200,
+                  },
+                }));
+              }
+            }
+          } catch {}
+        };
+
+        ws.onclose = () => {
+          if (wsRef.current === ws) wsRef.current = null;
+          if (!closedByCleanup) {
+            reconnectTimer = setTimeout(connectWs, 2500);
+          }
+        };
+      } catch {}
+    };
+
+    connectWs();
+    const pruneInterval = setInterval(() => {
+      const now = Date.now();
+      setTypingUsers((prev) => {
+        const entries = Object.entries(prev).filter(([, v]) => v.expiresAt > now);
+        if (entries.length === Object.keys(prev).length) return prev;
+        return Object.fromEntries(entries);
+      });
+    }, 1000);
+
+    return () => {
+      closedByCleanup = true;
+      clearInterval(pruneInterval);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [currentUser?.id, soundEnabled]);
 
   // Filter messages for current chat
   const chatMessages = useMemo(() => {
@@ -313,12 +464,17 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
     }
   };
 
+  const showNotice = (msg: string) => {
+    setStatusNotice(msg);
+    setTimeout(() => setStatusNotice((prev) => (prev === msg ? '' : prev)), 4000);
+  };
+
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (file.size > 8 * 1024 * 1024) {
-      alert("Rasm hajmi 8 MB dan oshmasligi kerak!");
+      showNotice('Rasm hajmi 8 MB dan oshmasligi kerak!');
       return;
     }
 
@@ -338,8 +494,16 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
     const textToSend = String(customText !== undefined ? customText : inputText).trim();
     if (!textToSend && !attachedImage && !isVoice) return;
 
+    const resolvedRecipientId =
+      activeChat.recipientUser?.id ||
+      (activeChatId.startsWith('dm_') ? activeChatId.slice(3) : undefined) ||
+      (activeChatId === 'gram_admin_dm'
+        ? users.find((u) => u.role === 'admin' || u.username === 'behruz_admin')?.id || 'behruz_admin'
+        : undefined);
+
+    const tempId = `temp_gram_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const newMsg: ChatMessage = {
-      id: `gram_msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      id: tempId,
       roomId: activeChatId,
       senderId: currentUser.id,
       senderName: currentUser.name,
@@ -348,6 +512,7 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
       senderAvatarUrl: currentUser.avatarUrl,
       senderAvatarEmoji: currentUser.avatarEmoji,
       isPremium: currentUser.isPremium,
+      recipientId: resolvedRecipientId,
       text: isVoice ? `🎙️ Ovozli xabar (${voiceSec}s)` : textToSend,
       imageUrl: attachedImage || undefined,
       replyTo: replyingTo
@@ -370,20 +535,31 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
     playKitestSound('success', soundEnabled);
 
     try {
-      await fetch('/api/chat/messages', {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/chat/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           roomId: activeChatId,
           senderId: currentUser.id,
+          recipientId: resolvedRecipientId,
+          userSnapshot: currentUser,
           text: newMsg.text,
           imageUrl: newMsg.imageUrl,
           replyTo: newMsg.replyTo,
         }),
       });
-      fetchMessages();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.message) {
+        const saved: ChatMessage = data.message;
+        setMessages((prev) => {
+          const withoutDup = prev.filter((m) => m.id !== saved.id);
+          return withoutDup.map((m) => (m.id === tempId ? saved : m));
+        });
+      }
     } catch (err) {
       console.error('Telegram send message error:', err);
+      showNotice("Xabar yuborishda ulanish xatosi yuz berdi.");
     }
   };
 
@@ -412,9 +588,10 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
     );
 
     try {
-      await fetch('/api/chat/messages/react', {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      await fetch(`/api/chat/messages/${encodeURIComponent(msgId)}/react`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ messageId: msgId, emoji, userId: currentUser.id }),
       });
     } catch {}
@@ -430,11 +607,12 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
     if (!currentUser) return;
     setMessages((prev) => prev.filter((m) => m.id !== msgId));
     try {
+      const headers = await getKitestAuthHeaders({
+        'x-user-email': currentUser.email,
+      });
       await fetch(`/api/chat/messages/${encodeURIComponent(msgId)}`, {
         method: 'DELETE',
-        headers: {
-          'x-user-email': currentUser.email,
-        },
+        headers,
       });
     } catch {}
   };
@@ -574,9 +752,9 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                 </div>
 
                 {/* Badge if any */}
-                {chat.unreadCount && (
+                {(unreadByRoom[chat.id] || chat.unreadCount || 0) > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-[#2AABEE] text-[10px] font-black text-white">
-                    {chat.unreadCount}
+                    {unreadByRoom[chat.id] || chat.unreadCount}
                   </span>
                 )}
               </div>
@@ -626,13 +804,40 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                 )}
               </h2>
               <p className="text-xs text-slate-400 truncate">
-                {activeChat.subtitle}
+                {Object.keys(typingUsers).length > 0 ? (
+                  <span className="text-emerald-400 font-semibold">
+                    {Object.values(typingUsers)
+                      .map((t) => t.name)
+                      .slice(0, 2)
+                      .join(', ')}{' '}
+                    yozmoqda...
+                  </span>
+                ) : (
+                  activeChat.subtitle
+                )}
               </p>
             </div>
           </div>
 
           {/* Header Action Buttons */}
           <div className="flex items-center gap-2">
+            {onOpenInviteModal && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenInviteModal({
+                    defaultType: activeChat.type === 'dm' ? 'kitestgram' : 'majlis',
+                    targetUserId: activeChat.recipientUser?.id,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white shadow-md transition-all cursor-pointer"
+                title="Onlayn foydalanuvchini chaqirish"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Chaqirish</span>
+              </button>
+            )}
+
             {onOpenMajlis && (
               <button
                 type="button"
@@ -641,20 +846,38 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                 title="Jonli Video Majlisga Ulanish"
               >
                 <Video className="w-3.5 h-3.5" />
-                <span>Video Majlis</span>
+                <span className="hidden sm:inline">Video Majlis</span>
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => alert("KitestGram Audio qo'ng'iroq yoqildi. Mikrofon tayyor!")}
+              onClick={() => {
+                if (onOpenInviteModal) {
+                  onOpenInviteModal({
+                    defaultType: activeChat.type === 'dm' ? 'kitestgram' : 'majlis',
+                    targetUserId: activeChat.recipientUser?.id,
+                  });
+                } else {
+                  showNotice("Audio qo'ng'iroq uchun Video Majlisdan foydalaning!");
+                }
+              }}
               className="p-2 rounded-xl bg-[#242F3D] hover:bg-sky-500/20 text-slate-300 hover:text-sky-400 transition-colors cursor-pointer"
-              title="Qo'ng'iroq qilish"
+              title="Jonli chaqiruv yuborish"
             >
               <Phone className="w-4 h-4" />
             </button>
           </div>
         </div>
+
+        {statusNotice && (
+          <div className="px-4 py-2 bg-amber-500/20 border-b border-amber-500/40 text-xs font-semibold text-amber-200 flex items-center justify-between">
+            <span>{statusNotice}</span>
+            <button type="button" onClick={() => setStatusNotice('')} className="text-amber-300 hover:text-white">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Telegram Chat Wallpaper & Messages Stream */}
         <div
@@ -682,11 +905,16 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
                 className={`flex items-end gap-2 group ${isMe ? 'justify-end' : 'justify-start'}`}
               >
                 {/* Sender Avatar if incoming */}
-                {!isMe && (
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-sky-600 to-indigo-600 flex items-center justify-center text-xs font-black text-white flex-shrink-0 shadow-md">
-                    {msg.senderAvatarEmoji || msg.senderName.charAt(0).toUpperCase()}
-                  </div>
-                )}
+                {!isMe &&
+                  (msg.senderId === 'ai_assistant' ||
+                  msg.senderId === 'ai' ||
+                  msg.senderUsername?.toLowerCase() === 'kitestai' ? (
+                    <KitestAiAvatar size="sm" variant="circle" surface="auto" />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-sky-600 to-indigo-600 flex items-center justify-center text-xs font-black text-white flex-shrink-0 shadow-md">
+                      {msg.senderAvatarEmoji || msg.senderName.charAt(0).toUpperCase()}
+                    </div>
+                  ))}
 
                 {/* Message Bubble */}
                 <div
@@ -954,8 +1182,26 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
               ref={textInputRef}
               type="text"
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Xabar yozing (Telegram kabi onlayn)..."
+              onChange={(e) => {
+                setInputText(e.target.value);
+                if (
+                  currentUser &&
+                  wsRef.current &&
+                  wsRef.current.readyState === WebSocket.OPEN &&
+                  Date.now() - lastTypingSentRef.current > 1500
+                ) {
+                  lastTypingSentRef.current = Date.now();
+                  wsRef.current.send(
+                    JSON.stringify({
+                      type: 'chat:typing',
+                      roomId: activeChatId,
+                      userId: currentUser.id,
+                      userName: currentUser.name,
+                    })
+                  );
+                }
+              }}
+              placeholder="Xabar yozing (Real-vaqtda sinxron)..."
               className="flex-1 rounded-2xl bg-[#242F3D] py-2.5 px-4 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-sky-400"
             />
 

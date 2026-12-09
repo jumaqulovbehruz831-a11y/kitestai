@@ -23,6 +23,7 @@ import {
 import { User } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
 import { playKitestSound } from './KitestEmblem';
+import { KitestAiEmblemMark } from './KitestAiEmblem';
 
 export type MemoryGameType =
   | 'card_memory'
@@ -973,7 +974,7 @@ export const MemoryGamesView: React.FC<MemoryGamesViewProps> = ({
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
+            <KitestAiEmblemMark size={16} />
             <span>AI Murabbiy</span>
           </button>
           <button
@@ -1704,7 +1705,7 @@ export const MemoryGamesView: React.FC<MemoryGamesViewProps> = ({
           <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
               <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-blue-600 dark:text-sky-400" />
+                <KitestAiEmblemMark size={24} />
                 <span>AI Xotira Murabbiysi</span>
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">

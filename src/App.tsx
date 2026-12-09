@@ -23,6 +23,16 @@ import {
   TwoFactorChallengeModal,
 } from './components/SecurityVerificationWidgets';
 import { MemoryGamesView } from './components/MemoryGamesView';
+import { MemoryCoreView } from './components/MemoryCoreView';
+import {
+  KitestAiAvatar,
+  KitestAnimatedRibbonEmblem,
+  KitestEmblemLoader,
+} from './components/KitestAiEmblem';
+import {
+  flushMemoryOfflineQueue,
+  getPendingMemoryQueue,
+} from './utils/memoryOfflineQueue';
 import {
   clearInMemoryUserContext,
   clearInMemoryUserSessionToken,
@@ -90,6 +100,10 @@ import {
   KIDTEST_LOGO_DATA_URL,
   playKitestSound,
 } from './components/KitestEmblem';
+import {
+  InviteOnlineUsersModal,
+  InviteModalOptions,
+} from './components/InviteOnlineUsersModal';
 import {
   User,
   TestItem,
@@ -161,6 +175,7 @@ import {
   Code2,
   Cloud,
   Brain,
+  Database,
 } from 'lucide-react';
 
 const AUTH_STORAGE_KEY = 'kitest_clean_user_v3';
@@ -204,6 +219,7 @@ export const TAB_TO_HASH: Record<NavTab, string> = {
   auth_portal: '#/portal',
   kitest_lite: '#/kitest-quiz',
   memory_games: '#/memory-games',
+  memory_core: '#/memory-core',
   ai_apps: '#/ai-apps',
 };
 
@@ -249,6 +265,8 @@ export const HASH_TO_TAB: Record<string, NavTab> = {
   '#/kitest-lite': 'kitest_lite',
   '#/memory-games': 'memory_games',
   '#/memory': 'memory_games',
+  '#/memory-core': 'memory_core',
+  '#/memory-center': 'memory_core',
   '#/ai-apps': 'ai_apps',
 };
 
@@ -414,8 +432,14 @@ export default function App() {
     questions?: any[];
     launchPin?: string;
   } | null>(null);
+  const [liteSourceTest, setLiteSourceTest] = useState<{
+    test: TestItem;
+    mode: 'solo' | 'bots' | 'live' | 'minigame';
+  } | null>(null);
   const [isQuizCurtainActive, setIsQuizCurtainActive] = useState<boolean>(false);
   const [quizCurtainPhase, setQuizCurtainPhase] = useState<'expanding' | 'fading'>('expanding');
+  const [sectionPulseSeq, setSectionPulseSeq] = useState<number>(0);
+  const sectionPulseTimerRef = useRef<number | null>(null);
   const pendingKitestLiteTeacherRef = useRef<boolean>(false);
   const [remixAiApp, setRemixAiApp] = useState<PublishedAiApp | null>(null);
   const [landingTwoFaChallenge, setLandingTwoFaChallenge] =
@@ -591,6 +615,7 @@ export default function App() {
   const [onboardingStep, setOnboardingStep] = useState<number>(0);
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState<boolean>(false);
   const [isAiSideDrawerOpen, setIsAiSideDrawerOpen] = useState<boolean>(false);
+  const [pendingMemorySyncCount, setPendingMemorySyncCount] = useState<number>(0);
 
   // Entry gate & Splash Loading state matching k3BbK.jpg
   const [hasEnteredPortal, setHasEnteredPortal] = useState<boolean>(true);
@@ -712,10 +737,66 @@ export default function App() {
 
   // Real-time Incoming Live Invite State (Roblox-style Invite & Ringtone)
   const [incomingInvite, setIncomingInvite] = useState<any | null>(null);
+  const [isInviteModalOpen, setIsInviteModalOpen] = useState<boolean>(false);
+  const [inviteModalOptions, setInviteModalOptions] = useState<InviteModalOptions | null>(null);
+  const seenInviteIdsRef = useRef<Set<string>>(new Set());
+
+  const openInviteModal = useCallback((opts?: InviteModalOptions) => {
+    setInviteModalOptions(opts || { defaultType: 'quiz' });
+    setIsInviteModalOpen(true);
+  }, []);
 
   // Inactivity Presence Prompt State ("har ikkiminutda korilmagan bolsa korish spraydi")
   const [isIdlePromptOpen, setIsIdlePromptOpen] = useState<boolean>(false);
   const lastActiveTimeRef = useRef<number>(Date.now());
+
+  const acceptInviteDestination = (inv: {
+    inviteType?: string;
+    pin?: string;
+    testId?: string;
+    targetTab?: string;
+  }) => {
+    const itype = String(inv.inviteType || '');
+    if (itype === 'quiz') {
+      if (inv.pin) {
+        setLiteJoinPin(String(inv.pin));
+        openKitestQuizWithCurtain('student');
+      } else {
+        openKitestQuizWithCurtain('portal');
+      }
+      return;
+    }
+    if (itype === 'duel') {
+      navigateTab('duels');
+      return;
+    }
+    if (itype === 'majlis') {
+      navigateTab('majlis');
+      return;
+    }
+    if (itype === 'kitestgram') {
+      navigateTab('kitestgram');
+      return;
+    }
+    if (itype === 'test') {
+      if (inv.testId) {
+        const foundTest = tests.find((t) => t.id === inv.testId);
+        if (foundTest) {
+          handleSelectTest(foundTest);
+          return;
+        }
+      }
+      navigateTab('problems');
+      return;
+    }
+    if (itype === 'trade') {
+      setIsExchangeModalOpen(true);
+      return;
+    }
+    if (inv.targetTab) {
+      navigateTab(inv.targetTab as NavTab);
+    }
+  };
 
   const handleRespondToInvite = async (accepted: boolean) => {
     stopIncomingCallRingtone();
@@ -732,17 +813,17 @@ export default function App() {
           senderId: inv.senderId,
           targetUserId: currentUser?.id,
           accepted,
+          inviteType: inv.inviteType,
+          pin: inv.pin,
+          targetTab: inv.targetTab,
+          activityLabel: inv.activityLabel,
         }),
       });
     } catch {}
 
     if (accepted) {
       playKitestSound('victory', soundEnabled);
-      if (inv.inviteType === 'duel') {
-        navigateTab('duels');
-      } else {
-        setIsExchangeModalOpen(true);
-      }
+      acceptInviteDestination(inv);
     } else {
       playKitestSound('click', soundEnabled);
     }
@@ -955,6 +1036,45 @@ export default function App() {
   useEffect(() => {
     fetchPlatformState();
   }, [fetchPlatformState]);
+
+  // Global auto-flush of IndexedDB/localStorage offline Memory Core retry queue on reconnect/auth
+  useEffect(() => {
+    if (!currentUser || currentUser.isIncognito) {
+      setPendingMemorySyncCount(0);
+      return;
+    }
+    const uid = currentUser.id;
+    const syncNow = async () => {
+      try {
+        const pendingBefore = await getPendingMemoryQueue(uid);
+        setPendingMemorySyncCount(pendingBefore.length);
+        if (pendingBefore.length > 0 && navigator.onLine !== false) {
+          const res = await flushMemoryOfflineQueue(uid, () => getKitestAuthHeaders());
+          setPendingMemorySyncCount(res.remainingCount);
+        }
+      } catch {}
+    };
+    const onQueueEvt = (e: any) => {
+      if (typeof e?.detail?.pendingCount === 'number') {
+        setPendingMemorySyncCount(e.detail.pendingCount);
+      } else {
+        void getPendingMemoryQueue(uid).then((list) => setPendingMemorySyncCount(list.length));
+      }
+    };
+    void syncNow();
+    window.addEventListener('online', syncNow);
+    window.addEventListener('focus', syncNow);
+    window.addEventListener('kitest:auth_ready', syncNow);
+    window.addEventListener('kitest:memory_sync_updated', onQueueEvt);
+    const interval = setInterval(syncNow, 30000);
+    return () => {
+      window.removeEventListener('online', syncNow);
+      window.removeEventListener('focus', syncNow);
+      window.removeEventListener('kitest:auth_ready', syncNow);
+      window.removeEventListener('kitest:memory_sync_updated', onQueueEvt);
+      clearInterval(interval);
+    };
+  }, [currentUser]);
 
   const handleAuthSuccess = (
     user: User,
@@ -1329,12 +1449,22 @@ export default function App() {
               dedupeByKey(data.onlineUsers, (u: any) => u?.userId || u?.id)
             );
           }
+          if (Array.isArray(data.pendingInvites) && data.pendingInvites.length > 0 && currentUser?.id) {
+            for (const inv of data.pendingInvites) {
+              if (inv?.id && !seenInviteIdsRef.current.has(inv.id)) {
+                seenInviteIdsRef.current.add(inv.id);
+                setIncomingInvite(inv);
+                playIncomingCallRingtone();
+                break;
+              }
+            }
+          }
         }
       } catch {}
     };
 
     sendHeartbeat();
-    const timer = setInterval(sendHeartbeat, 5000);
+    const timer = setInterval(sendHeartbeat, 4000);
     return () => clearInterval(timer);
   }, [currentUser, currentTab, selectedTest]);
 
@@ -1382,6 +1512,16 @@ export default function App() {
     }, 540);
   };
 
+  const handlePlayTestAsQuiz = useCallback(
+    (test: TestItem, mode: 'solo' | 'bots' | 'live' | 'minigame' = 'bots') => {
+      setSelectedTest(null);
+      setLiteAiDraft(null);
+      setLiteSourceTest({ test, mode });
+      openKitestQuizWithCurtain('portal');
+    },
+    []
+  );
+
   const navigateTab = (tab: NavTab) => {
     playKitestSound('click', soundEnabled);
     if (tab === 'kitest_lite') {
@@ -1390,6 +1530,15 @@ export default function App() {
         setSidebarOpen(false);
       }
       return;
+    }
+    if (tab !== currentTab) {
+      if (sectionPulseTimerRef.current) {
+        window.clearTimeout(sectionPulseTimerRef.current);
+      }
+      setSectionPulseSeq((s) => s + 1);
+      sectionPulseTimerRef.current = window.setTimeout(() => {
+        setSectionPulseSeq(0);
+      }, 420);
     }
     setSelectedTest(null);
     setCurrentTab(tab);
@@ -1407,8 +1556,33 @@ export default function App() {
       const detail = (ev as CustomEvent<any>)?.detail;
       if (!detail || typeof detail !== 'object') return;
 
+      if (detail.type === 'chat_artifact' && Array.isArray(detail.files)) {
+        const htmlFile =
+          detail.files.find((f: any) => f.path === 'index.html') || detail.files[0];
+        if (htmlFile?.content) {
+          setRemixAiApp({
+            id: detail.projectKey || `art_${Date.now()}`,
+            slug: detail.projectKey || `art-${Date.now()}`,
+            title: String(detail.title || 'KITEST AI Loyiha'),
+            description: String(detail.summary || ''),
+            mode: (detail.projectType || 'website') as any,
+            prompt: String(detail.title || ''),
+            htmlCode: String(htmlFile.content),
+            authorId: currentUser?.id || '',
+            authorName: currentUser?.name || 'KITESTAI',
+            viewsCount: 0,
+            likesUserIds: [],
+            createdAt: new Date().toISOString(),
+          });
+          setIsAiSideDrawerOpen(false);
+          navigateTab('gemini_ai');
+        }
+        return;
+      }
+
       if (detail.type === 'open_kitest_quiz') {
         setIsAiSideDrawerOpen(false);
+        void fetchPlatformState();
         if (detail.role === 'student' && detail.launchPin) {
           setLiteJoinPin(String(detail.launchPin));
           setLiteAiDraft(null);
@@ -1465,6 +1639,7 @@ export default function App() {
             'contests',
             'leaderboard',
             'gemini_ai',
+            'memory_core',
           ];
           if (validTabs.includes(sec as NavTab)) {
             navigateTab(sec as NavTab);
@@ -1511,6 +1686,13 @@ export default function App() {
       }
       const matched = HASH_TO_TAB[hash];
       if (matched && matched !== currentTab) {
+        if (sectionPulseTimerRef.current) {
+          window.clearTimeout(sectionPulseTimerRef.current);
+        }
+        setSectionPulseSeq((s) => s + 1);
+        sectionPulseTimerRef.current = window.setTimeout(() => {
+          setSectionPulseSeq(0);
+        }, 420);
         setSelectedTest(null);
         setCurrentTab(matched);
       }
@@ -1540,6 +1722,17 @@ export default function App() {
     const connectWs = () => {
       try {
         ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat`);
+        ws.onopen = () => {
+          if (currentUser?.id && ws?.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'presence:identify',
+                user: currentUser,
+                currentTab,
+              })
+            );
+          }
+        };
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
@@ -1561,6 +1754,18 @@ export default function App() {
                   setIsSecurityAlertOpen(true);
                 }
               }
+            } else if (data.type === 'tests:updated' && Array.isArray(data.tests)) {
+              setTests(dedupeList<TestItem>(data.tests, (t) => t?.id));
+            } else if (data.type === 'users:updated' && Array.isArray(data.users)) {
+              const nextUsers = dedupeList<User>(data.users, (u) => u?.id);
+              setUsers(nextUsers);
+              if (currentUser) {
+                const refreshedMe = nextUsers.find((u) => u.id === currentUser.id);
+                if (refreshedMe) {
+                  setCurrentUser(refreshedMe);
+                  saveUserToLocalStorage(refreshedMe);
+                }
+              }
             } else if (data.type === 'invite:incoming' && data.invite) {
               const inv = data.invite;
               if (
@@ -1568,6 +1773,8 @@ export default function App() {
                 (inv.targetUserId === currentUser.id ||
                   inv.targetUsername?.toLowerCase() === currentUser.username?.toLowerCase())
               ) {
+                if (inv.id && seenInviteIdsRef.current.has(inv.id)) return;
+                if (inv.id) seenInviteIdsRef.current.add(inv.id);
                 setIncomingInvite(inv);
                 playIncomingCallRingtone();
               }
@@ -1577,7 +1784,14 @@ export default function App() {
                   playKitestSound('victory', soundEnabled);
                   if (data.inviteType === 'duel') {
                     navigateTab('duels');
-                  } else {
+                  } else if (data.inviteType === 'majlis') {
+                    navigateTab('majlis');
+                  } else if (data.inviteType === 'kitestgram') {
+                    navigateTab('kitestgram');
+                  } else if (data.inviteType === 'quiz') {
+                    openKitestQuizWithCurtain(data.pin ? 'student' : 'portal');
+                    if (data.pin) setLiteJoinPin(String(data.pin));
+                  } else if (data.inviteType === 'trade') {
                     setIsExchangeModalOpen(true);
                   }
                 } else {
@@ -1598,7 +1812,7 @@ export default function App() {
       if (ws) ws.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, [currentUser, soundEnabled]);
+  }, [currentUser, soundEnabled, currentTab]);
 
   // User Presence & 2-Minute Inactivity Prompt ("har ikkiminutda korilmagan bolsa korish spraydi")
   useEffect(() => {
@@ -2053,8 +2267,28 @@ export default function App() {
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Sparkles className="w-4 h-4 shrink-0 text-blue-600 dark:text-sky-400" />
+                    <KitestAiAvatar size="xs" variant="squircle" surface="auto" />
                     <span>AI Ustoz (KitestAI)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('memory_core')}
+                    className={`sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+                      currentTab === 'memory_core' && !selectedTest
+                        ? 'bg-amber-600 text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Database className="w-4 h-4 shrink-0 text-amber-500" />
+                      <span>Memory Core</span>
+                    </span>
+                    {pendingMemorySyncCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-500 text-[10px] font-mono font-bold tabular-nums">
+                        {pendingMemorySyncCount}
+                      </span>
+                    )}
                   </button>
 
                   <button
@@ -2424,6 +2658,11 @@ export default function App() {
               onOpenRegions={() => setIsRegionsModalOpen(true)}
               kitestGramUrl={externalLinks.kitestGramUrl}
               raqamliUstozUrl={externalLinks.raqamliUstozUrl}
+              onOpenInviteModal={openInviteModal}
+              onOpenQuizWithPin={(pin) => {
+                setLiteJoinPin(pin);
+                openKitestQuizWithCurtain('student');
+              }}
             />
 
             {/* Main Right Results Area */}
@@ -2469,6 +2708,9 @@ export default function App() {
                         onRefreshState={fetchPlatformState}
                         onOpenAiDrawer={() => setIsAiSideDrawerOpen(true)}
                         kitestBotUrl={externalLinks.kitestBotUrl}
+                        theme={theme}
+                        onToggleTheme={handleToggleTheme}
+                        onOpenInviteModal={openInviteModal}
                       />
                     ) : currentTab === 'problems' ||
                       currentTab === 'tests_list' ||
@@ -2485,6 +2727,7 @@ export default function App() {
                         isAdminUnlocked={isAdminUnlocked}
                         externalSearchQuery={globalSearchQuery}
                         onSelectTest={handleSelectTest}
+                        onPlayTestAsQuiz={(test, mode) => handlePlayTestAsQuiz(test, mode)}
                         onOpenCreateTest={() => navigateTab('create_test')}
                       />
                     ) : currentTab === 'courses' ? (
@@ -2618,7 +2861,11 @@ export default function App() {
                         adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
                         onTestCreated={(newTest) => {
-                          fetchPlatformState();
+                          setTests((prev) => [
+                            newTest,
+                            ...prev.filter((t) => t.id !== newTest.id),
+                          ]);
+                          void fetchPlatformState();
                           setCurrentTab('problems');
                           setSelectedTest(newTest);
                         }}
@@ -2683,14 +2930,31 @@ export default function App() {
                       <KitestAIGeminiAssistant
                         currentUser={currentUser}
                         soundEnabled={soundEnabled}
+                        theme={theme}
+                        onToggleTheme={handleToggleTheme}
+                        onlineUsersCount={onlineUsers.length}
                         initialStudioMode={currentTab === 'ai_apps' ? 'showcase' : 'chat'}
                         initialArtifact={remixAiApp}
                         onNavigateToTestMaker={() => navigateTab('create_test')}
                         onNavigateToGram={() => navigateTab('kitestgram')}
+                        onNavigateToMemoryCenter={() => navigateTab('memory_core')}
+                        onOpenCertificatesStore={() => setIsCertificatesStoreOpen(true)}
+                        onOpenPremium={() => setIsPremiumModalOpen(true)}
+                        onOpenProfile={() => {
+                          setViewingUser(currentUser);
+                          setIsProfileOpen(true);
+                        }}
+                        onNavigateTab={(tab) => navigateTab(tab as NavTab)}
                         onOpenPublishedApp={(slug) => {
                           setPublishedAppSlug(slug);
                           window.history.replaceState({}, '', `/?app=${encodeURIComponent(slug)}`);
                         }}
+                      />
+                    ) : currentTab === 'memory_core' ? (
+                      <MemoryCoreView
+                        currentUser={currentUser}
+                        onRequireLogin={() => openDedicatedAuthPage('login')}
+                        onNavigateTab={(tab) => navigateTab(tab)}
                       />
                     ) : currentTab === 'kitestgram' || currentTab === 'chat' ? (
                       <KitestGramView
@@ -2699,6 +2963,7 @@ export default function App() {
                         soundEnabled={soundEnabled}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                         onOpenMajlis={() => navigateTab('majlis')}
+                        onOpenInviteModal={openInviteModal}
                       />
                     ) : currentTab === 'majlis' ? (
                       <MajlisView
@@ -2923,14 +3188,22 @@ export default function App() {
                 onRequireLogin={() => openDedicatedAuthPage('login')}
                 onOpenCertificate={(cert) => setActiveCertificate(cert)}
                 onOpenCertificatesStore={() => setIsCertificatesStoreOpen(true)}
-                onSubmissionComplete={(_submission, updatedUser, updatedTest) => {
-                  setCurrentUser(updatedUser);
-                  localStorage.setItem(
-                    AUTH_STORAGE_KEY,
-                    JSON.stringify(updatedUser)
+                onPlayTestAsQuiz={(testObj, mode) => handlePlayTestAsQuiz(testObj, mode)}
+                onSubmissionComplete={(newSubmission, updatedUser, updatedTest) => {
+                  setSubmissions((prev) => [
+                    newSubmission,
+                    ...prev.filter((s) => s.id !== newSubmission.id),
+                  ]);
+                  setTests((prev) =>
+                    prev.map((t) => (t.id === updatedTest.id ? updatedTest : t))
                   );
+                  setUsers((prev) =>
+                    prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u))
+                  );
+                  setCurrentUser(updatedUser);
+                  saveUserToLocalStorage(updatedUser);
                   setSelectedTest(updatedTest);
-                  fetchPlatformState();
+                  void fetchPlatformState();
                 }}
               />
             </div>
@@ -3239,6 +3512,7 @@ export default function App() {
             gram: 'kitestgram',
             tests: 'tests_list',
             ai: 'gemini_ai',
+            memory_core: 'memory_core',
           };
           navigateTab(map[tab] || (tab as NavTab));
         }}
@@ -3316,13 +3590,25 @@ export default function App() {
       {incomingInvite && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
           <div className="w-full max-w-md rounded-3xl bg-gradient-to-b from-[#0e162d] to-[#070b18] border-2 border-emerald-500/50 p-6 text-center shadow-[0_0_60px_rgba(16,185,129,0.35)] text-white space-y-4">
-            <div className="relative w-20 h-20 mx-auto rounded-3xl bg-emerald-500/20 border-2 border-emerald-400/60 flex items-center justify-center text-4xl shadow-lg">
-              <span>📞</span>
+            <div className="relative w-20 h-20 mx-auto rounded-3xl bg-emerald-500/20 border-2 border-emerald-400/60 flex items-center justify-center text-4xl shadow-lg animate-bounce">
+              <span>
+                {incomingInvite.inviteType === 'quiz'
+                  ? '🎮'
+                  : incomingInvite.inviteType === 'duel'
+                  ? '⚔️'
+                  : incomingInvite.inviteType === 'majlis'
+                  ? '🎥'
+                  : incomingInvite.inviteType === 'kitestgram'
+                  ? '✈️'
+                  : incomingInvite.inviteType === 'test'
+                  ? '📝'
+                  : '📞'}
+              </span>
             </div>
 
             <div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-black uppercase tracking-wider mb-2">
-                Jonli Chaqiruv (Live Invite)
+                Sizni Chaqiryapti! (Jonli Taklif)
               </div>
               <h3 className="text-xl font-black text-white">
                 {incomingInvite.senderName || 'Foydalanuvchi'}
@@ -3332,15 +3618,34 @@ export default function App() {
               </p>
             </div>
 
-            <p className="text-xs text-slate-300 leading-relaxed px-4">
-              {incomingInvite.inviteType === 'duel'
-                ? "Sizni 1v1 Jonli Algoritmik Duelga chaqirmoqda! Qo'ng'iroq chalinmoqda..."
-                : "Sizni real-vaqtda P2P Trade / Savdoga chaqirmoqda! Qo'ng'iroq chalinmoqda..."}
-            </p>
+            <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-1">
+              <div className="text-xs font-bold text-amber-300">
+                {incomingInvite.activityLabel ||
+                  (incomingInvite.inviteType === 'quiz'
+                    ? 'KITEST QUIZ Jonli O‘yin'
+                    : incomingInvite.inviteType === 'duel'
+                    ? '1v1 Jonli Algoritmik Duel'
+                    : incomingInvite.inviteType === 'majlis'
+                    ? 'Jonli Video Majlis'
+                    : incomingInvite.inviteType === 'kitestgram'
+                    ? 'KitestGram Suhbat'
+                    : incomingInvite.inviteType === 'test'
+                    ? 'Test Yechish Musobaqasi'
+                    : 'P2P Valyuta Savdosi')}
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {incomingInvite.senderName} sizni shu faoliyatga chaqirmoqda!
+              </p>
+              {incomingInvite.pin && (
+                <div className="inline-block mt-1 px-3 py-1 rounded-lg bg-violet-600/40 border border-violet-400/40 text-xs font-mono font-black text-white">
+                  PIN: {incomingInvite.pin}
+                </div>
+              )}
+            </div>
 
             {incomingInvite.note && (
               <div className="p-2.5 rounded-xl bg-slate-900/80 border border-white/10 text-xs text-slate-200 italic">
-                "{incomingInvite.note}"
+                &ldquo;{incomingInvite.note}&rdquo;
               </div>
             )}
 
@@ -3357,12 +3662,27 @@ export default function App() {
                 onClick={() => handleRespondToInvite(true)}
                 className="py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-black text-xs shadow-lg shadow-emerald-600/40 cursor-pointer transition-all"
               >
-                ✅ Qabul qilish
+                ✅ Qo&apos;shilish
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Global Online Users Invite Modal */}
+      <InviteOnlineUsersModal
+        isOpen={isInviteModalOpen}
+        onClose={() => setIsInviteModalOpen(false)}
+        currentUser={currentUser}
+        onlineUsers={onlineUsers}
+        allUsers={users}
+        soundEnabled={soundEnabled}
+        initialOptions={inviteModalOptions}
+        onRequireLogin={() => {
+          setIsInviteModalOpen(false);
+          openDedicatedAuthPage('login');
+        }}
+      />
 
       {/* 2-Minute Inactivity Presence Prompt */}
       {isIdlePromptOpen && (
@@ -3403,12 +3723,15 @@ export default function App() {
             initialPin={liteJoinPin}
             initialRole={liteInitialRole}
             aiDraft={liteAiDraft}
+            launchTestPreset={liteSourceTest}
             onConsumeAiDraft={() => setLiteAiDraft(null)}
+            onConsumeLaunchTestPreset={() => setLiteSourceTest(null)}
             onExit={() => {
               setIsKitestLiteOpen(false);
               setLiteJoinPin('');
               setLiteInitialRole('portal');
               setLiteAiDraft(null);
+              setLiteSourceTest(null);
               if (window.location.search.includes('pin=')) {
                 window.history.replaceState({}, '', '/');
               }
@@ -3423,7 +3746,34 @@ export default function App() {
               setIsPremiumModalOpen(true);
             }}
             onRefreshState={fetchPlatformState}
+            onUserUpdated={(updatedUser) => {
+              setCurrentUser(updatedUser);
+              saveUserToLocalStorage(updatedUser);
+              setUsers((prev) =>
+                prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u))
+              );
+            }}
+            onOpenInviteModal={openInviteModal}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Section Switch Gold Emblem Animation */}
+      <AnimatePresence>
+        {sectionPulseSeq > 0 && !splashLoading && (
+          <motion.div
+            key={`section_emblem_anim_${sectionPulseSeq}`}
+            initial={{ opacity: 0, scale: 0.92 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 1.04 }}
+            transition={{ duration: 0.22, ease: 'easeOut' }}
+            className="fixed inset-0 z-[95] pointer-events-none flex items-center justify-center bg-white/75 dark:bg-slate-950/75 backdrop-blur-xs"
+          >
+            <KitestEmblemLoader
+              label=""
+              size={84}
+            />
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -3442,9 +3792,9 @@ export default function App() {
             transition={{ duration: 0.26, ease: 'easeInOut' }}
             className="fixed inset-0 z-[120] bg-white pointer-events-none flex items-center justify-center"
           >
-            <div className="text-center space-y-2">
-              <div className="w-16 h-16 rounded-2xl bg-[#46178f] text-white flex items-center justify-center mx-auto shadow-xl">
-                <Gamepad2 className="w-8 h-8" />
+            <div className="text-center space-y-3">
+              <div className="w-24 h-24 rounded-3xl bg-white border-2 border-amber-300/90 flex items-center justify-center mx-auto shadow-xl">
+                <KitestAnimatedRibbonEmblem size={68} loop={false} />
               </div>
               <div className="text-2xl font-black tracking-tight text-[#46178f]">KITEST QUIZ!</div>
             </div>

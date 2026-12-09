@@ -19,6 +19,11 @@ import {
 import { createKitestAiRouter } from "./src/routes/kitestAiRouter.ts";
 import { createKitestLiteRouter } from "./src/routes/kitestLiteRouter.ts";
 import { createMemoryGamesRouter } from "./src/routes/memoryGamesRouter.ts";
+import { createMemoryCoreRouter } from "./src/routes/memoryCoreRouter.ts";
+import {
+  extractReadableGeminiError,
+  resilientGenerateContent,
+} from "./src/services/geminiResilientService.ts";
 import crypto from "crypto";
 import { eq } from "drizzle-orm";
 import { db as sqlDb } from "./src/db/index.ts";
@@ -57,20 +62,27 @@ import { createAiStudioRouter } from "./src/routes/aiStudioRouter.ts";
 import {
   deleteBook3dFromSql,
   deleteKitestgramMessageFromSql,
+  deletePlatformTestFromSql,
   deleteSqlUserByUid,
   deleteVideoCourseFromSql,
   getStorageAndDbOverview,
   getSystemSetting,
   loadAllBooks3dFromSql,
+  loadAllPlatformSubmissionsFromSql,
+  loadAllPlatformTestsFromSql,
   loadAllUserSnapshotsFromSql,
   loadAllVideoCoursesFromSql,
   loadRecentKitestgramMessagesFromSql,
+  loadRecentPlatformNotificationsFromSql,
   logPlatformActivity,
   makeBookSlug,
   purgeExpiredTrashRecords,
   setSystemSetting,
   upsertBook3dToSql,
   upsertKitestgramMessageToSql,
+  upsertPlatformNotificationToSql,
+  upsertPlatformSubmissionToSql,
+  upsertPlatformTestToSql,
   upsertUserSnapshotToSql,
   upsertVideoCourseToSql,
 } from "./src/db/globalMemoryRepo.ts";
@@ -101,7 +113,7 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-// Resilient Gemini caller using verified active Gemini models (no deprecated models)
+// Resilient Gemini caller with retry/backoff, per-model config adaptation, and multi-model fallback
 export async function callGeminiAi(
   ai: GoogleGenAI,
   request: {
@@ -110,32 +122,12 @@ export async function callGeminiAi(
     preferredModel?: string;
   }
 ) {
-  const modelCandidates = [
-    request.preferredModel,
-    "gemini-4-hydrogen",
-    "gemini-3.1-flash-lite",
-  ].filter(Boolean) as string[];
-
-  const normalizedConfig = {
-    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    ...(request.config || {}),
-  };
-
-  let lastError: any = null;
-  for (const m of modelCandidates) {
-    try {
-      const result = await ai.models.generateContent({
-        model: m,
-        contents: request.contents,
-        config: normalizedConfig,
-      });
-      return result;
-    } catch (err: any) {
-      lastError = err;
-      console.warn(`[Gemini Engine] Model ${m} error: ${err?.status || err?.message}`);
-    }
-  }
-  throw lastError;
+  const { response } = await resilientGenerateContent(ai, {
+    contents: request.contents,
+    config: request.config,
+    preferredModel: request.preferredModel,
+  });
+  return response;
 }
 
 // ==========================================
@@ -1532,10 +1524,52 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
       }
     }
 
+    // 7. Union-merge dedicated Cloud SQL tests, submissions & notifications
+    const sqlTests = await loadAllPlatformTestsFromSql();
+    for (const st of sqlTests) {
+      const idx = db.tests.findIndex((lt) => lt.id === st.id);
+      if (idx === -1) {
+        db.tests.push(st);
+      } else if ((st.totalAttempts || 0) > (db.tests[idx].totalAttempts || 0)) {
+        db.tests[idx] = { ...db.tests[idx], ...st };
+      }
+    }
+    db.tests.sort((a, b) => (a.numericId || 0) - (b.numericId || 0));
+    for (const lt of db.tests) {
+      void upsertPlatformTestToSql(lt);
+    }
+
+    const sqlSubs = await loadAllPlatformSubmissionsFromSql(1500);
+    for (const ss of sqlSubs) {
+      if (!db.submissions.some((ls) => ls.id === ss.id)) {
+        db.submissions.push(ss);
+      }
+    }
+    db.submissions.sort(
+      (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+    );
+    for (const ls of db.submissions.slice(0, 120)) {
+      void upsertPlatformSubmissionToSql(ls);
+    }
+
+    const sqlNotifs = await loadRecentPlatformNotificationsFromSql(200);
+    if (sqlNotifs.length > 0) {
+      if (!Array.isArray(db.notifications)) db.notifications = [];
+      for (const sn of sqlNotifs) {
+        if (!db.notifications.some((ln) => ln.id === sn.id)) {
+          db.notifications.push(sn);
+        }
+      }
+      db.notifications.sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+      db.notifications = db.notifications.slice(0, 150);
+    }
+
     recalculateRanksAndRoles();
     saveDb(true);
     console.log(
-      `[Cloud SQL Hydration] Ready — users=${db.users.length}, books=${db.books.length}, courses=${db.courses.length}, messages=${db.messages.length}`
+      `[Cloud SQL Hydration] Ready — users=${db.users.length}, tests=${db.tests.length}, subs=${db.submissions.length}, books=${db.books.length}, courses=${db.courses.length}, messages=${db.messages.length}`
     );
 
     const claimedSetting = await getSystemSetting<{ hash?: string }>("admin_passcode_claim", {});
@@ -1549,6 +1583,94 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
 }
 void hydrateDbFromSqlSnapshotIfNeeded();
 
+function resolveOrSyncUser(
+  req: express.Request,
+  candidateId?: string,
+  userSnapshot?: any
+): StoredUser | null {
+  const sessionUser = resolveSessionUser(req);
+  if (sessionUser) return sessionUser;
+
+  const idCandidates = [
+    candidateId,
+    String(req.headers["x-kitest-user-id"] || "").trim(),
+    String(req.headers["x-user-id"] || "").trim(),
+    userSnapshot?.id,
+  ]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+
+  for (const cid of idCandidates) {
+    const found = db.users.find((u) => u.id === cid);
+    if (found) return found;
+  }
+
+  const emailCandidate = String(
+    userSnapshot?.email || req.headers["x-user-email"] || ""
+  )
+    .trim()
+    .toLowerCase();
+  if (emailCandidate) {
+    const byEmail = db.users.find((u) => u.email.toLowerCase() === emailCandidate);
+    if (byEmail) return byEmail;
+  }
+
+  const usernameCandidate = String(userSnapshot?.username || "").trim().toLowerCase();
+  if (usernameCandidate) {
+    const byUsername = db.users.find((u) => u.username.toLowerCase() === usernameCandidate);
+    if (byUsername) return byUsername;
+  }
+
+  if (
+    userSnapshot &&
+    typeof userSnapshot === "object" &&
+    userSnapshot.id &&
+    !userSnapshot.isIncognito &&
+    !String(userSnapshot.id).startsWith("incognito_")
+  ) {
+    const emailNorm = String(
+      userSnapshot.email || `${userSnapshot.id}@kitest.uz`
+    )
+      .trim()
+      .toLowerCase();
+    const isAdminEmail = emailNorm === ADMIN_EMAIL;
+    const syncedUser: StoredUser = {
+      id: String(userSnapshot.id),
+      name: String(userSnapshot.name || "KITEST Foydalanuvchisi").trim(),
+      username: String(userSnapshot.username || `user_${String(userSnapshot.id).slice(-5)}`).trim(),
+      email: emailNorm,
+      password: "",
+      role: isAdminEmail ? "admin" : db.creatorEmails.includes(emailNorm) ? "creator" : "user",
+      rating: Number(userSnapshot.rating) || 1200,
+      ratingTitle: String(userSnapshot.ratingTitle || "Yangi a'zo"),
+      solvedCount: Number(userSnapshot.solvedCount) || 0,
+      submissionsCount: Number(userSnapshot.submissionsCount) || 0,
+      totalScore: Number(userSnapshot.totalScore) || 0,
+      coins: Number(userSnapshot.coins) ?? 100,
+      stars: Number(userSnapshot.stars) ?? 0,
+      starColor: (userSnapshot.starColor as any) || "none",
+      starRankTitle: String(userSnapshot.starRankTitle || "Yangi Boshlovchi"),
+      scoreMultiplier: Math.max(1, Number(userSnapshot.scoreMultiplier) || 1),
+      rank: Number(userSnapshot.rank) || db.users.length + 1,
+      rankClass: (userSnapshot.rankClass as any) || "F",
+      region: String(userSnapshot.region || "Toshkent shahri"),
+      district: String(userSnapshot.district || ""),
+      institution: String(userSnapshot.institution || "KITEST Platformasi"),
+      bio: String(userSnapshot.bio || ""),
+      avatarUrl: userSnapshot.avatarUrl ? String(userSnapshot.avatarUrl) : undefined,
+      avatarEmoji: userSnapshot.avatarEmoji ? String(userSnapshot.avatarEmoji) : "⚡",
+      isPremium: Boolean(userSnapshot.isPremium),
+      createdAt: String(userSnapshot.createdAt || userSnapshot.joinedAt || new Date().toISOString()),
+    };
+    db.users.push(syncedUser);
+    void upsertUserSnapshotToSql(syncedUser);
+    saveDb(true);
+    return syncedUser;
+  }
+
+  return null;
+}
+
 function createPlatformNotification(item: {
   title: string;
   text: string;
@@ -1558,7 +1680,7 @@ function createPlatformNotification(item: {
   userId?: string;
 }): StoredPlatformNotification {
   if (!Array.isArray(db.notifications)) {
-    db.notifications = getDefaultNotifications();
+    db.notifications = [];
   }
   const newNotif: StoredPlatformNotification = {
     id: `notif_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -1572,9 +1694,14 @@ function createPlatformNotification(item: {
     readBy: [],
   };
   db.notifications.unshift(newNotif);
-  db.notifications = db.notifications.slice(0, 100);
-  saveDb();
-  broadcastWs({ type: "notification:new", notification: newNotif, notifications: db.notifications });
+  db.notifications = db.notifications.slice(0, 150);
+  void upsertPlatformNotificationToSql(newNotif);
+  saveDb(true);
+  broadcastWs({
+    type: "notification:new",
+    targetUserId: item.userId || "all",
+    notification: newNotif,
+  });
   return newNotif;
 }
 
@@ -1767,6 +1894,7 @@ const wss = new WebSocketServer({ server: httpServer, path: "/ws/chat" });
 const connectedClients = new Map<WebSocket, ConnectedClientInfo>();
 const httpPresenceMap = new Map<string, ConnectedClientInfo>();
 const userAdminAlerts = new Map<string, string>();
+const pendingUserInvites = new Map<string, any[]>();
 
 interface ServerMajlisParticipant {
   userId: string;
@@ -2042,6 +2170,13 @@ app.post("/api/presence/heartbeat", (req, res) => {
       userAdminAlerts.delete(uid);
     }
 
+    const nowMs = Date.now();
+    const rawInvites = pendingUserInvites.get(uid) || [];
+    const pendingInvites = rawInvites.filter(
+      (inv) => nowMs - new Date(inv.timestamp || 0).getTime() <= 180_000
+    );
+    pendingUserInvites.delete(uid);
+
     const updatedInfo: ConnectedClientInfo = {
       userId: uid,
       name: String(dbUser?.name || name || existing?.name || "Ishtirokchi"),
@@ -2069,6 +2204,7 @@ app.post("/api/presence/heartbeat", (req, res) => {
       onlineUsers: getOnlineUsersList(),
       majlisState: getSerializedMajlisState(),
       adminAlertMessage: pendingAlert || null,
+      pendingInvites,
     });
   }
 
@@ -2076,6 +2212,7 @@ app.post("/api/presence/heartbeat", (req, res) => {
     success: true,
     onlineUsers: getOnlineUsersList(),
     majlisState: getSerializedMajlisState(),
+    pendingInvites: [],
   });
 });
 
@@ -2974,7 +3111,7 @@ Har bir savolda:
   } catch (err: any) {
     console.error("Gemini generate-questions error:", err?.message);
     res.status(502).json({
-      error: err?.message || "Gemini AI orqali savollar yaratishda xatolik yuz berdi.",
+      error: extractReadableGeminiError(err),
     });
   }
 });
@@ -3105,7 +3242,7 @@ app.post("/api/ai/generate-test", async (req, res) => {
   } catch (err: any) {
     console.error("Gemini generate-test error:", err?.message);
     return res.status(502).json({
-      error: err?.message || "Gemini AI bilan test tuzishda xatolik yuz berdi.",
+      error: extractReadableGeminiError(err),
     });
   }
 });
@@ -3184,7 +3321,7 @@ Shu fan bo'yicha 1 ta juda qiziqarli va sifatli CHSB/Olimpiada test savoli, 4 ta
   } catch (err: any) {
     console.error("Gemini enhance-question error:", err?.message);
     res.status(502).json({
-      error: err?.message || "Savolni AI orqali boyitishda xatolik yuz berdi.",
+      error: extractReadableGeminiError(err),
     });
   }
 });
@@ -3285,7 +3422,7 @@ Vazifa:
   } catch (err: any) {
     console.error("Gemini analyze-image-question error:", err);
     res.status(502).json({
-      error: err?.message || "Rasmni Gemini Vision orqali tahlil qilishda xatolik yuz berdi.",
+      error: extractReadableGeminiError(err),
     });
   }
 });
@@ -3409,7 +3546,7 @@ TALABLAR:
   } catch (err: any) {
     console.error("Multimodal AI question generation error:", err);
     res.status(502).json({
-      error: err?.message || "Multimodal Gemini tahlilida xatolik yuz berdi.",
+      error: extractReadableGeminiError(err),
     });
   }
 });
@@ -3452,7 +3589,7 @@ app.post("/api/ai/chat", async (req, res) => {
   } catch (err: any) {
     console.error("Gemini AI chat error:", err);
     res.status(502).json({
-      error: err?.message || "Gemini AI javob berishda xatolik yuz berdi.",
+      error: extractReadableGeminiError(err),
     });
   }
 });
@@ -3515,7 +3652,7 @@ Barcha fanlar (Matematika, Fizika, Kimyo, Biologiya, Tarix, Ingliz tili, Informa
   } catch (err: any) {
     console.error("[KITESTAI Ask-Gemini Error]:", err?.message);
     return res.status(502).json({
-      error: err?.message || "Gemini AI bilan bog'lanishda xatolik yuz berdi.",
+      error: extractReadableGeminiError(err),
     });
   }
 });
@@ -3550,10 +3687,19 @@ app.post("/api/shop/purchase", (req, res) => {
   }
 
   recalculateRanksAndRoles();
+  void upsertUserSnapshotToSql(user);
   saveDb();
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
+
+  createPlatformNotification({
+    title: "🛍️ Do'kon Xaridi Muvaffaqiyatli!",
+    text: `${itemTitle || "Mahsulot"} (${cost} ball) hisobingizga faollashtirildi!`,
+    icon: "🛍️",
+    tab: "shop",
+    userId: user.id,
+  });
 
   res.json({
     success: true,
@@ -3916,16 +4062,50 @@ app.post("/api/wallet/transfer", (req, res) => {
   });
 });
 
-// Real-time Roblox-style Live Invitation Endpoint ("online odamlarga chaqiruv tashlash")
-app.post("/api/wallet/invite-user", (req, res) => {
-  const { senderId, targetUserId, inviteType = "trade", note } = req.body || {};
-  if (!senderId) return res.status(401).json({ error: "Avval tizimga kiring!" });
-  const sender = db.users.find((u) => u.id === String(senderId));
-  if (!sender) return res.status(404).json({ error: "Yuboruvchi topilmadi!" });
+// Real-time Live Invitation Endpoint ("online odamlarga chaqiruv tashlash")
+const handleLiveInviteSend = (req: express.Request, res: express.Response) => {
+  const {
+    senderId,
+    targetUserId,
+    inviteType = "trade",
+    activityLabel,
+    pin,
+    testId,
+    testTitle,
+    targetTab,
+    note,
+    senderSnapshot,
+  } = req.body || {};
 
-  const target = db.users.find((u) => u.id === String(targetUserId) || u.username.toLowerCase() === String(targetUserId).toLowerCase());
+  const sender = resolveOrSyncUser(req, senderId, senderSnapshot);
+  if (!sender) return res.status(401).json({ error: "Avval tizimga kiring!" });
+
+  const rawTargetKey = String(targetUserId || "").trim();
+  const normTargetKey = rawTargetKey.replace(/^@+/, "").toLowerCase();
+  const target = db.users.find(
+    (u) =>
+      u.id === rawTargetKey ||
+      u.username.toLowerCase() === normTargetKey ||
+      u.email.toLowerCase() === normTargetKey
+  );
   if (!target) return res.status(404).json({ error: "Taklif etilayotgan foydalanuvchi topilmadi!" });
   if (target.id === sender.id) return res.status(400).json({ error: "O'zingizga taklif yubora olmaysiz!" });
+
+  const allowedTypes = ["quiz", "duel", "majlis", "kitestgram", "test", "trade", "custom"];
+  const normalizedType = allowedTypes.includes(String(inviteType)) ? String(inviteType) : "trade";
+
+  const defaultLabels: Record<string, { label: string; icon: string; tab: string }> = {
+    quiz: { label: pin ? `KITEST QUIZ (PIN: ${pin})` : "KITEST QUIZ Jonli O'yin", icon: "🎮", tab: "kitest_lite" },
+    duel: { label: "1v1 Jonli Algoritmik Duel", icon: "⚔️", tab: "duels" },
+    majlis: { label: "Jonli Video Majlis", icon: "🎥", tab: "majlis" },
+    kitestgram: { label: "KitestGram Shaxsiy Suhbat", icon: "✈️", tab: "kitestgram" },
+    test: { label: testTitle ? `Test yechish: ${testTitle}` : "Test yechish musobaqasi", icon: "📝", tab: "problems" },
+    trade: { label: "P2P Valyuta Savdosi", icon: "🤝", tab: "shop" },
+    custom: { label: "KITEST Hamkorlik", icon: "📣", tab: "home" },
+  };
+  const meta = defaultLabels[normalizedType] || defaultLabels.custom;
+  const resolvedLabel = String(activityLabel || meta.label).trim();
+  const resolvedTab = String(targetTab || meta.tab).trim();
 
   const invitePayload = {
     id: `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -3936,10 +4116,19 @@ app.post("/api/wallet/invite-user", (req, res) => {
     senderRole: sender.role,
     targetUserId: target.id,
     targetUsername: target.username,
-    inviteType: inviteType === "duel" ? "duel" : "trade",
-    note: String(note || "").slice(0, 80),
+    inviteType: normalizedType,
+    activityLabel: resolvedLabel,
+    pin: pin ? String(pin).trim() : undefined,
+    testId: testId ? String(testId).trim() : undefined,
+    testTitle: testTitle ? String(testTitle).trim() : undefined,
+    targetTab: resolvedTab,
+    note: String(note || "").slice(0, 140),
     timestamp: new Date().toISOString(),
   };
+
+  // Store in HTTP heartbeat fallback queue so target always receives popup even if WS reconnected
+  const existingQueue = pendingUserInvites.get(target.id) || [];
+  pendingUserInvites.set(target.id, [invitePayload, ...existingQueue].slice(0, 10));
 
   // Broadcast real-time incoming invite over WebSocket to target user
   broadcastWs({
@@ -3948,10 +4137,11 @@ app.post("/api/wallet/invite-user", (req, res) => {
   });
 
   createPlatformNotification({
-    title: inviteType === "duel" ? "⚔️ Jonli 1v1 Duelga Chaqiruv!" : "🤝 Jonli Trade Taklifi!",
-    text: `${sender.name} (@${sender.username}) sizni ${inviteType === 'duel' ? '1v1 Bellashuv' : 'P2P Trade'} ga taklif qilmoqda!`,
-    icon: inviteType === "duel" ? "⚔️" : "🤝",
-    tab: inviteType === "duel" ? "duels" : "shop",
+    title: `${meta.icon} ${sender.name} sizni chaqiryapti!`,
+    text: `${sender.name} (@${sender.username}) sizni "${resolvedLabel}" ga taklif qildi${invitePayload.note ? `: ${invitePayload.note}` : "."}`,
+    icon: meta.icon,
+    tab: resolvedTab,
+    linkUrl: invitePayload.pin ? `/?pin=${encodeURIComponent(invitePayload.pin)}` : undefined,
     userId: target.id,
   });
 
@@ -3960,16 +4150,42 @@ app.post("/api/wallet/invite-user", (req, res) => {
     message: `@${target.username} ga jonli chaqiruv muvaffaqiyatli yuborildi!`,
     invite: invitePayload,
   });
-});
+};
+
+app.post("/api/wallet/invite-user", handleLiveInviteSend);
+app.post("/api/invites/send", handleLiveInviteSend);
 
 app.post("/api/wallet/invite-respond", (req, res) => {
-  const { inviteId, senderId, targetUserId, accepted } = req.body || {};
+  const { inviteId, senderId, targetUserId, accepted, inviteType, pin, targetTab, activityLabel } = req.body || {};
+  if (targetUserId && inviteId) {
+    const cur = pendingUserInvites.get(String(targetUserId)) || [];
+    pendingUserInvites.set(
+      String(targetUserId),
+      cur.filter((item) => item.id !== inviteId)
+    );
+  }
+  const responder = db.users.find((u) => u.id === String(targetUserId || ""));
+  if (senderId && responder) {
+    createPlatformNotification({
+      title: accepted
+        ? `✅ ${responder.name} chaqiruvni qabul qildi!`
+        : `ℹ️ ${responder.name} chaqiruvni rad etdi`,
+      text: `${responder.name} (@${responder.username}) "${activityLabel || "taklif"}" bo'yicha javob berdi.`,
+      icon: accepted ? "✅" : "ℹ️",
+      tab: targetTab || "home",
+      userId: String(senderId),
+    });
+  }
   broadcastWs({
     type: "invite:response",
     inviteId,
     senderId,
     targetUserId,
     accepted: Boolean(accepted),
+    inviteType,
+    pin,
+    targetTab,
+    activityLabel,
     timestamp: new Date().toISOString(),
   });
   res.json({ success: true, accepted: Boolean(accepted) });
@@ -3978,22 +4194,53 @@ app.post("/api/wallet/invite-respond", (req, res) => {
 // ==========================================
 // REAL-TIME NOTIFICATIONS ENGINE
 // ==========================================
-app.get("/api/notifications", (_req, res) => {
-  const notifs = Array.isArray(db.notifications) && db.notifications.length > 0
-    ? db.notifications
-    : getDefaultNotifications();
-  res.json({ success: true, notifications: notifs.slice(0, 50) });
+app.get("/api/notifications", (req, res) => {
+  const callerUserId = String(
+    req.query?.userId || req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
+  ).trim();
+  const allNotifs = Array.isArray(db.notifications) ? db.notifications : [];
+  const filtered = allNotifs
+    .filter((n) => {
+      if (!n.userId || n.userId === "all") return true;
+      return callerUserId ? n.userId === callerUserId : false;
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  res.json({ success: true, notifications: filtered.slice(0, 60) });
 });
 
-app.post("/api/notifications/:id/read", (req, res) => {
+app.post("/api/notifications/read-all", async (req, res) => {
+  const userId = String(
+    req.body?.userId || req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
+  ).trim();
+  if (!userId) return res.json({ success: true });
+  if (!Array.isArray(db.notifications)) db.notifications = [];
+  let changed = false;
+  for (const notif of db.notifications) {
+    if (!notif.userId || notif.userId === "all" || notif.userId === userId) {
+      if (!Array.isArray(notif.readBy)) notif.readBy = [];
+      if (!notif.readBy.includes(userId)) {
+        notif.readBy.push(userId);
+        changed = true;
+        void upsertPlatformNotificationToSql(notif);
+      }
+    }
+  }
+  if (changed) saveDb();
+  res.json({ success: true });
+});
+
+app.post("/api/notifications/:id/read", async (req, res) => {
   const { id } = req.params;
   const { userId } = req.body || {};
-  if (!Array.isArray(db.notifications)) db.notifications = getDefaultNotifications();
+  if (!Array.isArray(db.notifications)) db.notifications = [];
   const notif = db.notifications.find((n) => n.id === id);
   if (notif && userId) {
     if (!Array.isArray(notif.readBy)) notif.readBy = [];
-    if (!notif.readBy.includes(userId)) notif.readBy.push(userId);
-    saveDb();
+    if (!notif.readBy.includes(userId)) {
+      notif.readBy.push(userId);
+      await upsertPlatformNotificationToSql(notif);
+      saveDb();
+    }
   }
   res.json({ success: true });
 });
@@ -4513,18 +4760,19 @@ app.post("/api/chat/messages", async (req, res) => {
     sharedTestTitle,
     askAi,
     isAnnouncement,
-  } = req.body;
+    userSnapshot,
+  } = req.body || {};
 
   const isPasscodeAdmin = isValidAdminSession(req);
 
-  if (!senderId && !isPasscodeAdmin) {
+  if (!senderId && !isPasscodeAdmin && !userSnapshot?.id) {
     return res.status(401).json({ error: "Xabar yozish uchun tizimga kiring!" });
   }
 
-  let sender = db.users.find((u) => u.id === senderId);
+  let sender = resolveOrSyncUser(req, senderId, userSnapshot);
 
   if (!sender && isPasscodeAdmin) {
-    sender = db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL);
+    sender = db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL) || null;
   }
 
   if (!sender && !isPasscodeAdmin) {
@@ -4548,9 +4796,18 @@ app.post("/api/chat/messages", async (req, res) => {
       ? "admin"
       : sender?.role || "user";
 
+  const roomStr = String(roomId || "global");
+  let resolvedRecipientId = recipientId ? String(recipientId).trim() : "";
+  if (!resolvedRecipientId && roomStr.startsWith("dm_")) {
+    resolvedRecipientId = roomStr.slice(3);
+  } else if (!resolvedRecipientId && roomStr === "gram_admin_dm") {
+    const adminRec = db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL);
+    if (adminRec) resolvedRecipientId = adminRec.id;
+  }
+
   const newMsg: StoredChatMessage = {
     id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    roomId: String(roomId || "global"),
+    roomId: roomStr,
     senderId: sender ? sender.id : "kitest_bosh_admin",
     senderName:
       effectiveRole === "admin"
@@ -4570,7 +4827,7 @@ app.post("/api/chat/messages", async (req, res) => {
     senderAvatarUrl: sender?.avatarUrl,
     senderAvatarEmoji:
       effectiveRole === "admin" ? "👑" : sender?.avatarEmoji,
-    recipientId: recipientId ? String(recipientId) : undefined,
+    recipientId: resolvedRecipientId || undefined,
     text: cleanText || (cleanAudio ? "🎤 Ovozli xabar" : cleanImage ? "🖼️ Rasm yuborildi" : ""),
     imageUrl: cleanImage,
     audioDataUrl: cleanAudio,
@@ -4594,13 +4851,59 @@ app.post("/api/chat/messages", async (req, res) => {
   if (db.messages.length > 500) {
     db.messages = db.messages.slice(-500);
   }
-  void upsertKitestgramMessageToSql(newMsg);
+  await upsertKitestgramMessageToSql(newMsg);
   saveDb(true);
 
   broadcastWs({
     type: "chat:message_created",
     message: newMsg,
   });
+
+  // Real persistent notifications for DM recipient, replied user, and @mentioned users
+  const notifiedUserIds = new Set<string>([newMsg.senderId]);
+  if (resolvedRecipientId && !notifiedUserIds.has(resolvedRecipientId)) {
+    notifiedUserIds.add(resolvedRecipientId);
+    createPlatformNotification({
+      title: `✈️ ${newMsg.senderName} sizga xabar yozdi`,
+      text: newMsg.text.slice(0, 140),
+      icon: "💬",
+      tab: "kitestgram",
+      userId: resolvedRecipientId,
+    });
+  }
+
+  if (replyTo && replyTo.id) {
+    const orig = db.messages.find((m) => m.id === String(replyTo.id));
+    if (orig && orig.senderId && !orig.isAi && !notifiedUserIds.has(orig.senderId)) {
+      notifiedUserIds.add(orig.senderId);
+      createPlatformNotification({
+        title: `↩️ ${newMsg.senderName} xabaringizga javob berdi`,
+        text: newMsg.text.slice(0, 140),
+        icon: "↩️",
+        tab: "kitestgram",
+        userId: orig.senderId,
+      });
+    }
+  }
+
+  if (cleanText.includes("@")) {
+    const mentionMatches = cleanText.match(/@([a-zA-Z0-9_]+)/g) || [];
+    for (const rawMention of mentionMatches) {
+      const uname = rawMention.slice(1).toLowerCase();
+      if (uname === "ai") continue;
+      const mentioned = db.users.find((u) => u.username.toLowerCase() === uname);
+      if (mentioned && !notifiedUserIds.has(mentioned.id)) {
+        notifiedUserIds.add(mentioned.id);
+        createPlatformNotification({
+          title: `🔔 ${newMsg.senderName} sizni chatda belgiladi (@${mentioned.username})`,
+          text: newMsg.text.slice(0, 140),
+          icon: "✈️",
+          tab: "kitestgram",
+          userId: mentioned.id,
+        });
+      }
+    }
+  }
 
   res.status(201).json({
     success: true,
@@ -4672,7 +4975,7 @@ app.post("/api/chat/messages", async (req, res) => {
           };
 
           db.messages.push(aiMsg);
-          void upsertKitestgramMessageToSql(aiMsg);
+          await upsertKitestgramMessageToSql(aiMsg);
           saveDb(true);
 
           broadcastWs({
@@ -4687,14 +4990,14 @@ app.post("/api/chat/messages", async (req, res) => {
   }
 });
 
-app.post("/api/chat/messages/:id/pin", (req, res) => {
+app.post("/api/chat/messages/:id/pin", async (req, res) => {
   const { id } = req.params;
   const target = db.messages.find((m) => m.id === id);
   if (!target) {
     return res.status(404).json({ error: "Xabar topilmadi" });
   }
   target.isPinned = !target.isPinned;
-  void upsertKitestgramMessageToSql(target);
+  await upsertKitestgramMessageToSql(target);
   saveDb(true);
   broadcastWs({
     type: "chat:message_updated",
@@ -4703,10 +5006,10 @@ app.post("/api/chat/messages/:id/pin", (req, res) => {
   res.json({ success: true, message: target });
 });
 
-app.post("/api/chat/messages/:id/react", (req, res) => {
-  const { id } = req.params;
-  const { userId, emoji } = req.body;
-  if (!userId || !emoji) {
+const handleChatMessageReaction = async (req: express.Request, res: express.Response) => {
+  const id = String(req.params.id || req.body?.messageId || "").trim();
+  const { userId, emoji } = req.body || {};
+  if (!id || !userId || !emoji) {
     return res.status(400).json({ error: "Ma'lumot yetarli emas" });
   }
 
@@ -4717,6 +5020,7 @@ app.post("/api/chat/messages/:id/react", (req, res) => {
 
   if (!target.reactions) target.reactions = {};
   const list = Array.isArray(target.reactions[emoji]) ? target.reactions[emoji] : [];
+  const added = !list.includes(userId);
   if (list.includes(userId)) {
     target.reactions[emoji] = list.filter((u) => u !== userId);
     if (target.reactions[emoji].length === 0) {
@@ -4726,15 +5030,29 @@ app.post("/api/chat/messages/:id/react", (req, res) => {
     target.reactions[emoji] = [...list, userId];
   }
 
-  void upsertKitestgramMessageToSql(target);
+  await upsertKitestgramMessageToSql(target);
   saveDb(true);
   broadcastWs({
     type: "chat:message_updated",
     message: target,
   });
 
+  if (added && target.senderId && target.senderId !== userId && !target.isAi) {
+    const reactor = db.users.find((u) => u.id === userId);
+    createPlatformNotification({
+      title: `${emoji} ${reactor?.name || "Foydalanuvchi"} xabaringizga reaksiya bildirdi`,
+      text: target.text.slice(0, 120),
+      icon: emoji,
+      tab: "kitestgram",
+      userId: target.senderId,
+    });
+  }
+
   res.json({ success: true, message: target });
-});
+};
+
+app.post("/api/chat/messages/:id/react", handleChatMessageReaction);
+app.post("/api/chat/messages/react", handleChatMessageReaction);
 
 app.delete("/api/chat/messages/:id", (req, res) => {
   const { id } = req.params;
@@ -8663,9 +8981,11 @@ function verifyCreatorOrAdmin(req: express.Request, _res: express.Response): {
   return { authorized: Boolean(fallbackUser), user: fallbackUser, isPasscodeAdmin: false };
 }
 
-app.post("/api/tests", (req, res) => {
+app.post("/api/tests", async (req, res) => {
   const authInfo = verifyCreatorOrAdmin(req, res);
-  const creator = authInfo.user;
+  const resolvedCaller =
+    authInfo.user ||
+    resolveOrSyncUser(req, req.body?.authorId, req.body?.userSnapshot);
 
   const {
     title,
@@ -8678,9 +8998,10 @@ app.post("/api/tests", (req, res) => {
     showExplanations,
     questions,
     contestId,
+    authorId,
     authorName,
     authorEmail,
-  } = req.body;
+  } = req.body || {};
 
   if (!title || !Array.isArray(questions) || questions.length === 0) {
     return res.status(400).json({
@@ -8717,7 +9038,7 @@ app.post("/api/tests", (req, res) => {
     });
   }
 
-  const nextNumericId = db.tests.length > 0 ? Math.max(...db.tests.map((t) => t.numericId)) + 1 : 1;
+  const nextNumericId = db.tests.length > 0 ? Math.max(...db.tests.map((t) => Number(t.numericId) || 0)) + 1 : 1;
   const formattedId = String(nextNumericId).padStart(4, "0");
   const totalPoints = sanitizedQuestions.reduce((acc, q) => acc + q.points, 0);
 
@@ -8734,9 +9055,9 @@ app.post("/api/tests", (req, res) => {
     showExplanations: showExplanations !== undefined ? Boolean(showExplanations) : true,
     questions: sanitizedQuestions,
     totalPoints,
-    authorId: creator?.id || "user",
-    authorName: creator?.name || (authorName ? String(authorName).trim() : "KITEST Muallifi"),
-    authorEmail: creator?.email || (authorEmail ? String(authorEmail).trim() : ADMIN_EMAIL),
+    authorId: resolvedCaller?.id || (authorId ? String(authorId).trim() : "user"),
+    authorName: resolvedCaller?.name || (authorName ? String(authorName).trim() : "KITEST Muallifi"),
+    authorEmail: resolvedCaller?.email || (authorEmail ? String(authorEmail).trim() : ADMIN_EMAIL),
     createdAt: new Date().toISOString(),
     totalAttempts: 0,
     passedAttempts: 0,
@@ -8745,7 +9066,16 @@ app.post("/api/tests", (req, res) => {
   };
 
   db.tests.push(newTest);
+  await upsertPlatformTestToSql(newTest);
   saveDb(true);
+  await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
+
+  createPlatformNotification({
+    title: `📝 Yangi test qo'shildi: ${newTest.title}`,
+    text: `${newTest.authorName} tomonidan ${newTest.subject} fanidan ${newTest.questions.length} ta savolli yangi test yaratildi!`,
+    icon: "📝",
+    tab: "problems",
+  });
 
   res.status(201).json({
     success: true,
@@ -8754,7 +9084,7 @@ app.post("/api/tests", (req, res) => {
   });
 });
 
-const handleUpdateTestRoute = (req: express.Request, res: express.Response) => {
+const handleUpdateTestRoute = async (req: express.Request, res: express.Response) => {
   const { id } = req.params;
   const test = db.tests.find(
     (t) => t.id === id || String(t.numericId) === String(id)
@@ -8806,7 +9136,10 @@ const handleUpdateTestRoute = (req: express.Request, res: express.Response) => {
     test.totalPoints = test.questions.reduce((acc, q) => acc + q.points, 0);
   }
 
+  await upsertPlatformTestToSql(test);
   saveDb(true);
+  await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
+
   res.json({
     success: true,
     test,
@@ -8818,7 +9151,7 @@ const handleUpdateTestRoute = (req: express.Request, res: express.Response) => {
 app.put("/api/tests/:id", handleUpdateTestRoute);
 app.put("/api/admin/tests/:id", handleUpdateTestRoute);
 
-const handleDeleteTestRoute = (req: express.Request, res: express.Response) => {
+const handleDeleteTestRoute = async (req: express.Request, res: express.Response) => {
   const { id } = req.params;
   const test = db.tests.find(
     (t) => t.id === id || String(t.numericId) === String(id)
@@ -8828,7 +9161,9 @@ const handleDeleteTestRoute = (req: express.Request, res: express.Response) => {
   }
 
   db.tests = db.tests.filter((t) => t.id !== test.id);
+  await deletePlatformTestFromSql(test.id);
   saveDb(true);
+  await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
 
   res.json({ success: true, tests: db.tests });
 };
@@ -9258,16 +9593,16 @@ function calculateChsbGrade(percentage: number): string {
   return "2 (Qoniqarsiz)";
 }
 
-app.post("/api/tests/:id/submit", (req, res) => {
+app.post("/api/tests/:id/submit", async (req, res) => {
   const { id } = req.params;
-  const { userId, answers, timeSpentSeconds, warningsCount, submittedReason } = req.body;
+  const { userId, answers, timeSpentSeconds, warningsCount, submittedReason, userSnapshot } = req.body || {};
 
-  const test = db.tests.find((t) => t.id === id);
+  const test = db.tests.find((t) => t.id === id || String(t.numericId) === String(id));
   if (!test) {
     return res.status(404).json({ error: "Test topilmadi!" });
   }
 
-  const user = db.users.find((u) => u.id === userId);
+  const user = resolveOrSyncUser(req, userId, userSnapshot);
   if (!user) {
     return res.status(401).json({ error: "Test topshirish uchun tizimga kiring!" });
   }
@@ -9322,9 +9657,6 @@ app.post("/api/tests/:id/submit", (req, res) => {
   const grade = calculateChsbGrade(percentage);
   const isPassed = percentage >= test.passingPercent;
 
-  // STRICT RULE: Points are ONLY awarded on the very first attempt (1-urinish)!
-  // Re-solving a test after already submitting it once awards +0 points.
-  // PAGE 8 RULE: "Agar yulduzcha darajasi oshsa balning miqdori ham 2x 3x davom etadi"
   const priorSubmissionsForTest = db.submissions.filter(
     (s) => s.userId === user.id && s.testId === test.id
   );
@@ -9377,7 +9709,6 @@ app.post("/api/tests/:id/submit", (req, res) => {
   if (isFirstAttempt && addedPoints > 0) {
     user.totalScore += addedPoints;
     user.rating += addedPoints;
-    // Also reward Coins (Tanga) and Stars (Yulduz) on 1st attempt!
     const earnedCoins = Math.max(2, Math.round(addedPoints / 2));
     user.coins = (user.coins || 0) + earnedCoins;
     if (percentage === 100) {
@@ -9389,7 +9720,6 @@ app.post("/api/tests/:id/submit", (req, res) => {
     }
   }
 
-  // If 100% solved, also record in user's purchasedCertificates vault automatically if not yet present
   if (percentage === 100) {
     if (!Array.isArray(user.purchasedCertificates)) {
       user.purchasedCertificates = [];
@@ -9419,8 +9749,31 @@ app.post("/api/tests/:id/submit", (req, res) => {
   }
 
   recalculateRanksAndRoles();
-  void upsertUserSnapshotToSql(user);
+  await Promise.all([
+    upsertPlatformSubmissionToSql(submission),
+    upsertPlatformTestToSql(test),
+    upsertUserSnapshotToSql(user),
+  ]);
   saveDb(true);
+  await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
+
+  if (percentage === 100) {
+    createPlatformNotification({
+      title: `🏆 100% Mukammal Natija — ${test.title}`,
+      text: `Tabriklaymiz! Siz "${test.title}" testini 100% ga yechdingiz va maxsus sertifikat + mukofotga ega bo'ldingiz!`,
+      icon: "🏆",
+      tab: "submissions",
+      userId: user.id,
+    });
+  } else if (isFirstAttempt && isPassed) {
+    createPlatformNotification({
+      title: `✅ Test muvaffaqiyatli topshirildi`,
+      text: `"${test.title}" (${percentage}%) — +${addedPoints} ball hisobingizga qo'shildi.`,
+      icon: "✅",
+      tab: "submissions",
+      userId: user.id,
+    });
+  }
 
   res.status(201).json({
     success: true,
@@ -10982,23 +11335,129 @@ app.post("/api/workspace/gmail/messages/:id/trash", async (req, res) => {
   }
 });
 
+// Helper: Save or update a KITEST QUIZ inside platform db.tests + SQL + notifications + WS
+const saveCustomQuizAsPlatformTest = (customTest: any) => {
+  const quizKey = customTest.quizKey ? String(customTest.quizKey) : "";
+  const rawQuestions = Array.isArray(customTest.questions) ? customTest.questions : [];
+  const normalizedQuestions = rawQuestions.map((q: any, idx: number) => {
+    const opts = Array.isArray(q.options) && q.options.length >= 2
+      ? q.options.map((o: any) => String(o || "").trim()).filter(Boolean)
+      : ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"];
+    const safeOpts = opts.length >= 2 ? opts : ["Variant A", "Variant B"];
+    const corrIdx = Math.min(
+      Math.max(0, Number(q.correctOptionIndex ?? q.correctAnswerIndex ?? 0)),
+      safeOpts.length - 1
+    );
+    return {
+      id: String(q.id || `q_${Date.now()}_${idx}`),
+      text: String(q.text || `${idx + 1}-savol`).trim(),
+      options: safeOpts,
+      correctOptionIndex: corrIdx,
+      explanation: String(q.explanation || "").trim() || undefined,
+      points: Math.max(10, Number(q.points) || 20),
+      imageUrl: typeof q.imageUrl === "string" && q.imageUrl.trim() ? q.imageUrl.trim() : undefined,
+    };
+  });
+
+  const existingIdx = quizKey
+    ? db.tests.findIndex((t: any) => t.quizKey === quizKey || t.id === quizKey)
+    : -1;
+  const totalPoints = normalizedQuestions.reduce((acc: number, q: any) => acc + (Number(q.points) || 20), 0);
+  const authorUser = customTest.authorId
+    ? db.users.find((u) => u.id === String(customTest.authorId))
+    : null;
+
+  let savedTest: StoredTest;
+  if (existingIdx >= 0) {
+    const prev = db.tests[existingIdx];
+    savedTest = {
+      ...prev,
+      title: String(customTest.title || prev.title),
+      subject: String(customTest.subject || prev.subject || "Umumiy fanlar"),
+      difficulty: (customTest.difficulty || prev.difficulty || "O'rta") as Difficulty,
+      description: String(customTest.description || prev.description || "KITEST QUIZ viktorinasi"),
+      questions: normalizedQuestions,
+      totalPoints,
+      durationMinutes: Math.max(5, Math.min(90, normalizedQuestions.length * 2)),
+      quizKey: quizKey || (prev as any).quizKey,
+    } as any;
+    db.tests[existingIdx] = savedTest;
+  } else {
+    const nextNumericId =
+      db.tests.reduce((max, t) => Math.max(max, Number(t.numericId) || 0), 0) + 1;
+    const paddedId = String(nextNumericId).padStart(4, "0");
+    savedTest = {
+      id: String(customTest.id || paddedId),
+      numericId: Number(customTest.numericId || nextNumericId),
+      title: String(customTest.title || "KITEST QUIZ Testi"),
+      subject: String(customTest.subject || "Umumiy fanlar"),
+      difficulty: (customTest.difficulty || "O'rta") as Difficulty,
+      description: String(customTest.description || "KITEST QUIZ viktorinasi va test to'plami"),
+      authorName: String(customTest.authorName || authorUser?.name || "KITEST O'qituvchi"),
+      authorEmail: String(customTest.authorEmail || authorUser?.email || ADMIN_EMAIL),
+      durationMinutes: Math.max(5, Math.min(90, normalizedQuestions.length * 2)),
+      passingPercent: 60,
+      totalPoints,
+      acceptanceRate: 100,
+      submissionsCount: 0,
+      shuffleQuestions: false,
+      showExplanations: true,
+      questions: normalizedQuestions,
+      createdAt: new Date().toISOString(),
+      ...(quizKey ? { quizKey } : {}),
+    } as any;
+    db.tests.unshift(savedTest);
+  }
+
+  void upsertPlatformTestToSql(savedTest);
+  saveDb(true);
+  broadcastWs({ type: "tests:updated", tests: db.tests });
+  createPlatformNotification({
+    title: "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
+    text: `"${savedTest.title}" (${savedTest.subject} · ${savedTest.questions.length} savol) endi Testlar va KITEST QUIZ da mavjud.`,
+    icon: "🎮",
+    tab: "tests_list",
+  });
+  return savedTest;
+};
+
+const awardUserQuizBonusToDb = (
+  userId: string,
+  bonusPoints: number,
+  reasonTitle: string
+) => {
+  const target = db.users.find(
+    (u) => u.id === String(userId) || u.username.toLowerCase() === String(userId).toLowerCase()
+  );
+  if (!target) return null;
+  const pts = Math.max(1, Math.round(Number(bonusPoints) || 10));
+  target.totalScore = (target.totalScore || 0) + pts;
+  target.rating = (target.rating || 0) + pts;
+  target.solvedCount = (target.solvedCount || 0) + 1;
+  recalculateRanksAndRoles();
+  void upsertUserSnapshotToSql(target);
+  saveDb(true);
+  const allSanitized = db.users.map(sanitizeUser);
+  broadcastWs({ type: "users:updated", users: allSanitized });
+  createPlatformNotification({
+    title: `🏆 +${pts} Ball Qo'shildi!`,
+    text: `${reasonTitle} muvaffaqiyatli yakunlandi — hisobingizga +${pts} ball qo'shildi (Jami: ${target.totalScore} ball)!`,
+    icon: "🏆",
+    tab: "kitest_lite",
+    userId: target.id,
+  });
+  return sanitizeUser(target);
+};
+
 // Mount KITEST LITE Live Kahoot-Style Room Engine
 app.use(
   "/api/kitest-lite",
   createKitestLiteRouter({
     getAppUsers: () => db.users,
     getAppTests: () => db.tests,
-    saveCustomTestToDb: (customTest: any) => {
-      const nextNumericId =
-        db.tests.reduce((max, t) => Math.max(max, Number(t.numericId) || 0), 0) + 1;
-      const paddedId = String(nextNumericId).padStart(4, "0");
-      db.tests.push({
-        ...customTest,
-        id: customTest.id || paddedId,
-        numericId: customTest.numericId || nextNumericId,
-      });
-      saveDb(true);
-    },
+    saveCustomTestToDb: saveCustomQuizAsPlatformTest,
+    awardUserQuizBonus: awardUserQuizBonusToDb,
+    createNotification: createPlatformNotification,
     getActiveSessions: () => activeUserSessions,
     verifyAdminSession: (token?: string) => verifyAdminSessionToken(token),
     broadcastWs,
@@ -11378,6 +11837,19 @@ app.delete("/api/ai-apps/:id", async (req, res) => {
 app.use(
   "/api",
   createKitestAiRouter({
+    getGeminiClient,
+    getAppUsers: () => db.users,
+    getActiveSessions: () => activeUserSessions,
+    verifyAdminSession: (req) => isValidAdminSession(req),
+    adminEmail: ADMIN_EMAIL,
+    saveCustomTestToDb: saveCustomQuizAsPlatformTest,
+  })
+);
+
+// Mount Infinite AI Memory Core Router (External Supabase + Cloud SQL pgvector, Hybrid Search, Backup/Restore)
+app.use(
+  "/api",
+  createMemoryCoreRouter({
     getGeminiClient,
     getAppUsers: () => db.users,
     getActiveSessions: () => activeUserSessions,

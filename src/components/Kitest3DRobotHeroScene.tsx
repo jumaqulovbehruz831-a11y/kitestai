@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, useMotionValue, useSpring, useTransform } from 'motion/react';
 import { Trophy, ArrowRight, Play, Sparkles, BookOpen } from 'lucide-react';
 import { NavTab } from './Navbar';
+import { KitestAiEmblemMark } from './KitestAiEmblem';
 
 interface Kitest3DRobotHeroSceneProps {
   onNavigateTab: (tab: NavTab) => void;
@@ -520,10 +521,8 @@ export const Kitest3DRobotHeroScene: React.FC<Kitest3DRobotHeroSceneProps> = ({
           {/* Tablet Top Header Bar */}
           <div className="flex items-center justify-between border-b border-cyan-500/20 pb-2.5 mb-3">
             <div className="flex items-center gap-1.5">
-              <div className="w-5 h-5 rounded-md bg-gradient-to-tr from-purple-600 to-cyan-400 p-0.5 flex items-center justify-center">
-                <span className="font-black text-[10px] text-white">K</span>
-              </div>
-              <span className="text-[11px] font-black text-white tracking-wider">KITEST<span className="text-cyan-400">AI</span></span>
+              <KitestAiEmblemMark size={20} />
+              <span className="text-[11px] font-black text-white tracking-wider">KITEST<span className="text-amber-400">AI</span></span>
             </div>
 
             <div className="flex items-center gap-1">

@@ -1,7 +1,6 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, ShieldCheck } from 'lucide-react';
-import { KitestGloriousKite } from './KitestKiteLogo';
+import { KitestAiEmblemMark, KitestAnimatedRibbonEmblem } from './KitestAiEmblem';
 
 interface KitestRotatingActionLoaderProps {
   isOpen: boolean;
@@ -26,36 +25,31 @@ export const KitestRotatingActionLoader: React.FC<KitestRotatingActionLoaderProp
         return {
           badge: "Google Cloud & Firebase",
           glow: "from-blue-500 via-sky-400 to-emerald-400",
-          iconColor: "text-sky-400",
           ringColor: "border-sky-500/60 border-t-blue-400 border-r-emerald-400",
         };
       case 'account':
         return {
           badge: "KITEST Shaxsiy Profil",
-          glow: "from-indigo-500 via-purple-500 to-pink-500",
-          iconColor: "text-purple-400",
-          ringColor: "border-purple-500/60 border-t-pink-400 border-r-indigo-400",
+          glow: "from-indigo-500 via-purple-500 to-amber-400",
+          ringColor: "border-purple-500/60 border-t-amber-400 border-r-indigo-400",
         };
       case 'test':
         return {
           badge: "CHSB & Fan Testi",
           glow: "from-emerald-500 via-teal-400 to-sky-400",
-          iconColor: "text-emerald-400",
           ringColor: "border-emerald-500/60 border-t-teal-400 border-r-sky-400",
         };
       case 'ai':
         return {
-          badge: "Gemini AI Intellekt",
-          glow: "from-amber-400 via-rose-500 to-indigo-500",
-          iconColor: "text-amber-400",
-          ringColor: "border-amber-500/60 border-t-rose-400 border-r-indigo-400",
+          badge: "KitestAI Intellekt",
+          glow: "from-amber-400 via-yellow-500 to-indigo-500",
+          ringColor: "border-amber-500/60 border-t-yellow-400 border-r-indigo-400",
         };
       default:
         return {
           badge: "KITEST Tizimi",
-          glow: "from-sky-500 via-indigo-500 to-emerald-400",
-          iconColor: "text-sky-400",
-          ringColor: "border-sky-500/60 border-t-indigo-400 border-r-emerald-400",
+          glow: "from-amber-400 via-sky-500 to-indigo-500",
+          ringColor: "border-amber-400/60 border-t-sky-400 border-r-indigo-400",
         };
     }
   };
@@ -73,7 +67,7 @@ export const KitestRotatingActionLoader: React.FC<KitestRotatingActionLoaderProp
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.9, y: -10 }}
           transition={{ type: 'spring', damping: 22, stiffness: 320 }}
-          className="relative max-w-sm w-full p-8 rounded-3xl bg-slate-900/95 border border-white/15 shadow-2xl shadow-sky-500/10 text-center overflow-hidden flex flex-col items-center"
+          className="relative max-w-sm w-full p-8 rounded-3xl bg-slate-900/95 border border-amber-400/25 shadow-2xl shadow-amber-500/10 text-center overflow-hidden flex flex-col items-center"
         >
           {/* Ambient Glowing Background Aura */}
           <div
@@ -84,8 +78,8 @@ export const KitestRotatingActionLoader: React.FC<KitestRotatingActionLoaderProp
           />
 
           {/* Badge */}
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-[11px] font-mono text-slate-300 mb-6">
-            <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-spin" />
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-amber-400/25 text-[11px] font-mono text-amber-200 mb-6">
+            <KitestAiEmblemMark size={16} />
             <span>{details.badge}</span>
           </div>
 
@@ -102,18 +96,16 @@ export const KitestRotatingActionLoader: React.FC<KitestRotatingActionLoaderProp
             <motion.div
               animate={{ rotate: -360 }}
               transition={{ repeat: Infinity, duration: 4.5, ease: 'linear' }}
-              className="absolute inset-2 rounded-full border border-dotted border-white/30"
+              className="absolute inset-2 rounded-full border border-dotted border-amber-300/35"
             />
 
-            {/* Orbiting Satellite Kites & Sparkles */}
+            {/* Orbiting Gold Dot Nodes */}
             <motion.div
               animate={{ rotate: 360 }}
               transition={{ repeat: Infinity, duration: 2.2, ease: 'linear' }}
               className="absolute inset-0 flex items-start justify-center"
             >
-              <div className="w-5 h-5 -mt-2.5 rounded-full bg-gradient-to-r from-sky-400 to-indigo-500 shadow-lg shadow-sky-400/80 flex items-center justify-center text-[10px]">
-                🪁
-              </div>
+              <div className="w-3.5 h-3.5 -mt-1.5 rounded-full bg-gradient-to-r from-amber-300 to-yellow-500 shadow-lg shadow-amber-400/80" />
             </motion.div>
 
             <motion.div
@@ -121,19 +113,13 @@ export const KitestRotatingActionLoader: React.FC<KitestRotatingActionLoaderProp
               transition={{ repeat: Infinity, duration: 3.5, ease: 'linear' }}
               className="absolute inset-0 flex items-end justify-center"
             >
-              <div className="w-4 h-4 -mb-2 rounded-full bg-amber-400 shadow-md shadow-amber-400/80 flex items-center justify-center text-[9px]">
-                ✨
-              </div>
+              <div className="w-2.5 h-2.5 -mb-1 rounded-full bg-sky-400 shadow-md shadow-sky-400/80" />
             </motion.div>
 
-            {/* Center Pulsing Kite Logo */}
-            <motion.div
-              animate={{ scale: [0.94, 1.06, 0.94] }}
-              transition={{ repeat: Infinity, duration: 1.8, ease: 'easeInOut' }}
-              className="relative z-10 w-20 h-20 rounded-2xl bg-slate-950/90 border border-white/15 flex items-center justify-center shadow-inner overflow-hidden"
-            >
-              <KitestGloriousKite className="w-16 h-16 transform scale-90" />
-            </motion.div>
+            {/* Center Animated Gold Ribbon Logo */}
+            <div className="relative z-10 w-24 h-24 rounded-2xl bg-slate-950/90 border border-amber-400/35 flex items-center justify-center shadow-inner overflow-hidden">
+              <KitestAnimatedRibbonEmblem size={66} loop />
+            </div>
           </div>
 
           {/* Action Texts */}

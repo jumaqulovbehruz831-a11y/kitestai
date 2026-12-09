@@ -18,16 +18,19 @@ import {
   Gamepad2,
   Loader2,
   Megaphone,
+  Moon,
   Pin,
   Play,
   Plus,
   Send,
-  Sparkles,
+  Sun,
   Trash2,
   Trophy,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { KitestAiEmblemMark } from './KitestAiEmblem';
 
 import heroAcademyImg from '../assets/images/mohirdev_hero_learning_1795275931110.jpg';
 import aiWorkspaceImg from '../assets/images/mohirdev_ai_workspace_1795275930710.jpg';
@@ -57,6 +60,14 @@ interface HomeViewProps {
   onRefreshState?: () => void;
   onOpenAiDrawer?: () => void;
   kitestBotUrl?: string;
+  theme?: 'dark' | 'light';
+  onToggleTheme?: () => void;
+  onOpenInviteModal?: (opts?: {
+    defaultType?: 'quiz' | 'duel' | 'majlis' | 'kitestgram' | 'test' | 'trade' | 'custom';
+    pin?: string;
+    testId?: string;
+    testTitle?: string;
+  }) => void;
 }
 
 export interface AnnouncementItem {
@@ -86,6 +97,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenCertificatesStore,
   onOpenAiDrawer,
   kitestBotUrl,
+  theme = 'light',
+  onToggleTheme,
+  onOpenInviteModal,
 }) => {
   const [announcementCategory, setAnnouncementCategory] = useState<
     'all' | 'olimpiada' | 'coding' | 'yangilik'
@@ -393,9 +407,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <p className="text-xs font-semibold text-blue-600 dark:text-sky-400">
-              Shaxsiy ta&apos;lim kabineti
-            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <p className="text-xs font-semibold text-blue-600 dark:text-sky-400">
+                Shaxsiy ta&apos;lim kabineti
+              </p>
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                  title={theme === 'light' ? 'Tungi rejimga o‘tish' : 'Kunduzgi rejimga o‘tish'}
+                >
+                  {theme === 'light' ? (
+                    <>
+                      <Sun className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Kunduzgi rejim</span>
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Tungi rejim</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Assalomu alaykum, {displayName}!
             </h1>
@@ -405,7 +441,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('problems')}
@@ -420,11 +456,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onClick={() =>
                 onOpenAiDrawer ? onOpenAiDrawer() : onNavigate('gemini_ai')
               }
-              className="px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-sm font-semibold border border-slate-200 dark:border-slate-700 flex items-center gap-2 transition-colors cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-sm font-semibold border border-slate-200 dark:border-slate-700 flex items-center gap-2 transition-colors cursor-pointer"
             >
-              <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+              <KitestAiEmblemMark size={18} />
               <span>AI Ustoz</span>
             </button>
+
+            {onOpenInviteModal && (
+              <button
+                type="button"
+                onClick={() => onOpenInviteModal({ defaultType: 'quiz' })}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer shadow-xs"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Chaqirish</span>
+              </button>
+            )}
           </div>
         </div>
 

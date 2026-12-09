@@ -7,7 +7,6 @@ import {
   ArrowUp,
   ArrowDown,
   Award,
-  Bot,
   Check,
   CheckCircle2,
   Clock,
@@ -39,9 +38,16 @@ import {
   BarChart3,
   Swords,
   Star,
+  UserPlus,
+  XCircle,
 } from 'lucide-react';
 import { User, TestItem } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
+import { KitestAiEmblemMark, KitestAnimatedRibbonEmblem } from './KitestAiEmblem';
+
+const KitestAiModeIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <KitestAiEmblemMark size={20} className={className} />
+);
 import quizMathImg from '../assets/images/quiz_math_geometry_1795964414463.jpg';
 import quizScienceImg from '../assets/images/quiz_science_physics_1795964414202.jpg';
 import quizCodingImg from '../assets/images/quiz_coding_logic_1795964415103.jpg';
@@ -189,11 +195,21 @@ interface KitestLiteViewProps {
     questions?: any[];
     launchPin?: string;
   } | null;
+  launchTestPreset?: {
+    test: TestItem;
+    mode: 'solo' | 'bots' | 'live' | 'minigame';
+  } | null;
   onConsumeAiDraft?: () => void;
+  onConsumeLaunchTestPreset?: () => void;
   onExit: () => void;
   onRequireLogin: () => void;
   onOpenPremium: () => void;
   onRefreshState?: () => void;
+  onUserUpdated?: (user: User) => void;
+  onOpenInviteModal?: (opts?: {
+    defaultType?: 'quiz' | 'duel' | 'majlis' | 'kitestgram' | 'test' | 'trade' | 'custom';
+    pin?: string;
+  }) => void;
 }
 
 type QuizScreen =
@@ -202,6 +218,7 @@ type QuizScreen =
   | 'create'
   | 'join_pin'
   | 'solo_play'
+  | 'bonus_game'
   | 'tournaments'
   | 'leaderboard'
   | 'my_games'
@@ -269,29 +286,48 @@ const QUESTION_TYPE_LABELS: Record<QuizQuestionType, string> = {
   sequence: 'Ketma-ketlikni tartiblash',
 };
 
+let sharedLiteAudioCtx: AudioContext | null = null;
+function getSharedLiteAudioCtx(): AudioContext | null {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedLiteAudioCtx || sharedLiteAudioCtx.state === 'closed') {
+      sharedLiteAudioCtx = new AudioCtx();
+    }
+    if (sharedLiteAudioCtx.state === 'suspended') {
+      void sharedLiteAudioCtx.resume().catch(() => {});
+    }
+    return sharedLiteAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
 function playLiteChime(
-  kind: 'tick' | 'start' | 'correct' | 'wrong' | 'win',
+  kind: 'tick' | 'urgent' | 'start' | 'lock' | 'correct' | 'wrong' | 'win',
   enabled: boolean
 ) {
   if (!enabled) return;
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ac = new AudioCtx();
+    const ac = getSharedLiteAudioCtx();
+    if (!ac) return;
     const notes: Record<string, number[]> = {
-      tick: [520],
+      tick: [620],
+      urgent: [880, 1046],
+      lock: [440, 587],
       start: [523, 659, 784, 1046],
-      correct: [587, 880],
-      wrong: [260, 190],
-      win: [523, 659, 784, 1046, 1318],
+      correct: [587, 784, 1046],
+      wrong: [260, 195],
+      win: [523, 659, 784, 1046, 1318, 1568],
     };
     (notes[kind] || [440]).forEach((freq, i) => {
       const osc = ac.createOscillator();
       const gain = ac.createGain();
-      osc.type = kind === 'wrong' ? 'sawtooth' : 'triangle';
+      osc.type = kind === 'wrong' ? 'sawtooth' : kind === 'urgent' ? 'square' : 'triangle';
       osc.frequency.value = freq;
-      const t0 = ac.currentTime + i * 0.09;
-      gain.gain.setValueAtTime(0.1, t0);
+      const stepDur = kind === 'urgent' ? 0.06 : 0.09;
+      const t0 = ac.currentTime + i * stepDur;
+      gain.gain.setValueAtTime(kind === 'urgent' ? 0.06 : 0.09, t0);
       gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
       osc.connect(gain);
       gain.connect(ac.destination);
@@ -307,9 +343,14 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   initialPin = '',
   initialRole = 'portal',
   aiDraft = null,
+  launchTestPreset = null,
   onConsumeAiDraft,
+  onConsumeLaunchTestPreset,
   onExit,
   onRequireLogin,
+  onRefreshState,
+  onUserUpdated,
+  onOpenInviteModal,
 }) => {
   const isGuestMode = !currentUser || Boolean(currentUser.isIncognito);
   const [screen, setScreen] = useState<QuizScreen>(() => {
@@ -318,6 +359,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     return 'hub';
   });
   const [browseHint, setBrowseHint] = useState<'all' | 'live' | 'solo'>('all');
+  const [browseSearch, setBrowseSearch] = useState('');
   const [soundOn, setSoundOn] = useState(true);
 
   useEffect(() => {
@@ -449,11 +491,30 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     pointsEarned: number;
     correctText: string;
     explanation?: string;
+    totalScore: number;
+    streak: number;
+    selectedIdx?: number;
+    correctIdx?: number;
   } | null>(null);
+  const [soloCountdown, setSoloCountdown] = useState<number>(0);
+  const [soloScoreTotal, setSoloScoreTotal] = useState<number>(0);
+  const [soloStreak, setSoloStreak] = useState<number>(0);
   const [soloMultiSel, setSoloMultiSel] = useState<number[]>([]);
   const [soloSeqSel, setSoloSeqSel] = useState<string[]>([]);
   const [soloResult, setSoloResult] = useState<any | null>(null);
   const [soloSubmitting, setSoloSubmitting] = useState(false);
+  const [soloSessionId, setSoloSessionId] = useState<string>('');
+
+  // Standalone Kahoot Bonus Mini-Game State (+10 ball)
+  const [bonusGameTitle, setBonusGameTitle] = useState<string>('Kahoot Bonus Arena');
+  const [bonusGameTimeLeft, setBonusGameTimeLeft] = useState<number>(10);
+  const [bonusGameScore, setBonusGameScore] = useState<number>(0);
+  const [bonusGameTargets, setBonusGameTargets] = useState<
+    Array<{ id: number; x: number; y: number; points: number; icon: string; color: string }>
+  >([]);
+  const [bonusGameClaimKey, setBonusGameClaimKey] = useState<string>('');
+  const [bonusGameResult, setBonusGameResult] = useState<any | null>(null);
+  const [bonusGameBusy, setBonusGameBusy] = useState<boolean>(false);
 
   // Report Modal
   const [reportModalOpen, setReportModalOpen] = useState(false);
@@ -596,14 +657,66 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     }
   }, [activeRoom?.currentQuestionIndex, activeRoom?.status]);
 
+  // Continuous Kahoot-style rhythmic background pulse during Lobby, Live Question & Solo Play
+  useEffect(() => {
+    if (!soundOn) return;
+    const isLobbyGroove = screen === 'live_room' && activeRoom?.status === 'lobby';
+    const isQuestionGroove =
+      (screen === 'live_room' && activeRoom?.status === 'question' && !answerFeedback) ||
+      (screen === 'solo_play' && Boolean(soloQuiz) && soloCountdown === 0 && !soloStepFeedback && !soloResult);
+    if (!isLobbyGroove && !isQuestionGroove) return;
+
+    const grooveNotes = isLobbyGroove
+      ? [261.6, 329.6, 392.0, 329.6, 293.7, 349.2, 440.0, 392.0]
+      : [329.6, 392.0, 440.0, 523.3, 440.0, 392.0, 349.2, 392.0];
+    let step = 0;
+    const beatMs = isLobbyGroove ? 420 : 280;
+
+    const iv = setInterval(() => {
+      try {
+        const ac = getSharedLiteAudioCtx();
+        if (!ac) return;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = isLobbyGroove ? 'sine' : 'triangle';
+        osc.frequency.value = grooveNotes[step % grooveNotes.length];
+        step += 1;
+        const now = ac.currentTime;
+        gain.gain.setValueAtTime(0.025, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      } catch {}
+    }, beatMs);
+
+    return () => clearInterval(iv);
+  }, [
+    soundOn,
+    screen,
+    activeRoom?.status,
+    answerFeedback,
+    soloQuiz,
+    soloCountdown,
+    soloStepFeedback,
+    soloResult,
+  ]);
+
   // Live countdown (3-2-1) and Question Timer
   useEffect(() => {
     if (!activeRoom) return;
     if (activeRoom.status === 'countdown') {
       setCountdownNum(3);
-      playLiteChime('start', soundOn);
-      const t1 = setTimeout(() => setCountdownNum(2), 1000);
-      const t2 = setTimeout(() => setCountdownNum(1), 2000);
+      playLiteChime('tick', soundOn);
+      const t1 = setTimeout(() => {
+        setCountdownNum(2);
+        playLiteChime('tick', soundOn);
+      }, 1000);
+      const t2 = setTimeout(() => {
+        setCountdownNum(1);
+        playLiteChime('start', soundOn);
+      }, 2000);
       return () => {
         clearTimeout(t1);
         clearTimeout(t2);
@@ -639,9 +752,22 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     }
     if (activeRoom.status === 'finished') {
       playLiteChime('win', soundOn);
-      confetti({ particleCount: 70, spread: 80, origin: { y: 0.6 } });
+      confetti({ particleCount: 95, spread: 90, origin: { y: 0.55 } });
+      onRefreshState?.();
     }
-  }, [activeRoom?.status, activeRoom?.currentQuestionIndex, currentLiveQ, soundOn]);
+  }, [activeRoom?.status, activeRoom?.currentQuestionIndex, currentLiveQ, soundOn, onRefreshState]);
+
+  // Urgent last-5-seconds tick sound in Live Room
+  useEffect(() => {
+    if (
+      screen === 'live_room' &&
+      activeRoom?.status === 'question' &&
+      timeLeft > 0 &&
+      timeLeft <= 5
+    ) {
+      playLiteChime('urgent', soundOn);
+    }
+  }, [screen, activeRoom?.status, timeLeft, soundOn]);
 
   // Handlers
   const handleVerifyPin = async (e?: React.FormEvent) => {
@@ -804,6 +930,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     orderedItems?: string[];
   }) => {
     if (!activeRoom || !participantKey || answerFeedback) return;
+    playLiteChime('lock', soundOn);
     try {
       const res = await fetch(
         `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/answer`,
@@ -825,7 +952,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           pointsEarned: Number(data.pointsEarned || 0),
           explanation: data.explanation,
         });
-        playLiteChime(data.isCorrect ? 'correct' : 'wrong', soundOn);
         if (data.room) setActiveRoom(data.room);
       }
     } catch {}
@@ -855,7 +981,100 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     } catch {}
   };
 
-  const startSoloQuiz = (quiz: QuizGameRecord, mode: 'solo' | 'bots', tournamentId?: number) => {
+  const convertTestToQuizRecord = useCallback((t: TestItem): QuizGameRecord => {
+    return {
+      quizKey: `test_${t.id}`,
+      creatorAppUserId: t.authorEmail || 'kitest',
+      creatorName: t.authorName || 'KITEST',
+      title: t.title,
+      description: t.description || `${t.subject} bo'yicha test viktorinasi`,
+      subject: t.subject || 'Umumiy',
+      topic: '',
+      coverImageUrl: '',
+      isPublic: true,
+      playsCount: t.totalAttempts || 0,
+      questionsCount: t.questions.length,
+      questions: (t.questions || []).map((q, idx) => ({
+        id: q.id || `tq_${idx}`,
+        questionType: 'multiple_choice' as QuizQuestionType,
+        text: q.text,
+        imageUrl: q.imageUrl || '',
+        options: Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['Variant A', 'Variant B'],
+        correctOptionIndex: Number(q.correctOptionIndex ?? 0),
+        timeLimitSec: 20,
+        points: 1000,
+        explanation: q.explanation || '',
+      })),
+    };
+  }, []);
+
+  const launchPlatformTestRoom = useCallback(
+    async (t: TestItem) => {
+      if (!currentUser) {
+        onRequireLogin();
+        return;
+      }
+      setQuizFormErr('');
+      try {
+        const headers = await getKitestAuthHeaders({
+          'Content-Type': 'application/json',
+        });
+        const res = await fetch('/api/kitest-lite/rooms', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ sourceTestId: t.id, mode: 'live' }),
+        });
+        const d = await res.json();
+        if (res.ok && d.room) {
+          setActiveRoom(d.room);
+          setRoomRole('host');
+          setScreen('live_room');
+          playLiteChime('start', soundOn);
+        } else {
+          setQuizFormErr(d.error || 'Xona ochib bo‘lmadi.');
+        }
+      } catch {
+        setQuizFormErr("Server bilan bog'lanishda xatolik.");
+      }
+    },
+    [currentUser, onRequireLogin, soundOn]
+  );
+
+  const startBonusGame = useCallback(
+    (title: string) => {
+      const targetTemplates = [
+        { icon: '⭐', points: 50, color: 'bg-amber-400 text-slate-950' },
+        { icon: '⚡', points: 45, color: 'bg-[#1368CE] text-white' },
+        { icon: '🔥', points: 40, color: 'bg-[#E21B3C] text-white' },
+        { icon: '💎', points: 60, color: 'bg-[#26890C] text-white' },
+        { icon: '👑', points: 75, color: 'bg-purple-500 text-white' },
+      ];
+      setBonusGameTitle(title || 'Kahoot Bonus Arena');
+      setBonusGameScore(0);
+      setBonusGameTimeLeft(10);
+      setBonusGameResult(null);
+      setBonusGameBusy(false);
+      setBonusGameClaimKey(`bg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+      setBonusGameTargets(
+        Array.from({ length: 6 }, (_, i) => {
+          const tpl = targetTemplates[i % targetTemplates.length];
+          return {
+            id: i + 1,
+            x: 12 + Math.floor(Math.random() * 76),
+            y: 16 + Math.floor(Math.random() * 68),
+            points: tpl.points,
+            icon: tpl.icon,
+            color: tpl.color,
+          };
+        })
+      );
+      setScreen('bonus_game');
+      playLiteChime('start', soundOn);
+    },
+    [soundOn]
+  );
+
+  const startSoloQuiz = useCallback((quiz: QuizGameRecord, mode: 'solo' | 'bots', tournamentId?: number) => {
     setSoloQuiz(quiz);
     setSoloMode(mode);
     setSoloTournamentId(tournamentId);
@@ -863,6 +1082,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     setSoloAnswers([]);
     setSoloResult(null);
     setSoloStepFeedback(null);
+    setSoloScoreTotal(0);
+    setSoloStreak(0);
+    setSoloSessionId(`solo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    setSoloCountdown(3);
+    playLiteChime('tick', soundOn);
     setSoloStartedAt(Date.now());
     setSoloQStartedAt(Date.now());
     const firstQ = quiz.questions[0];
@@ -874,7 +1098,44 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         : []
     );
     setScreen('solo_play');
-  };
+  }, [soundOn]);
+
+  useEffect(() => {
+    if (!launchTestPreset || isGuestMode) return;
+    const { test: presetTest, mode } = launchTestPreset;
+    if (mode === 'live') {
+      void launchPlatformTestRoom(presetTest);
+    } else if (mode === 'minigame') {
+      startBonusGame(presetTest.title);
+    } else {
+      startSoloQuiz(convertTestToQuizRecord(presetTest), mode);
+    }
+    onConsumeLaunchTestPreset?.();
+  }, [
+    launchTestPreset,
+    isGuestMode,
+    launchPlatformTestRoom,
+    startBonusGame,
+    startSoloQuiz,
+    convertTestToQuizRecord,
+    onConsumeLaunchTestPreset,
+  ]);
+
+  // Solo 3-2-1 Get Ready Countdown
+  useEffect(() => {
+    if (screen !== 'solo_play' || soloCountdown <= 0) return;
+    const t = setTimeout(() => {
+      const next = soloCountdown - 1;
+      setSoloCountdown(next);
+      if (next > 0) {
+        playLiteChime('tick', soundOn);
+      } else {
+        playLiteChime('start', soundOn);
+        setSoloQStartedAt(Date.now());
+      }
+    }, 900);
+    return () => clearTimeout(t);
+  }, [screen, soloCountdown, soundOn]);
 
   const advanceSoloQuestion = useCallback(async (answerPayload: {
     optionIndex?: number;
@@ -925,12 +1186,21 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       ? Math.round((currentQ?.points || 1000) * (0.5 + 0.5 * speedRatio))
       : 0;
 
+    const nextTotal = soloScoreTotal + pointsEarned;
+    const nextStreak = isCorrect ? soloStreak + 1 : 0;
+    setSoloScoreTotal(nextTotal);
+    setSoloStreak(nextStreak);
+
     playLiteChime(isCorrect ? 'correct' : 'wrong', soundOn);
     setSoloStepFeedback({
       isCorrect,
       pointsEarned,
       correctText,
       explanation: currentQ?.explanation,
+      totalScore: nextTotal,
+      streak: nextStreak,
+      selectedIdx: answerPayload.optionIndex,
+      correctIdx: currentQ?.correctOptionIndex,
     });
 
     const nextAnswers = [
@@ -943,7 +1213,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     ];
     setSoloAnswers(nextAnswers);
 
-    await new Promise((r) => setTimeout(r, 1350));
+    await new Promise((r) => setTimeout(r, 1750));
     setSoloStepFeedback(null);
 
     const nextIdx = soloQIdx + 1;
@@ -970,6 +1240,8 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         headers,
         body: JSON.stringify({
           quizKey: soloQuiz.quizKey,
+          sourceTestId: soloQuiz.quizKey.startsWith('test_') ? soloQuiz.quizKey.slice(5) : undefined,
+          soloSessionId,
           playerName: currentUser?.name || "Mehmon O'yinchi",
           avatarEmoji: studentAvatar.emoji,
           answers: nextAnswers,
@@ -981,8 +1253,12 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       const data = await res.json();
       if (res.ok) {
         setSoloResult(data);
+        if (data.updatedUser) {
+          onUserUpdated?.(data.updatedUser);
+        }
+        onRefreshState?.();
         playLiteChime('win', soundOn);
-        confetti({ particleCount: 55, spread: 70, origin: { y: 0.6 } });
+        confetti({ particleCount: 85, spread: 85, origin: { y: 0.55 } });
         void loadLeaderboard();
         void loadUserStats();
         void loadTournaments();
@@ -995,21 +1271,85 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     soloStepFeedback,
     soloQIdx,
     soloQStartedAt,
+    soloScoreTotal,
+    soloStreak,
     soloAnswers,
+    soloSessionId,
     soundOn,
     currentUser?.name,
     studentAvatar.emoji,
     soloStartedAt,
     soloMode,
     soloTournamentId,
+    onUserUpdated,
+    onRefreshState,
     loadLeaderboard,
     loadUserStats,
     loadTournaments,
   ]);
 
+  // Standalone Kahoot Bonus Mini-Game countdown & auto-claim
+  useEffect(() => {
+    if (screen !== 'bonus_game' || bonusGameResult) return;
+    if (bonusGameTimeLeft <= 0) {
+      if (bonusGameBusy) return;
+      setBonusGameBusy(true);
+      void (async () => {
+        try {
+          const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+          const res = await fetch('/api/kitest-lite/bonus-game/claim', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              claimKey: bonusGameClaimKey,
+              title: bonusGameTitle,
+              miniScore: bonusGameScore,
+              playerName: currentUser?.name || "O'yinchi",
+              avatarEmoji: studentAvatar.emoji,
+            }),
+          });
+          const data = await res.json();
+          if (res.ok) {
+            setBonusGameResult(data);
+            if (data.updatedUser) {
+              onUserUpdated?.(data.updatedUser);
+            }
+            onRefreshState?.();
+            playLiteChime('win', soundOn);
+            confetti({ particleCount: 95, spread: 90, origin: { y: 0.55 } });
+          }
+        } catch {}
+        setBonusGameBusy(false);
+      })();
+      return;
+    }
+    const t = setTimeout(() => setBonusGameTimeLeft((p) => Math.max(0, p - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [
+    screen,
+    bonusGameResult,
+    bonusGameTimeLeft,
+    bonusGameBusy,
+    bonusGameClaimKey,
+    bonusGameTitle,
+    bonusGameScore,
+    currentUser?.name,
+    studentAvatar.emoji,
+    onUserUpdated,
+    onRefreshState,
+    soundOn,
+  ]);
+
   // Solo question live countdown timer
   useEffect(() => {
-    if (screen !== 'solo_play' || !soloQuiz || soloResult || soloStepFeedback || soloSubmitting) {
+    if (
+      screen !== 'solo_play' ||
+      !soloQuiz ||
+      soloCountdown > 0 ||
+      soloResult ||
+      soloStepFeedback ||
+      soloSubmitting
+    ) {
       return;
     }
     const q = soloQuiz.questions[soloQIdx];
@@ -1018,16 +1358,21 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       void advanceSoloQuestion({ optionIndex: -1 });
       return;
     }
+    if (soloTimeLeft <= 5) {
+      playLiteChime('urgent', soundOn);
+    }
     const t = setTimeout(() => setSoloTimeLeft((p) => Math.max(0, p - 1)), 1000);
     return () => clearTimeout(t);
   }, [
     screen,
     soloQuiz,
+    soloCountdown,
     soloQIdx,
     soloResult,
     soloStepFeedback,
     soloSubmitting,
     soloTimeLeft,
+    soundOn,
     advanceSoloQuestion,
   ]);
 
@@ -1037,9 +1382,68 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       onRequireLogin();
       return;
     }
-    setSavingQuiz(true);
     setQuizFormErr('');
     setQuizFormMsg('');
+
+    const cleanTitle = qTitle.trim();
+    if (!cleanTitle) {
+      setQuizFormErr("Iltimos, o'yin nomini kiriting!");
+      return;
+    }
+
+    const preparedQuestions: LiteQuestion[] = [];
+    for (let i = 0; i < qItems.length; i++) {
+      const q = qItems[i];
+      const qType = q.questionType || 'multiple_choice';
+      if (!String(q.text || '').trim()) {
+        setQuizFormErr(`${i + 1}-savol matnini kiriting!`);
+        return;
+      }
+      if (qType === 'sequence') {
+        const seq = (q.sequenceItems || q.options || [])
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        if (seq.length < 2) {
+          setQuizFormErr(`${i + 1}-savolda ketma-ketlik uchun kamida 2 ta element kiriting!`);
+          return;
+        }
+        preparedQuestions.push({
+          ...q,
+          questionType: 'sequence',
+          options: seq,
+          sequenceItems: seq,
+        });
+      } else if (qType === 'true_false') {
+        const tfOpts = [
+          String(q.options?.[0] || '').trim() || "Ha (To'g'ri)",
+          String(q.options?.[1] || '').trim() || "Yo'q (Noto'g'ri)",
+        ];
+        preparedQuestions.push({
+          ...q,
+          questionType: 'true_false',
+          options: tfOpts,
+          correctOptionIndex: q.correctOptionIndex === 1 ? 1 : 0,
+        });
+      } else {
+        const opts = (q.options || []).map((o) => String(o || '').trim()).filter(Boolean);
+        if (opts.length < 2) {
+          setQuizFormErr(`${i + 1}-savolda kamida 2 ta javob variantini kiriting!`);
+          return;
+        }
+        const safeCorrect = Math.min(Math.max(0, Number(q.correctOptionIndex) || 0), opts.length - 1);
+        const safeMulti = Array.isArray(q.correctOptionIndices)
+          ? q.correctOptionIndices.filter((idx) => idx >= 0 && idx < opts.length)
+          : [safeCorrect];
+        preparedQuestions.push({
+          ...q,
+          options: opts,
+          correctOptionIndex: safeCorrect,
+          correctOptionIndices: safeMulti.length > 0 ? safeMulti : [safeCorrect],
+        });
+      }
+    }
+
+    setSavingQuiz(true);
     try {
       const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/kitest-lite/quizzes', {
@@ -1047,22 +1451,26 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         headers,
         body: JSON.stringify({
           quizKey: editingQuizKey || undefined,
-          title: qTitle.trim(),
+          title: cleanTitle,
           description: qDesc.trim(),
-          subject: qSubject.trim(),
+          subject: qSubject.trim() || 'Umumiy',
           topic: qTopic.trim(),
           coverImageUrl: qCoverUrl.trim(),
           isPublic: qIsPublic,
-          questions: qItems,
+          questions: preparedQuestions,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         setQuizFormErr(data.error || 'Saqlashda xatolik.');
       } else {
-        setQuizFormMsg('Viktorina doimiy bazaga muvaffaqiyatli saqlandi!');
+        setQuizFormMsg(
+          data.message || "Viktorina hamda Testlar bo'limiga muvaffaqiyatli saqlandi!"
+        );
         setEditingQuizKey(data.quizKey);
         await loadQuizzes();
+        onRefreshState?.();
+        playLiteChime('correct', soundOn);
       }
     } catch {
       setQuizFormErr("Server bilan bog'lanishda xatolik.");
@@ -1274,7 +1682,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       id: 'browse',
       title: "Yakka tartibda o'ynash",
       desc: "O'zingiz yoki AI botlarga qarshi mashq qiling",
-      icon: Bot,
+      icon: KitestAiModeIcon,
       accent: 'from-emerald-600 to-teal-600',
       onClick: () => {
         setBrowseHint('solo');
@@ -1409,8 +1817,8 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           <div className="space-y-6">
             <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] flex flex-col lg:flex-row lg:items-center justify-between gap-6">
               <div className="space-y-2 max-w-2xl">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] text-xs font-black uppercase tracking-wider">
-                  <Sparkles className="w-3.5 h-3.5" />
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] text-xs font-black uppercase tracking-wider">
+                  <KitestAiEmblemMark size={16} />
                   <span>KITEST QUIZ · KAHOOT ARENA</span>
                 </div>
                 <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-slate-900">
@@ -1474,24 +1882,35 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           </div>
         )}
 
-        {/* 2. BROWSE QUIZZES (O'YNASH / DO'STLAR / YAKKA / BOTLAR) */}
+        {/* 2. BROWSE QUIZZES & PLATFORM TESTS (O'YNASH / DO'STLAR / YAKKA / BOTLAR) */}
         {screen === 'browse' && (
-          <div className="space-y-5">
+          <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-xl font-black">Mavjud Viktorinalar ({quizzes.length})</h2>
-                <p className="text-xs text-slate-400">
-                  Har bir o&apos;yinni do&apos;stlar bilan jonli xonada, yakka tartibda yoki AI botlarga qarshi o&apos;ynang.
+                <h2 className="text-xl font-black">
+                  Mavjud Viktorinalar ({quizzes.length}) va Platforma Testlari ({tests.length})
+                </h2>
+                <p className="text-xs text-purple-200">
+                  Har bir viktorina yoki testni do&apos;stlar bilan jonli xonada, yakka tartibda yoki AI botlarga qarshi o&apos;ynang (+10 ball).
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void loadQuizzes()}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingQuizzes ? 'animate-spin' : ''}`} />
-                <span>Yangilash</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={browseSearch}
+                  onChange={(e) => setBrowseSearch(e.target.value)}
+                  placeholder="Viktorina yoki test qidirish..."
+                  className="px-3.5 py-2 rounded-xl bg-[#0e1429] border border-slate-700 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void loadQuizzes()}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingQuizzes ? 'animate-spin' : ''}`} />
+                  <span>Yangilash</span>
+                </button>
+              </div>
             </div>
 
             {quizFormErr && (
@@ -1501,123 +1920,139 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {quizzes.map((q) => (
-                <div
-                  key={q.quizKey}
-                  className="rounded-2xl bg-[#0e1429] border border-slate-800 overflow-hidden flex flex-col"
-                >
-                  <div className="h-32 bg-gradient-to-r from-violet-900/60 to-blue-900/60 relative overflow-hidden">
-                    <img
-                      src={q.coverImageUrl || resolveQuestionVisual(q.questions[0] || {}, q.subject, 0)}
-                      alt={q.title}
-                      className="w-full h-full object-cover opacity-70"
-                    />
-                    <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between text-xs font-bold">
-                      <span className="bg-black/60 px-2.5 py-1 rounded-lg">{q.subject}</span>
-                      <span className="bg-black/60 px-2.5 py-1 rounded-lg font-mono">
-                        {q.questionsCount || q.questions.length} savol
-                      </span>
-                    </div>
-                  </div>
-                  <div className="p-4 flex-1 flex flex-col justify-between gap-4">
-                    <div>
-                      <h3 className="text-base font-extrabold text-white">{q.title}</h3>
-                      <p className="text-xs text-slate-400 mt-1 line-clamp-2">
-                        {q.description || 'Interaktiv viktorina'}
-                      </p>
-                      <div className="text-[11px] text-slate-500 mt-2">
-                        Muallif: {q.creatorName} · {q.playsCount} marta o&apos;ynalgan
+              {quizzes
+                .filter((q) => {
+                  const s = browseSearch.trim().toLowerCase();
+                  if (!s) return true;
+                  return (
+                    q.title.toLowerCase().includes(s) ||
+                    q.subject.toLowerCase().includes(s)
+                  );
+                })
+                .map((q) => (
+                  <div
+                    key={q.quizKey}
+                    className="rounded-2xl bg-[#0e1429] border border-slate-800 overflow-hidden flex flex-col"
+                  >
+                    <div className="h-32 bg-gradient-to-r from-violet-900/60 to-blue-900/60 relative overflow-hidden">
+                      <img
+                        src={q.coverImageUrl || resolveQuestionVisual(q.questions[0] || {}, q.subject, 0)}
+                        alt={q.title}
+                        className="w-full h-full object-cover opacity-70"
+                      />
+                      <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between text-xs font-bold">
+                        <span className="bg-black/60 px-2.5 py-1 rounded-lg">{q.subject}</span>
+                        <span className="bg-black/60 px-2.5 py-1 rounded-lg font-mono">
+                          {q.questionsCount || q.questions.length} savol
+                        </span>
                       </div>
                     </div>
-
-                    <div className="grid grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleLaunchQuizRoom(q.quizKey)}
-                        className={`py-2 px-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer ${
-                          browseHint === 'live' ? 'ring-2 ring-amber-300' : ''
-                        }`}
-                      >
-                        Jonli Xona
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => startSoloQuiz(q, 'solo')}
-                        className={`py-2 px-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer ${
-                          browseHint === 'solo' ? 'ring-2 ring-emerald-300' : ''
-                        }`}
-                      >
-                        Yakka
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => startSoloQuiz(q, 'bots')}
-                        className={`py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer ${
-                          browseHint === 'solo' ? 'ring-2 ring-emerald-300' : ''
-                        }`}
-                      >
-                        AI Botlar
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Existing Platform Tests Quick Launch */}
-            {tests.length > 0 && (
-              <div className="pt-4 border-t border-slate-800 space-y-3">
-                <h3 className="text-sm font-bold text-slate-300">
-                  Platformadagi Mavjud Testlardan Jonli Xona Ochish
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {tests.slice(0, 6).map((t) => (
-                    <div
-                      key={t.id}
-                      className="p-3.5 rounded-xl bg-[#0e1429] border border-slate-800 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold truncate">{t.title}</div>
-                        <div className="text-[11px] text-slate-400">
-                          {t.subject} · {t.questions.length} savol
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-4">
+                      <div>
+                        <h3 className="text-base font-extrabold text-white">{q.title}</h3>
+                        <p className="text-xs text-slate-400 mt-1 line-clamp-2">
+                          {q.description || 'Interaktiv viktorina'}
+                        </p>
+                        <div className="text-[11px] text-slate-500 mt-2">
+                          Muallif: {q.creatorName} · {q.playsCount} marta o&apos;ynalgan
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!currentUser) {
-                            onRequireLogin();
-                            return;
-                          }
-                          setQuizFormErr('');
-                          try {
-                            const headers = await getKitestAuthHeaders({
-                              'Content-Type': 'application/json',
-                            });
-                            const res = await fetch('/api/kitest-lite/rooms', {
-                              method: 'POST',
-                              headers,
-                              body: JSON.stringify({ sourceTestId: t.id, mode: 'live' }),
-                            });
-                            const d = await res.json();
-                            if (res.ok && d.room) {
-                              setActiveRoom(d.room);
-                              setRoomRole('host');
-                              setScreen('live_room');
-                              playLiteChime('start', soundOn);
-                            } else {
-                              setQuizFormErr(d.error || 'Xona ochib bo‘lmadi.');
-                            }
-                          } catch {
-                            setQuizFormErr("Server bilan bog'lanishda xatolik.");
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold shrink-0 cursor-pointer"
-                      >
-                        Ochish
-                      </button>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleLaunchQuizRoom(q.quizKey)}
+                          className={`py-2 px-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer ${
+                            browseHint === 'live' ? 'ring-2 ring-amber-300' : ''
+                          }`}
+                        >
+                          Jonli Xona
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startSoloQuiz(q, 'solo')}
+                          className={`py-2 px-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer ${
+                            browseHint === 'solo' ? 'ring-2 ring-emerald-300' : ''
+                          }`}
+                        >
+                          Yakka
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startSoloQuiz(q, 'bots')}
+                          className={`py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer ${
+                            browseHint === 'solo' ? 'ring-2 ring-emerald-300' : ''
+                          }`}
+                        >
+                          AI Botlar
+                        </button>
+                      </div>
                     </div>
-                  ))}
+                  </div>
+                ))}
+            </div>
+
+            {/* Platform Tests Playable as KITEST QUIZ (Live Room, Solo, AI Bots) */}
+            {tests.length > 0 && (
+              <div className="pt-5 border-t border-white/15 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-black text-white">
+                    Platformadagi Barcha Testlarni Quiz Qilib O&apos;ynash
+                  </h3>
+                  <span className="text-xs text-purple-200 font-mono">
+                    Har bir o&apos;yin +10 ball beradi
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {tests
+                    .filter((t) => {
+                      const s = browseSearch.trim().toLowerCase();
+                      if (!s) return true;
+                      return (
+                        t.title.toLowerCase().includes(s) ||
+                        t.subject.toLowerCase().includes(s)
+                      );
+                    })
+                    .map((t) => (
+                      <div
+                        key={t.id}
+                        className="p-4 rounded-2xl bg-[#0e1429] border border-slate-800 flex flex-col justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-indigo-300">
+                            <span>{t.subject}</span>
+                            <span>{t.questions.length} savol</span>
+                          </div>
+                          <div className="text-sm font-extrabold text-white line-clamp-2">
+                            {t.title}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void launchPlatformTestRoom(t)}
+                            className="py-2 px-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Jonli Xona
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startSoloQuiz(convertTestToQuizRecord(t), 'solo')}
+                            className="py-2 px-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Yakka
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startSoloQuiz(convertTestToQuizRecord(t), 'bots')}
+                            className="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            AI Botlar
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                 </div>
               </div>
             )}
@@ -1646,7 +2081,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <input
                   type="text"
-                  required
                   value={qTitle}
                   onChange={(e) => setQTitle(e.target.value)}
                   placeholder="O'yin nomi *"
@@ -1701,8 +2135,8 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
             {/* AI Question Generator Card */}
             <div className="p-5 rounded-3xl bg-gradient-to-br from-[#161238] to-[#0e1429] border border-violet-500/40 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-violet-400" />
+                <div className="flex items-center gap-2.5">
+                  <KitestAiEmblemMark size={24} />
                   <div>
                     <h3 className="text-sm font-black text-white">AI bilan Savollar Yaratish</h3>
                     <p className="text-[11px] text-slate-400">
@@ -1776,7 +2210,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   onClick={() => void handleAiGenerateQuestions()}
                   className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <Bot className={`w-4 h-4 ${aiGenBusy ? 'animate-spin' : ''}`} />
+                  <KitestAiEmblemMark size={18} className={aiGenBusy ? 'animate-spin' : ''} />
                   <span>{aiGenBusy ? 'AI Yaratmoqda...' : 'AI Savol Yaratish'}</span>
                 </button>
               </div>
@@ -1876,7 +2310,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
 
                     <input
                       type="text"
-                      required
                       value={item.text}
                       onChange={(e) =>
                         setQItems((p) =>
@@ -1944,7 +2377,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                           <input
                             key={sIdx}
                             type="text"
-                            required
                             value={seqVal}
                             onChange={(e) =>
                               setQItems((p) =>
@@ -2002,7 +2434,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                               />
                               <input
                                 type="text"
-                                required={oIdx < 2}
                                 value={opt}
                                 onChange={(e) =>
                                   setQItems((p) =>
@@ -2304,18 +2735,30 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
 
                     {activeRoom.status === 'lobby' && (
                       <>
+                        {onOpenInviteModal && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenInviteModal({ defaultType: 'quiz', pin: activeRoom.pin })
+                            }
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-md"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>Onlaynlarni Chaqirish</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleRoomControl('add_bots')}
                           className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          <Bot className="w-4 h-4" />
+                          <KitestAiEmblemMark size={18} />
                           <span>Test botlar qo&apos;shish</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleRoomControl('start')}
-                          className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                          className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 border-b-[3px] border-emerald-800 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <Play className="w-4 h-4" />
                           <span>Boshlash</span>
@@ -2456,7 +2899,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                           onClick={() => void handleRoomControl('add_bots')}
                           className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Bot className="w-4 h-4" />
+                          <KitestAiEmblemMark size={18} />
                           <span>Mashq uchun AI botlarni qo&apos;shish</span>
                         </button>
                       )}
@@ -2500,34 +2943,48 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               </div>
             )}
 
-            {/* 3-2-1 Countdown */}
+            {/* 3-2-1 Authentic Kahoot Get Ready Splash */}
             {activeRoom.status === 'countdown' && (
-              <div className="py-20 text-center space-y-4">
-                <div className="text-sm font-bold uppercase tracking-widest text-violet-300">
-                  O&apos;yin boshlanmoqda
+              <div className="py-16 sm:py-24 text-center space-y-6 rounded-3xl bg-[#381272]/90 border border-white/15 shadow-2xl">
+                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white text-[#46178f] text-xs font-black uppercase tracking-widest">
+                  <span>Tayyorlaning!</span>
                 </div>
-                <motion.div
-                  key={countdownNum}
-                  initial={{ scale: 0.5, opacity: 0 }}
-                  animate={{ scale: 1.15, opacity: 1 }}
-                  className="text-8xl font-black text-amber-400 font-mono"
-                >
-                  {countdownNum}
-                </motion.div>
+                <h3 className="text-xl sm:text-2xl font-black text-white px-4">
+                  {activeRoom.title}
+                </h3>
+                <div className="relative w-32 h-32 mx-auto flex items-center justify-center">
+                  <div className="absolute inset-0 rounded-3xl bg-white/15 rotate-12 animate-pulse" />
+                  <motion.div
+                    key={countdownNum}
+                    initial={{ scale: 0.4, rotate: -15, opacity: 0 }}
+                    animate={{ scale: 1.15, rotate: 0, opacity: 1 }}
+                    transition={{ type: 'spring', stiffness: 260, damping: 16 }}
+                    className="relative text-8xl font-black text-amber-300 font-mono drop-shadow-xl"
+                  >
+                    {countdownNum}
+                  </motion.div>
+                </div>
+                <div className="flex items-center justify-center gap-3 text-xl opacity-80">
+                  <span className="w-8 h-8 rounded-lg bg-[#E21B3C] flex items-center justify-center font-black">▲</span>
+                  <span className="w-8 h-8 rounded-lg bg-[#1368CE] flex items-center justify-center font-black">◆</span>
+                  <span className="w-8 h-8 rounded-lg bg-[#D89E00] flex items-center justify-center font-black">●</span>
+                  <span className="w-8 h-8 rounded-lg bg-[#26890C] flex items-center justify-center font-black">■</span>
+                </div>
               </div>
             )}
 
-            {/* Active Question or Reveal (KAHOOT WHITE QUESTION STAGE) */}
+            {/* Active Question or Reveal (100% KAHOOT FULL-STAGE LAYOUT) */}
             {(activeRoom.status === 'question' || activeRoom.status === 'reveal') && currentLiveQ && (
               <div className="space-y-5">
-                <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-4">
-                  <div className="flex items-center justify-between text-xs font-mono">
+                {/* Full-Width Crisp White Question Banner */}
+                <div className="p-5 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-mono">
                     <span className="px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] font-extrabold">
-                      Savol {activeRoom.currentQuestionIndex + 1} / {activeRoom.questionsCount} ·{' '}
+                      {activeRoom.currentQuestionIndex + 1} / {activeRoom.questionsCount} ·{' '}
                       {QUESTION_TYPE_LABELS[currentLiveQ.questionType || 'multiple_choice']}
                     </span>
-                    <span className="w-12 h-12 rounded-full bg-[#46178f] text-white font-black text-lg flex items-center justify-center tabular-nums shadow-md">
-                      {activeRoom.status === 'reveal' ? '0' : timeLeft}
+                    <span className="px-3 py-1 rounded-lg bg-amber-100 text-amber-900 font-black">
+                      {currentLiveQ.points} ball
                     </span>
                   </div>
 
@@ -2535,49 +2992,98 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                     {currentLiveQ.text}
                   </h3>
 
-                  {(currentLiveQ.imageUrl || currentLiveQ.questionType === 'image_quiz') && (
-                    <img
-                      src={resolveQuestionVisual(
-                        currentLiveQ,
-                        activeRoom.subject,
-                        activeRoom.currentQuestionIndex
-                      )}
-                      alt="Savol rasmi"
-                      className="max-h-64 mx-auto rounded-2xl object-cover border border-slate-200 shadow-sm"
-                    />
-                  )}
-
-                  {(() => {
-                    const vid = getEmbedVideoUrl(currentLiveQ.videoUrl);
-                    if (!vid) return null;
-                    return vid.kind === 'iframe' ? (
-                      <div className="max-w-lg mx-auto aspect-video rounded-2xl overflow-hidden border border-slate-200">
-                        <iframe
-                          src={vid.src}
-                          title="Savol videosi"
-                          className="w-full h-full"
-                          allowFullScreen
-                        />
+                  {/* Kahoot 3-Column Arena: Left Circular Timer · Center Media · Right Live Answers Counter */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center pt-1">
+                    <div className="md:col-span-3 flex flex-col items-center justify-center">
+                      <div
+                        className={`w-20 h-20 rounded-full font-black text-3xl flex items-center justify-center tabular-nums shadow-lg transition-transform ${
+                          activeRoom.status === 'reveal'
+                            ? 'bg-slate-200 text-slate-600'
+                            : timeLeft <= 5
+                            ? 'bg-[#E21B3C] text-white scale-110 animate-pulse'
+                            : 'bg-[#46178f] text-white'
+                        }`}
+                      >
+                        {activeRoom.status === 'reveal' ? '0' : timeLeft}
                       </div>
-                    ) : (
-                      <video
-                        src={vid.src}
-                        controls
-                        className="max-h-64 mx-auto rounded-2xl border border-slate-200"
-                      />
-                    );
-                  })()}
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mt-1.5">
+                        Soniya
+                      </span>
+                    </div>
+
+                    <div className="md:col-span-6 flex items-center justify-center">
+                      {(() => {
+                        const vid = getEmbedVideoUrl(currentLiveQ.videoUrl);
+                        if (vid) {
+                          return vid.kind === 'iframe' ? (
+                            <div className="w-full max-w-md aspect-video rounded-2xl overflow-hidden border border-slate-200 shadow-sm">
+                              <iframe
+                                src={vid.src}
+                                title="Savol videosi"
+                                className="w-full h-full"
+                                allowFullScreen
+                              />
+                            </div>
+                          ) : (
+                            <video
+                              src={vid.src}
+                              controls
+                              className="max-h-56 mx-auto rounded-2xl border border-slate-200"
+                            />
+                          );
+                        }
+                        if (currentLiveQ.imageUrl || currentLiveQ.questionType === 'image_quiz') {
+                          return (
+                            <img
+                              src={resolveQuestionVisual(
+                                currentLiveQ,
+                                activeRoom.subject,
+                                activeRoom.currentQuestionIndex
+                              )}
+                              alt="Savol rasmi"
+                              className="max-h-56 mx-auto rounded-2xl object-cover border border-slate-200 shadow-sm"
+                            />
+                          );
+                        }
+                        return (
+                          <div className="px-6 py-4 rounded-2xl bg-[#46178f]/5 border border-[#46178f]/15 text-center">
+                            <div className="text-xs font-extrabold uppercase tracking-wider text-[#46178f]">
+                              {activeRoom.subject}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              Tezkor va to&apos;g&apos;ri javob ko&apos;proq ball beradi!
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+
+                    <div className="md:col-span-3 flex flex-col items-center justify-center">
+                      <div className="px-5 py-3 rounded-2xl bg-[#46178f]/10 border border-[#46178f]/20 text-center">
+                        <div className="text-2xl font-black font-mono tabular-nums text-[#46178f]">
+                          {activeRoom.answeredCount}
+                        </div>
+                        <div className="text-[11px] font-bold text-slate-600">
+                          / {activeRoom.participants.length} Javoblar
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Question Answer Controls */}
                 {activeRoom.status === 'question' && (
                   <>
                     {roomRole === 'student' && answerFeedback ? (
-                      <div className="p-8 rounded-3xl bg-[#0e1429] border border-indigo-500/40 text-center space-y-2">
-                        <Sparkles className="w-10 h-10 text-amber-400 mx-auto" />
-                        <div className="text-xl font-black text-white">Javobingiz qabul qilindi!</div>
-                        <p className="text-xs text-slate-300">
-                          Barcha o&apos;yinchilar javob berishini kuting ({activeRoom.answeredCount} /{' '}
+                      <div className="p-8 sm:p-10 rounded-3xl bg-[#381272] border-2 border-white/20 text-center space-y-3 shadow-2xl">
+                        <div className="flex justify-center">
+                          <KitestAnimatedRibbonEmblem size={68} />
+                        </div>
+                        <div className="text-2xl font-black text-white">
+                          Javobingiz yuborildi!
+                        </div>
+                        <p className="text-xs sm:text-sm text-purple-200 font-medium">
+                          Daho bo&apos;ldingizmi? Boshqa o&apos;yinchilarni kuting ({activeRoom.answeredCount} /{' '}
                           {activeRoom.participants.length})...
                         </p>
                       </div>
@@ -2633,7 +3139,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                           {currentLiveQ.options.map((opt, idx) => {
                             const style = KAHOOT_OPTIONS_STYLE[idx % 4];
                             const isMulti = currentLiveQ.questionType === 'multi_select';
@@ -2654,12 +3160,14 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                                     void handleStudentSubmitAnswer({ optionIndex: idx });
                                   }
                                 }}
-                                className={`p-5 rounded-2xl ${style.bg} text-white font-black text-left flex items-center justify-between gap-3 shadow-lg transition-transform active:scale-98 cursor-pointer disabled:opacity-80 ${
+                                className={`min-h-[104px] sm:min-h-[120px] p-5 rounded-2xl ${style.bg} border-b-[7px] text-white font-black text-left flex items-center justify-between gap-4 shadow-xl transition-all active:translate-y-1 active:border-b-[2px] cursor-pointer disabled:opacity-80 ${
                                   selected ? 'ring-4 ring-white' : ''
                                 }`}
                               >
-                                <span className="flex items-center gap-3 text-base sm:text-lg">
-                                  <span className="text-2xl opacity-90">{style.shape}</span>
+                                <span className="flex items-center gap-4 text-base sm:text-xl">
+                                  <span className="w-12 h-12 rounded-xl bg-black/20 flex items-center justify-center text-2xl shrink-0">
+                                    {style.shape}
+                                  </span>
                                   <span>{opt}</span>
                                 </span>
                                 {isMulti && selected && <CheckCircle2 className="w-6 h-6 shrink-0" />}
@@ -2950,102 +3458,211 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                     );
                   })}
                 </div>
-                {activeRoom.participants.slice(3, 5).length > 0 && (
-                  <div className="max-w-md mx-auto space-y-2 text-xs">
-                    {activeRoom.participants.slice(3, 5).map((p, idx) => (
+                {activeRoom.participants.length > 0 && (
+                  <div className="max-w-xl mx-auto space-y-2 text-xs text-left">
+                    <div className="text-purple-200 font-bold uppercase tracking-wider text-center">
+                      To&apos;liq Reyting Jadvali ({activeRoom.participants.length} ishtirokchi)
+                    </div>
+                    {activeRoom.participants.map((p, idx) => (
                       <div
                         key={p.participantKey}
-                        className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex justify-between"
+                        className={`p-3 rounded-xl border flex items-center justify-between ${
+                          p.participantKey === participantKey
+                            ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-200'
+                        }`}
                       >
                         <span className="font-bold">
-                          #{idx + 4} {p.avatar?.emoji} {p.name}
+                          {idx + 1}-o&apos;rin · {p.avatar?.emoji} {p.name}
+                          {p.participantKey === participantKey ? ' (Siz)' : ''}
                         </span>
-                        <span className="font-mono text-amber-300">{p.score} ball</span>
+                        <span className="font-mono font-black text-amber-300">{p.score} ball</span>
                       </div>
                     ))}
                   </div>
                 )}
+
+                {currentUser && !currentUser.isIncognito && (
+                  <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-black">
+                    <Award className="w-4 h-4" />
+                    <span>+10 ball umumiy hisobingizga qo&apos;shildi!</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => startBonusGame(activeRoom.title)}
+                    className="px-5 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 border-b-[4px] border-amber-600 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Zap className="w-4 h-4 fill-current" />
+                    <span>Bonus O&apos;yin (+10 Ball)</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
         )}
 
-        {/* 6. SOLO & BOTS ARENA */}
+        {/* 6. SOLO & BOTS ARENA (100% KAHOOT STAGE, 3-2-1, FEEDBACK & PODIUM) */}
         {screen === 'solo_play' && soloQuiz && (
-          <div className="max-w-3xl mx-auto space-y-6">
+          <div className="max-w-4xl mx-auto space-y-6">
             {soloResult ? (
-              <div className="p-6 sm:p-8 rounded-3xl bg-[#0e1429] border border-emerald-500/35 space-y-6">
+              <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-b from-[#2b0d61] to-[#140736] border-2 border-amber-400/50 space-y-6 shadow-2xl">
                 <div className="text-center space-y-2">
-                  <Trophy className="w-12 h-12 text-amber-400 mx-auto" />
-                  <h2 className="text-2xl font-black">O&apos;yin Yakunlandi!</h2>
-                  <p className="text-sm text-slate-300">
-                    Ball: <strong className="text-amber-400 font-mono">{soloResult.score}</strong> · To&apos;g&apos;ri:{' '}
-                    <strong className="text-emerald-400 font-mono">
+                  <Trophy className="w-14 h-14 text-amber-400 mx-auto drop-shadow" />
+                  <h2 className="text-2xl sm:text-3xl font-black text-white">G&apos;oliblar Podiumi</h2>
+                  <p className="text-sm text-purple-200">
+                    Ball: <strong className="text-amber-300 font-mono">{soloResult.score}</strong> · To&apos;g&apos;ri:{' '}
+                    <strong className="text-emerald-300 font-mono">
                       {soloResult.correctCount}/{soloResult.totalQuestions}
                     </strong>{' '}
                     ({soloResult.accuracyPct}%) · Vaqt: {soloResult.durationSec}s
+                    {soloResult.userRank ? ` · O'rningiz: ${soloResult.userRank}-o'rin` : ''}
                   </p>
+                  {soloResult.rewardPoints > 0 && (
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-300 text-xs font-black">
+                      <Award className="w-4 h-4" />
+                      <span>+{soloResult.rewardPoints} ball umumiy hisobingizga qo&apos;shildi!</span>
+                    </div>
+                  )}
                 </div>
 
+                {/* Animated 3-Step Kahoot Podium */}
+                {Array.isArray(soloResult.standings) && soloResult.standings.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto items-end pt-3">
+                    {[1, 0, 2].map((rankIdx) => {
+                      const st = soloResult.standings[rankIdx];
+                      if (!st) return <div key={rankIdx} className="hidden sm:block" />;
+                      const heightClass =
+                        rankIdx === 0 ? 'sm:min-h-[205px]' : rankIdx === 1 ? 'sm:min-h-[165px]' : 'sm:min-h-[140px]';
+                      const cardTheme =
+                        rankIdx === 0
+                          ? 'bg-amber-500/25 border-amber-400 order-1 sm:order-none'
+                          : rankIdx === 1
+                          ? 'bg-slate-400/15 border-slate-300 order-2 sm:order-none'
+                          : 'bg-orange-600/20 border-orange-400 order-3 sm:order-none';
+                      return (
+                        <motion.div
+                          key={`${st.name}_${rankIdx}`}
+                          initial={{ y: 36, opacity: 0 }}
+                          animate={{ y: 0, opacity: 1 }}
+                          transition={{ delay: rankIdx === 2 ? 0.1 : rankIdx === 1 ? 0.35 : 0.65 }}
+                          className={`p-5 rounded-2xl border-2 flex flex-col justify-between text-center ${heightClass} ${cardTheme}`}
+                        >
+                          <div>
+                            {rankIdx === 0 && <Crown className="w-7 h-7 text-amber-300 mx-auto mb-1" />}
+                            <div className="text-3xl mb-1">
+                              {rankIdx === 0 ? '🥇' : rankIdx === 1 ? '🥈' : '🥉'}
+                            </div>
+                            <div className="text-3xl mb-1">{st.avatarEmoji || '🦊'}</div>
+                            <div className="text-base font-black text-white">
+                              {st.name} {st.isUser ? '(Siz)' : ''}
+                            </div>
+                          </div>
+                          <div className="text-lg font-mono font-black text-amber-300 tabular-nums mt-2">
+                            {st.score} ball
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {Array.isArray(soloResult.standings) && soloResult.standings.length > 1 && (
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold uppercase text-indigo-300">
-                      Botlar bilan Natijalar
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-bold uppercase text-purple-200">
+                      Barcha Ishtirokchilar O&apos;rinlari
                     </div>
                     {soloResult.standings.map((st: any, idx: number) => (
                       <div
-                        key={idx}
+                        key={`${st.name}_row_${idx}`}
                         className={`p-3 rounded-xl border flex items-center justify-between text-xs ${
                           st.isUser
-                            ? 'bg-indigo-600/25 border-indigo-400 font-black'
-                            : 'bg-slate-950 border-slate-800'
+                            ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                            : 'bg-slate-900/70 border-slate-800 text-slate-200'
                         }`}
                       >
-                        <span>
-                          #{idx + 1} {st.avatarEmoji} {st.name}
+                        <span className="font-bold">
+                          {idx + 1}-o&apos;rin · {st.avatarEmoji || '🦊'} {st.name}
+                          {st.isUser ? ' (Siz)' : ''}
                         </span>
-                        <span className="font-mono text-amber-300">{st.score} ball</span>
+                        <span className="font-mono font-black text-amber-300">
+                          {st.score} ball ({st.accuracyPct}%)
+                        </span>
                       </div>
                     ))}
                   </div>
                 )}
 
                 <div className="space-y-2">
-                  <div className="text-xs font-bold uppercase text-slate-400">
+                  <div className="text-xs font-bold uppercase text-purple-200">
                     Savollar Tahlili
                   </div>
                   {(soloResult.breakdown || []).map((b: any, i: number) => (
                     <div
                       key={i}
-                      className={`p-3 rounded-xl border text-xs ${
+                      className={`p-3.5 rounded-xl border text-xs ${
                         b.isCorrect
-                          ? 'bg-emerald-500/10 border-emerald-500/30'
-                          : 'bg-rose-500/10 border-rose-500/30'
+                          ? 'bg-emerald-500/15 border-emerald-400/40'
+                          : 'bg-rose-500/15 border-rose-400/40'
                       }`}
                     >
-                      <div className="font-bold">
+                      <div className="font-bold text-white">
                         {i + 1}. {b.text}
                       </div>
-                      {b.explanation && <div className="text-slate-400 mt-1">{b.explanation}</div>}
+                      {b.explanation && <div className="text-purple-200 mt-1">{b.explanation}</div>}
                     </div>
                   ))}
                 </div>
 
-                <div className="flex justify-center gap-3">
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => startBonusGame(soloQuiz.title)}
+                    className="px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 border-b-[4px] border-amber-600 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Zap className="w-4 h-4 fill-current" />
+                    <span>Kahoot Bonus O&apos;yin (+10 Ball)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => startSoloQuiz(soloQuiz, soloMode, soloTournamentId)}
-                    className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold cursor-pointer"
+                    className="px-6 py-3 rounded-xl bg-[#26890C] hover:bg-[#20740a] border-b-[4px] border-[#185907] text-white text-xs font-black cursor-pointer"
                   >
                     Qayta O&apos;ynash
                   </button>
                   <button
                     type="button"
                     onClick={() => setScreen('hub')}
-                    className="px-5 py-2.5 rounded-xl bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    className="px-6 py-3 rounded-xl bg-white text-[#46178f] text-xs font-black cursor-pointer"
                   >
                     Bosh Sahifa
                   </button>
+                </div>
+              </div>
+            ) : soloCountdown > 0 ? (
+              <div className="py-20 text-center space-y-6 rounded-3xl bg-[#381272]/90 border border-white/15 shadow-2xl">
+                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white text-[#46178f] text-xs font-black uppercase tracking-widest">
+                  <span>Tayyorlaning!</span>
+                </div>
+                <h3 className="text-xl sm:text-2xl font-black text-white px-4">
+                  {soloQuiz.title}
+                </h3>
+                <motion.div
+                  key={soloCountdown}
+                  initial={{ scale: 0.4, opacity: 0 }}
+                  animate={{ scale: 1.15, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 260, damping: 16 }}
+                  className="text-8xl font-black text-amber-300 font-mono"
+                >
+                  {soloCountdown}
+                </motion.div>
+                <div className="flex items-center justify-center gap-3 text-xl opacity-80">
+                  <span className="w-8 h-8 rounded-lg bg-[#E21B3C] flex items-center justify-center font-black">▲</span>
+                  <span className="w-8 h-8 rounded-lg bg-[#1368CE] flex items-center justify-center font-black">◆</span>
+                  <span className="w-8 h-8 rounded-lg bg-[#D89E00] flex items-center justify-center font-black">●</span>
+                  <span className="w-8 h-8 rounded-lg bg-[#26890C] flex items-center justify-center font-black">■</span>
                 </div>
               </div>
             ) : (
@@ -3054,60 +3671,109 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 if (!q) return null;
                 return (
                   <div className="space-y-5">
-                    <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-3">
-                      <div className="flex items-center justify-between text-xs font-mono">
+                    <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-5">
+                      <div className="flex items-center justify-between gap-2 text-xs font-mono">
                         <span className="px-3 py-1 rounded-lg bg-[#46178f]/10 text-[#46178f] font-extrabold">
-                          {soloQuiz.title} · Savol {soloQIdx + 1}/{soloQuiz.questions.length}
+                          {soloQuiz.title} · {soloQIdx + 1}/{soloQuiz.questions.length}
                         </span>
                         <div className="flex items-center gap-2">
-                          <span className="px-3 py-1 rounded-lg bg-amber-100 text-amber-800 font-black">
-                            {q.points} ball
+                          {soloStreak > 0 && (
+                            <span className="px-2.5 py-1 rounded-lg bg-orange-100 text-orange-700 font-black">
+                              🔥 {soloStreak}x Seriya
+                            </span>
+                          )}
+                          <span className="px-3 py-1 rounded-lg bg-amber-100 text-amber-900 font-black">
+                            {soloScoreTotal} ball
                           </span>
+                        </div>
+                      </div>
+
+                      <h3 className="text-xl sm:text-3xl font-black text-center text-slate-900 leading-snug">
+                        {q.text}
+                      </h3>
+
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                        <div className="md:col-span-3 flex flex-col items-center">
                           <span
-                            className={`w-10 h-10 rounded-full font-black text-sm flex items-center justify-center tabular-nums shadow ${
+                            className={`w-16 h-16 sm:w-20 sm:h-20 rounded-full font-black text-2xl sm:text-3xl flex items-center justify-center tabular-nums shadow-lg transition-transform ${
                               soloTimeLeft <= 5
-                                ? 'bg-[#E21B3C] text-white'
+                                ? 'bg-[#E21B3C] text-white scale-110 animate-pulse'
                                 : 'bg-[#46178f] text-white'
                             }`}
                           >
                             {soloTimeLeft}
                           </span>
                         </div>
+                        <div className="md:col-span-6 flex items-center justify-center">
+                          {(q.imageUrl || q.questionType === 'image_quiz') ? (
+                            <img
+                              src={resolveQuestionVisual(q, soloQuiz.subject, soloQIdx)}
+                              alt="Savol"
+                              className="max-h-52 mx-auto rounded-2xl object-cover border border-slate-200 shadow-sm"
+                            />
+                          ) : (
+                            <div className="px-5 py-3 rounded-2xl bg-[#46178f]/5 border border-[#46178f]/15 text-center">
+                              <div className="text-xs font-extrabold uppercase text-[#46178f]">
+                                {soloQuiz.subject}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                +{q.points} ballgacha · Tezroq javob bering
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                        <div className="md:col-span-3 flex flex-col items-center">
+                          <div className="px-4 py-2.5 rounded-2xl bg-[#46178f]/10 text-center">
+                            <div className="text-lg font-black font-mono text-[#46178f]">
+                              {soloQIdx + 1}/{soloQuiz.questions.length}
+                            </div>
+                            <div className="text-[10px] font-bold text-slate-600 uppercase">
+                              {soloMode === 'bots' ? 'AI Botlar bilan' : 'Yakka tartibda'}
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                      <h3 className="text-xl sm:text-2xl font-black text-center text-slate-900">
-                        {q.text}
-                      </h3>
-                      {(q.imageUrl || q.questionType === 'image_quiz') && (
-                        <img
-                          src={resolveQuestionVisual(q, soloQuiz.subject, soloQIdx)}
-                          alt="Savol"
-                          className="max-h-56 mx-auto rounded-2xl object-cover border border-slate-200"
-                        />
-                      )}
                     </div>
 
                     {soloStepFeedback ? (
-                      <div
-                        className={`p-7 rounded-3xl text-center space-y-2 shadow-[0_8px_0_rgba(0,0,0,0.22)] ${
+                      <motion.div
+                        initial={{ scale: 0.94, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        className={`p-7 sm:p-8 rounded-3xl text-center space-y-3 shadow-[0_8px_0_rgba(0,0,0,0.22)] ${
                           soloStepFeedback.isCorrect
                             ? 'bg-[#26890C] text-white'
                             : 'bg-[#E21B3C] text-white'
                         }`}
                       >
-                        <div className="text-2xl font-black">
+                        <div className="flex justify-center">
+                          {soloStepFeedback.isCorrect ? (
+                            <CheckCircle2 className="w-12 h-12 text-white" />
+                          ) : (
+                            <XCircle className="w-12 h-12 text-white" />
+                          )}
+                        </div>
+                        <div className="text-2xl sm:text-3xl font-black">
                           {soloStepFeedback.isCorrect
                             ? `To'g'ri! +${soloStepFeedback.pointsEarned} ball`
                             : "Noto'g'ri javob!"}
                         </div>
+                        <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-full bg-black/25 text-xs font-mono font-bold">
+                          <span>Jami: {soloStepFeedback.totalScore} ball</span>
+                          {soloStepFeedback.streak > 0 && (
+                            <span>· 🔥 {soloStepFeedback.streak}x Seriya</span>
+                          )}
+                        </div>
                         {!soloStepFeedback.isCorrect && soloStepFeedback.correctText && (
-                          <div className="text-xs font-bold opacity-95">
+                          <div className="text-xs sm:text-sm font-bold opacity-95">
                             To&apos;g&apos;ri javob: {soloStepFeedback.correctText}
                           </div>
                         )}
                         {soloStepFeedback.explanation && (
-                          <p className="text-xs opacity-90">{soloStepFeedback.explanation}</p>
+                          <p className="text-xs opacity-90 max-w-xl mx-auto">
+                            {soloStepFeedback.explanation}
+                          </p>
                         )}
-                      </div>
+                      </motion.div>
                     ) : q.questionType === 'sequence' ? (
                       <div className="space-y-2.5">
                         {soloSeqSel.map((val, idx) => (
@@ -3156,7 +3822,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                           {q.options.map((opt, idx) => {
                             const st = KAHOOT_OPTIONS_STYLE[idx % 4];
                             const isMulti = q.questionType === 'multi_select';
@@ -3174,15 +3840,17 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                                     void advanceSoloQuestion({ optionIndex: idx });
                                   }
                                 }}
-                                className={`p-5 rounded-2xl ${st.bg} text-white font-black text-left flex items-center justify-between cursor-pointer ${
+                                className={`min-h-[104px] sm:min-h-[120px] p-5 rounded-2xl ${st.bg} border-b-[7px] text-white font-black text-left flex items-center justify-between gap-4 shadow-xl transition-all active:translate-y-1 active:border-b-[2px] cursor-pointer ${
                                   sel ? 'ring-4 ring-white' : ''
                                 }`}
                               >
-                                <span className="flex items-center gap-3">
-                                  <span className="text-xl">{st.shape}</span>
+                                <span className="flex items-center gap-4 text-base sm:text-xl">
+                                  <span className="w-12 h-12 rounded-xl bg-black/20 flex items-center justify-center text-2xl shrink-0">
+                                    {st.shape}
+                                  </span>
                                   <span>{opt}</span>
                                 </span>
-                                {isMulti && sel && <CheckCircle2 className="w-5 h-5" />}
+                                {isMulti && sel && <CheckCircle2 className="w-6 h-6 shrink-0" />}
                               </button>
                             );
                           })}
@@ -3204,6 +3872,340 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   </div>
                 );
               })()
+            )}
+          </div>
+        )}
+
+        {/* 6B. STANDALONE KAHOOT BONUS MINI-GAME (+10 BALL) */}
+        {screen === 'bonus_game' && (
+          <div className="max-w-4xl mx-auto space-y-6">
+            {bonusGameResult ? (
+              <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-b from-[#2b0d61] to-[#140736] border-2 border-amber-400/50 space-y-6 shadow-2xl text-center">
+                <Trophy className="w-14 h-14 text-amber-400 mx-auto" />
+                <div className="space-y-1.5">
+                  <div className="text-xs font-black uppercase text-amber-300">
+                    {bonusGameTitle}
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-black text-white">
+                    Bonus O&apos;yin G&apos;oliblari
+                  </h2>
+                  <p className="text-sm text-purple-200">
+                    Sizning mini-o&apos;yin balingiz: <strong className="text-amber-300 font-mono">{bonusGameResult.miniScore}</strong> · O&apos;rningiz:{' '}
+                    <strong className="text-emerald-300 font-mono">{bonusGameResult.userRank}-o&apos;rin</strong>
+                  </p>
+                  {bonusGameResult.rewardPoints > 0 && (
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-300 text-xs font-black mt-2">
+                      <Award className="w-4 h-4" />
+                      <span>+{bonusGameResult.rewardPoints} ball umumiy hisobingizga qo&apos;shildi!</span>
+                    </div>
+                  )}
+                </div>
+
+                {Array.isArray(bonusGameResult.standings) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto items-end pt-3">
+                    {[1, 0, 2].map((rankIdx) => {
+                      const st = bonusGameResult.standings[rankIdx];
+                      if (!st) return <div key={rankIdx} className="hidden sm:block" />;
+                      const heightClass =
+                        rankIdx === 0 ? 'sm:min-h-[195px]' : rankIdx === 1 ? 'sm:min-h-[160px]' : 'sm:min-h-[135px]';
+                      const cardTheme =
+                        rankIdx === 0
+                          ? 'bg-amber-500/25 border-amber-400 order-1 sm:order-none'
+                          : rankIdx === 1
+                          ? 'bg-slate-400/15 border-slate-300 order-2 sm:order-none'
+                          : 'bg-orange-600/20 border-orange-400 order-3 sm:order-none';
+                      return (
+                        <motion.div
+                          key={`${st.name}_${rankIdx}`}
+                          initial={{ y: 30, opacity: 0 }}
+                          animate={{ y: 0, opacity: 1 }}
+                          transition={{ delay: rankIdx === 2 ? 0.1 : rankIdx === 1 ? 0.3 : 0.55 }}
+                          className={`p-5 rounded-2xl border-2 flex flex-col justify-between ${heightClass} ${cardTheme}`}
+                        >
+                          <div>
+                            {rankIdx === 0 && <Crown className="w-7 h-7 text-amber-300 mx-auto mb-1" />}
+                            <div className="text-3xl mb-1">
+                              {rankIdx === 0 ? '🥇' : rankIdx === 1 ? '🥈' : '🥉'}
+                            </div>
+                            <div className="text-3xl mb-1">{st.avatarEmoji || '🦊'}</div>
+                            <div className="text-base font-black text-white">
+                              {st.name} {st.isUser ? '(Siz)' : ''}
+                            </div>
+                          </div>
+                          <div className="text-lg font-mono font-black text-amber-300 tabular-nums mt-2">
+                            {st.score} ball
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {Array.isArray(bonusGameResult.standings) && (
+                  <div className="max-w-xl mx-auto space-y-1.5 text-left text-xs">
+                    {bonusGameResult.standings.map((st: any, idx: number) => (
+                      <div
+                        key={`${st.name}_${idx}`}
+                        className={`p-3 rounded-xl border flex items-center justify-between ${
+                          st.isUser
+                            ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                            : 'bg-slate-900/70 border-slate-800 text-slate-200'
+                        }`}
+                      >
+                        <span className="font-bold">
+                          {idx + 1}-o&apos;rin · {st.avatarEmoji} {st.name}
+                          {st.isUser ? ' (Siz)' : ''}
+                        </span>
+                        <span className="font-mono font-black text-amber-300">{st.score} ball</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => startBonusGame(bonusGameTitle)}
+                    className="px-6 py-3 rounded-xl bg-[#26890C] hover:bg-[#20740a] border-b-[4px] border-[#185907] text-white text-xs font-black cursor-pointer"
+                  >
+                    Qayta O&apos;ynash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScreen('hub')}
+                    className="px-6 py-3 rounded-xl bg-white text-[#46178f] text-xs font-black cursor-pointer"
+                  >
+                    Bosh Sahifa
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-black uppercase text-[#46178f]">
+                      Kahoot Bonus O&apos;yini · +10 Platforma Balli
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                      {bonusGameTitle}
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      10 soniya ichida yulduz va chaqmoqlarni iloji boricha tezroq bosing!
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 font-mono shrink-0">
+                    <div className="px-4 py-2 rounded-2xl bg-amber-100 text-amber-900 text-lg font-black">
+                      {bonusGameScore} ball
+                    </div>
+                    <div
+                      className={`w-14 h-14 rounded-full flex items-center justify-center text-2xl font-black text-white ${
+                        bonusGameTimeLeft <= 3 ? 'bg-[#E21B3C] animate-pulse' : 'bg-[#46178f]'
+                      }`}
+                    >
+                      {bonusGameTimeLeft}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="relative h-72 sm:h-80 rounded-2xl bg-gradient-to-br from-[#25076b] via-[#46178f] to-indigo-900 overflow-hidden select-none shadow-inner">
+                  {bonusGameTargets.map((tg) => (
+                    <button
+                      key={tg.id}
+                      type="button"
+                      disabled={bonusGameTimeLeft <= 0}
+                      onClick={() => {
+                        playLiteChime('correct', soundOn);
+                        setBonusGameScore((prev) => prev + tg.points);
+                        setBonusGameTargets((prev) =>
+                          prev.map((item) =>
+                            item.id === tg.id
+                              ? {
+                                  ...item,
+                                  x: 10 + Math.floor(Math.random() * 80),
+                                  y: 14 + Math.floor(Math.random() * 72),
+                                }
+                              : item
+                          )
+                        );
+                      }}
+                      style={{ left: `${tg.x}%`, top: `${tg.y}%` }}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-2xl ${tg.color} flex flex-col items-center justify-center shadow-xl cursor-pointer transition-transform hover:scale-110 active:scale-90 border-b-4 border-black/25`}
+                    >
+                      <span className="text-xl leading-none">{tg.icon}</span>
+                      <span className="text-[10px] font-black font-mono leading-none mt-0.5">
+                        +{tg.points}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 6B. STANDALONE KAHOOT BONUS MINI-GAME (+10 BALL) */}
+        {screen === 'bonus_game' && (
+          <div className="max-w-4xl mx-auto space-y-6">
+            {bonusGameResult ? (
+              <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-b from-[#2b0d61] to-[#140736] border-2 border-amber-400/50 space-y-6 shadow-2xl text-center">
+                <Trophy className="w-14 h-14 text-amber-400 mx-auto" />
+                <div className="space-y-1.5">
+                  <div className="text-xs font-black uppercase text-amber-300">
+                    {bonusGameTitle}
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-black text-white">
+                    Bonus O&apos;yin G&apos;oliblari
+                  </h2>
+                  <p className="text-sm text-purple-200">
+                    Sizning mini-o&apos;yin balingiz: <strong className="text-amber-300 font-mono">{bonusGameResult.miniScore}</strong> · O&apos;rningiz:{' '}
+                    <strong className="text-emerald-300 font-mono">{bonusGameResult.userRank}-o&apos;rin</strong>
+                  </p>
+                  {bonusGameResult.rewardPoints > 0 && (
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-300 text-xs font-black mt-2">
+                      <Award className="w-4 h-4" />
+                      <span>+{bonusGameResult.rewardPoints} ball umumiy hisobingizga qo&apos;shildi!</span>
+                    </div>
+                  )}
+                </div>
+
+                {Array.isArray(bonusGameResult.standings) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto items-end pt-3">
+                    {[1, 0, 2].map((rankIdx) => {
+                      const st = bonusGameResult.standings[rankIdx];
+                      if (!st) return <div key={rankIdx} className="hidden sm:block" />;
+                      const heightClass =
+                        rankIdx === 0 ? 'sm:min-h-[195px]' : rankIdx === 1 ? 'sm:min-h-[160px]' : 'sm:min-h-[135px]';
+                      const cardTheme =
+                        rankIdx === 0
+                          ? 'bg-amber-500/25 border-amber-400 order-1 sm:order-none'
+                          : rankIdx === 1
+                          ? 'bg-slate-400/15 border-slate-300 order-2 sm:order-none'
+                          : 'bg-orange-600/20 border-orange-400 order-3 sm:order-none';
+                      return (
+                        <motion.div
+                          key={`${st.name}_${rankIdx}`}
+                          initial={{ y: 30, opacity: 0 }}
+                          animate={{ y: 0, opacity: 1 }}
+                          transition={{ delay: rankIdx === 2 ? 0.1 : rankIdx === 1 ? 0.3 : 0.55 }}
+                          className={`p-5 rounded-2xl border-2 flex flex-col justify-between ${heightClass} ${cardTheme}`}
+                        >
+                          <div>
+                            {rankIdx === 0 && <Crown className="w-7 h-7 text-amber-300 mx-auto mb-1" />}
+                            <div className="text-3xl mb-1">
+                              {rankIdx === 0 ? '🥇' : rankIdx === 1 ? '🥈' : '🥉'}
+                            </div>
+                            <div className="text-3xl mb-1">{st.avatarEmoji || '🦊'}</div>
+                            <div className="text-base font-black text-white">
+                              {st.name} {st.isUser ? '(Siz)' : ''}
+                            </div>
+                          </div>
+                          <div className="text-lg font-mono font-black text-amber-300 tabular-nums mt-2">
+                            {st.score} ball
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {Array.isArray(bonusGameResult.standings) && (
+                  <div className="max-w-xl mx-auto space-y-1.5 text-left text-xs">
+                    {bonusGameResult.standings.map((st: any, idx: number) => (
+                      <div
+                        key={`${st.name}_${idx}`}
+                        className={`p-3 rounded-xl border flex items-center justify-between ${
+                          st.isUser
+                            ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                            : 'bg-slate-900/70 border-slate-800 text-slate-200'
+                        }`}
+                      >
+                        <span className="font-bold">
+                          {idx + 1}-o&apos;rin · {st.avatarEmoji} {st.name}
+                          {st.isUser ? ' (Siz)' : ''}
+                        </span>
+                        <span className="font-mono font-black text-amber-300">{st.score} ball</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => startBonusGame(bonusGameTitle)}
+                    className="px-6 py-3 rounded-xl bg-[#26890C] hover:bg-[#20740a] border-b-[4px] border-[#185907] text-white text-xs font-black cursor-pointer"
+                  >
+                    Qayta O&apos;ynash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScreen('hub')}
+                    className="px-6 py-3 rounded-xl bg-white text-[#46178f] text-xs font-black cursor-pointer"
+                  >
+                    Bosh Sahifa
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-black uppercase text-[#46178f]">
+                      Kahoot Bonus O&apos;yini · +10 Platforma Balli
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                      {bonusGameTitle}
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      10 soniya ichida yulduz va chaqmoqlarni iloji boricha tezroq bosing!
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 font-mono shrink-0">
+                    <div className="px-4 py-2 rounded-2xl bg-amber-100 text-amber-900 text-lg font-black">
+                      {bonusGameScore} ball
+                    </div>
+                    <div
+                      className={`w-14 h-14 rounded-full flex items-center justify-center text-2xl font-black text-white ${
+                        bonusGameTimeLeft <= 3 ? 'bg-[#E21B3C] animate-pulse' : 'bg-[#46178f]'
+                      }`}
+                    >
+                      {bonusGameTimeLeft}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="relative h-72 sm:h-80 rounded-2xl bg-gradient-to-br from-[#25076b] via-[#46178f] to-indigo-900 overflow-hidden select-none shadow-inner">
+                  {bonusGameTargets.map((tg) => (
+                    <button
+                      key={tg.id}
+                      type="button"
+                      disabled={bonusGameTimeLeft <= 0}
+                      onClick={() => {
+                        playLiteChime('correct', soundOn);
+                        setBonusGameScore((prev) => prev + tg.points);
+                        setBonusGameTargets((prev) =>
+                          prev.map((item) =>
+                            item.id === tg.id
+                              ? {
+                                  ...item,
+                                  x: 10 + Math.floor(Math.random() * 80),
+                                  y: 14 + Math.floor(Math.random() * 72),
+                                }
+                              : item
+                          )
+                        );
+                      }}
+                      style={{ left: `${tg.x}%`, top: `${tg.y}%` }}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-2xl ${tg.color} flex flex-col items-center justify-center shadow-xl cursor-pointer transition-transform hover:scale-110 active:scale-90 border-b-4 border-black/25`}
+                    >
+                      <span className="text-xl leading-none">{tg.icon}</span>
+                      <span className="text-[10px] font-black font-mono leading-none mt-0.5">
+                        +{tg.points}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         )}

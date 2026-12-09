@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { and, asc, cosineDistance, desc, eq, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
@@ -232,9 +233,32 @@ export async function appendMessageToConversation(
     attachmentName?: string;
     attachmentMime?: string;
     sourcesJson?: string;
+    clientMutationId?: string;
   }
 ) {
   try {
+    if (data.clientMutationId) {
+      const existing = await db
+        .select()
+        .from(aiMessages)
+        .where(
+          and(
+            eq(aiMessages.userId, sqlUserId),
+            eq(aiMessages.conversationId, conversationId),
+            eq(aiMessages.clientMutationId, data.clientMutationId)
+          )
+        )
+        .limit(1);
+      if (existing[0]) {
+        return existing[0];
+      }
+    }
+
+    const contentHash = crypto
+      .createHash('sha256')
+      .update(String(data.content || ''))
+      .digest('hex');
+
     const rows = await db
       .insert(aiMessages)
       .values({
@@ -245,6 +269,8 @@ export async function appendMessageToConversation(
         attachmentName: data.attachmentName || '',
         attachmentMime: data.attachmentMime || '',
         sourcesJson: data.sourcesJson || '[]',
+        contentHash,
+        clientMutationId: data.clientMutationId || '',
       })
       .returning();
 

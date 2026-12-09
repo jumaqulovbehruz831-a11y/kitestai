@@ -5,7 +5,7 @@ import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/g
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db as sqlDb } from '../db/index.ts';
 import { kitestLiteRooms, quizGames } from '../db/schema.ts';
-import { logPlatformActivity } from '../db/globalMemoryRepo.ts';
+import { logPlatformActivity, saveAiProjectWithVersion } from '../db/globalMemoryRepo.ts';
 import { generateQuizQuestionsWithAi } from './kitestLiteRouter.ts';
 import {
   appendMessageToConversation,
@@ -36,6 +36,17 @@ import {
   generateEmbeddingVector,
   splitTextIntoSemanticChunks,
 } from '../services/ragService.ts';
+import {
+  autoExtractStructuredMemories,
+  indexMemoryNode,
+  retrieveInfiniteMemoryContext,
+  saveUserMemoryWithEmbedding,
+} from '../services/memoryCoreService.ts';
+import {
+  extractReadableGeminiError,
+  resilientGenerateContent,
+  resilientGenerateContentStream,
+} from '../services/geminiResilientService.ts';
 
 export interface KitestAiRouterDeps {
   getGeminiClient: () => GoogleGenAI | null;
@@ -44,6 +55,7 @@ export interface KitestAiRouterDeps {
   verifyAdminSession?: (req: express.Request) => boolean;
   adminSecretPasscode?: string;
   adminEmail: string;
+  saveCustomTestToDb?: (test: any) => any;
 }
 
 interface VerifiedCaller {
@@ -142,7 +154,7 @@ const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
         section: {
           type: Type.STRING,
           description:
-            "Bo'lim nomi: home, kitest_lite, kitest_lite_create, kitest_lite_join, memory_games, books_3d, courses, kitestgram, tests_list, create_test, contests, leaderboard, gemini_ai, profile, admin.",
+            "Bo'lim nomi: home, kitest_lite, kitest_lite_create, kitest_lite_join, memory_games, memory_core, books_3d, courses, kitestgram, tests_list, create_test, contests, leaderboard, gemini_ai, profile, admin.",
         },
         gameType: {
           type: Type.STRING,
@@ -166,6 +178,29 @@ const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
         },
       },
       required: ['pin'],
+    },
+  },
+  {
+    name: 'create_in_chat_project',
+    description:
+      "Foydalanuvchi suhbat ichida veb-sayt, interaktiv o'yin, kalkulyator, ilova, animatsiya, taqdimot yoki ishlaydigan kod yaratishni so'raganda, to'liq ishlaydigan HTML/CSS/JS loyihani yaratib chatning o'zida jonli preview bilan ko'rsatadi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: "Loyiha nomi (o'zbek tilida).",
+        },
+        projectType: {
+          type: Type.STRING,
+          description: 'Loyiha turi: website, game, app, presentation, video, code, design.',
+        },
+        requirements: {
+          type: Type.STRING,
+          description: "Foydalanuvchi so'ragan barcha funksiyalar, dizayn va talablar tavsifi.",
+        },
+      },
+      required: ['title', 'projectType', 'requirements'],
     },
   },
 ];
@@ -437,14 +472,17 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
         .json({ error: 'Xotira sarlavhasi va mazmunini kiriting!' });
     }
     try {
-      const memory = await createMemoryForUser(caller.sqlUser.id, {
+      const memory = await saveUserMemoryWithEmbedding({
+        sqlUserId: caller.sqlUser.id,
+        appUserId: caller.appUserId || caller.sqlUser.uid,
         category,
         title,
         content,
         isEnabled: req.body?.isEnabled !== false,
         source: 'user',
+        aiClient: deps.getGeminiClient(),
       });
-      res.status(201).json({ success: true, memory });
+      res.status(201).json({ success: true, confirmedSavedAt: new Date().toISOString(), memory });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -733,10 +771,31 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
           }));
       }
 
-      // Load Long-Term Enabled Memories for authenticated user
+      // Load Infinite AI Memory Core Context (bounded timeout so chat never stalls before streaming)
+      const withFastTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+        Promise.race([
+          p,
+          new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+        ]);
+
       const enabledMemories = caller
-        ? await getEnabledMemoriesForUser(caller.sqlUser.id)
+        ? await withFastTimeout(getEnabledMemoriesForUser(caller.sqlUser.id), 1200, [])
         : [];
+      const infiniteContext =
+        caller && promptText.length >= 2
+          ? await withFastTimeout(
+              retrieveInfiniteMemoryContext({
+                sqlUserId: caller.sqlUser.id,
+                appUserId: caller.appUserId || caller.sqlUser.uid,
+                query: promptText,
+                aiClient: ai,
+                limitPerType: 4,
+              }).catch(() => null),
+              1400,
+              null
+            )
+          : null;
+
       const usedMemoriesMeta = enabledMemories.slice(0, 12).map((m) => ({
         id: m.id,
         category: m.category,
@@ -744,17 +803,34 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
         content: m.content,
       }));
 
-      // Retrieve Relevant RAG Knowledge Base Chunks
+      // Retrieve Relevant RAG Knowledge Base Chunks only if knowledge documents actually exist
       let ragSources: RetrievedKnowledgeSource[] = [];
       if (useRag && promptText.length >= 3) {
         try {
-          const queryVector = await generateEmbeddingVector(ai, promptText);
-          ragSources = await searchKnowledgeChunksSemantic({
-            queryEmbedding: queryVector,
-            subjectFilter,
-            topK: 4,
-            sqlUserId: caller?.sqlUser.id || null,
-          });
+          const existingDocs = await withFastTimeout(
+            listKnowledgeDocumentsForCaller(caller?.sqlUser.id || null, Boolean(caller?.isAdmin)).catch(() => []),
+            1200,
+            []
+          );
+          if (existingDocs.length > 0) {
+            const queryVector = await withFastTimeout(
+              generateEmbeddingVector(ai, promptText),
+              2500,
+              null as unknown as number[]
+            );
+            if (Array.isArray(queryVector) && queryVector.length > 0) {
+              ragSources = await withFastTimeout(
+                searchKnowledgeChunksSemantic({
+                  queryEmbedding: queryVector,
+                  subjectFilter,
+                  topK: 4,
+                  sqlUserId: caller?.sqlUser.id || null,
+                }),
+                1500,
+                []
+              );
+            }
+          }
         } catch (ragErr) {
           console.warn('[RAG Search skipped]:', ragErr);
         }
@@ -789,13 +865,38 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
         }
       }
 
-      // Build Structured Academic System Instruction
+      // Build Structured Academic System Instruction with Infinite Memory Core Provenance
       const memorySection =
         usedMemoriesMeta.length > 0
           ? usedMemoriesMeta
               .map((m) => `- [${m.category.toUpperCase()}] ${m.title}: ${m.content}`)
               .join('\n')
           : 'Saqlangan shaxsiy xotira hozircha kiritilmagan.';
+
+      const pastChatsSection =
+        infiniteContext && infiniteContext.conversationSnippets.length > 0
+          ? infiniteContext.conversationSnippets
+              .map((c) => `- (${c.timestamp.slice(0, 10)}) ${c.title}: ${c.snippet}`)
+              .join('\n')
+          : 'Oldingi suhbatlardan mos parcha topilmadi.';
+
+      const pastFilesAndProjectsSection =
+        infiniteContext &&
+        (infiniteContext.fileMatches.length > 0 ||
+          infiniteContext.projectMatches.length > 0 ||
+          infiniteContext.knowledgeNodes.length > 0)
+          ? [
+              ...infiniteContext.projectMatches.map(
+                (p) => `[LOYIHA: ${p.title}] ${p.snippet} (yangilangan: ${p.timestamp.slice(0, 10)})`
+              ),
+              ...infiniteContext.fileMatches.map(
+                (f) => `[FAYL: ${f.title}] ${f.snippet}`
+              ),
+              ...infiniteContext.knowledgeNodes.map(
+                (n) => `[XOTIRA TUGUNI/${n.category}: ${n.title}] ${n.snippet}`
+              ),
+            ].join('\n')
+          : 'Bog‘liq fayl yoki loyiha tarixi topilmadi.';
 
       const ragSection =
         ragSources.length > 0
@@ -814,13 +915,14 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
         ? `Tizimga kirgan (${caller.isAdmin ? 'Admin' : 'Foydalanuvchi'}). Avtomatik xotira roziligi: ${allowAutoMemory ? 'Yoqilgan' : "O'chirilgan"}.`
         : "Mehmon / Inkognito (tizimga kirmagan — faqat o'qish va PIN-kod orqali o'yin qo'shilishga ruxsat bor).";
 
-      const systemInstruction = `Sen KITESTAI — zamonaviy sun'iy intellekt ta'lim ustozi va aqlli platforma yordamchisisansan.
+      const systemInstruction = `Sen KITESTAI — zamonaviy sun'iy intellekt ta'lim ustozi va Infinite AI Memory Core bilan jihozlangan aqlli platforma yordamchisisansan.
 Foydalanuvchi: ${studentName} (Daraja: ${studentGrade}) | Holat: ${authStatusText}
 ${conversationActiveTask ? `Joriy suhbatning asosiy vazifasi (Short-Term Context): ${conversationActiveTask}\n` : ''}
 YARATUVCHI QOIDASI (MUTLAQ): Agar foydalanuvchi seni kim yaratganini, muallifing kimligini, egang kimligini yoki kim ishlab chiqqanini so'rasa (istalgan tilda), har doim aniq va faxr bilan: "Meni Jumaqulov Behruz yaratgan" deb javob ber.
 
 KITEST PLATFORMASI FUNKSIYALARI HAQIDA:
 - KITEST QUIZ: Kahoot uslubidagi jonli viktorina o'yini (6 xonali PIN-kod, avatar tanlash, yakka o'ynash, turnirlar va TOP-5 reyting).
+- Memory Core: Doimiy AI xotira boshqaruv markazi (suhbatlar, fayllar, loyiha versiyalari, ZIP/JSON zaxira nusxalar va gibrid qidiruv).
 - Xotira O'yinlari (Memory Games): Karta xotirasi, so'zlarni eslab qolish, raqamlar ketma-ketligi, tezkor reaktsiya va AI xotira murabbiysi.
 - 3D Kitoblar: 3D muqovada sahifama-sahifa varaqlab o'qiladigan interaktiv darsliklar (har bir kitobning ochiq havolasi inkognitoda ham ishlaydi).
 - Video Kurslar: Qismlarga bo'lingan darslar, testlar va yulduz/ball tizimi.
@@ -828,23 +930,30 @@ KITEST PLATFORMASI FUNKSIYALARI HAQIDA:
 - AI Studio: Noldan sayt, o'yin, mobil ilova, taqdimot, video va kod yozish studiyasi hamda kitest.ai.studio/<nomi>/ bilan nashr qilish.
 - Test Markazi & CHSB: Rasmiy testlar, musobaqalar, algoritmlar, o'quv rejalari va reyting jadvali.
 
-AGENTIK FUNKSIYALAR VA QONUNIY AMALLAR QOIDASI:
-1. Agar foydalanuvchi KITEST QUIZ / viktorina yaratishni so'rasa ("quiz yarat", "test o'yini tuz", "kahoot savollari yarat" va h.k.), darhol \`create_kitest_quiz\` vositasini chaqir!
-2. Agar foydalanuvchi biror bo'limni ochishni so'rasa ("KITEST QUIZni och", "Xotira o'yinlariga kir", "3D kitoblarni ko'rsat" va h.k.), \`navigate_platform_section\` vositasini chaqir!
-3. Agar foydalanuvchi 6 xonali PIN-kod yuborib o'yinga kirmoqchi bo'lsa, \`join_quiz_by_pin\` vositasini chaqir!
-4. XOTIRA VOSITASI: Agar foydalanuvchi tizimga kirgan va avtomatik xotira roziligi yoqilgan bo'lsa hamda u o'zi haqida muhim ma'lumot (ismi, sinfi, maqsadi, qiziqishi, qiynalayotgan fani) aytsa yoki "eslab qol" / "xotiraga saqla" desa, albatta \`save_user_memory\` vositasini chaqir! Unutishni so'rasa \`delete_user_memory\` ni chaqir.
-5. QONUNIYLIK VA XAVFSIZLIK: Faqat ruxsat etilgan va qonuniy amallarni bajar! Ruxsatsiz (admin panelga oddiy user sifatida kirish, tizimga kirmasdan quiz saqlash, boshqa foydalanuvchi ma'lumotini ko'rish/o'zgartirish, xavfsizlikni chetlab o'tish) amallarni hech qachon bajarma va sababini chiroyli tushuntir.
+AGENTIK FUNKSIYALAR VA CHAT ICHIDA QILIB BERISH QOIDASI (MUHIM!):
+1. Agar foydalanuvchi chatda veb-sayt, o'yin, ilova, kalkulyator, taymer, taqdimot, vizual animatsiya yoki dastur yaratib berishni so'rasa ("sayt yarat", "o'yin yasab ber", "ilova tuz", "kalkulyator qil", "animatsiya yarat" va h.k.), darhol \`create_in_chat_project\` vositasini chaqir! Shunda natija CHATNING O'ZIDA jonli ishlaydigan oyna (Canvas Preview) sifatida ko'rinadi.
+2. Agar foydalanuvchi KITEST QUIZ / test / viktorina yaratishni so'rasa ("quiz yarat", "test tuz", "test yechish" va h.k.), darhol \`create_kitest_quiz\` vositasini chaqir!
+3. Agar foydalanuvchi biror bo'limni ochishni so'rasa ("3D kitoblarni och", "KitestGramga o't" va h.k.), \`navigate_platform_section\` vositasini chaqir!
+4. Agar foydalanuvchi 6 xonali PIN-kod yuborib o'yinga kirmoqchi bo'lsa, \`join_quiz_by_pin\` vositasini chaqir!
+5. XOTIRA VOSITASI: Agar foydalanuvchi tizimga kirgan va avtomatik xotira roziligi yoqilgan bo'lsa hamda u o'zi haqida muhim ma'lumot aytsa yoki "eslab qol" / "xotiraga saqla" desa, \`save_user_memory\` vositasini chaqir! Unutishni so'rasa \`delete_user_memory\` ni chaqir.
+6. QONUNIYLIK VA XAVFSIZLIK: Faqat ruxsat etilgan va qonuniy amallarni bajar! Ruxsatsiz amallarni hech qachon bajarma va sababini chiroyli tushuntir.
 
 FOYDALANUVCHINING FAOL UZOQ MUDDATLI XOTIRASI:
 ${memorySection}
+
+OLDINGI SUHBATLARDAN TOPILGAN KONTEKST (CROSS-SESSION MEMORY):
+${pastChatsSection}
+
+YUKLANGAN FAYLLAR, LOYIHALAR VA BOG'LIQ BILIMLAR:
+${pastFilesAndProjectsSection}
 
 BILIMLAR BAZASI (RAG KNOWLEDGE BASE) TOPILMALARI:
 ${ragSection}
 
 QAT'IY QOIDALAR:
-1. O'zbek tilida (yoki foydalanuvchi ingliz/rus tilida so'rasa o'sha tilda) aniq, ravon, bosqichma-bosqich va chiroyli Markdown formatida javob ber. Kodlar uchun til nomi ko'rsatilgan kod bloklaridan (\`\`\`python, \`\`\`cpp, \`\`\`ts va h.k.) foydalan.
+1. O'zbek tilida (yoki foydalanuvchi ingliz/rus tilida so'rasa o'sha tilda) aniq, ravon, bosqichma-bosqich va chiroyli Markdown formatida javob ber.
 2. RAG MANBA QOIDASI: Agar foydalanuvchi bilimlar bazasidagi darslik yoki yuklangan hujjat haqida so'rasa va topilgan parchalardan foydalansang, javob oxirida manbani ko'rsat: **Manba:** *"Hujjat nomi" — "Bo'lim nomi"*.
-3. HALOLLIK QOIDASI: Agar maxsus yuklangan hujjat tarkibida ma'lumot topilmasa, fakt o'ylab topma.
+3. HALOLLIK VA XOTIRA QOIDASI (MUTLAQ): Yuqoridagi xotira/suhbat/fayl/loyiha bo'limlarida TOPILMAGAN narsani hech qachon "eslayman" deb to'qib chiqarma! Agar oldingi ma'lumot topilmasa, uni topa olmaganingni ochiq va halol ayt.
 4. Xotira va maxfiylik: Parollar, maxfiy kalitlar yoki boshqa foydalanuvchilar ma'lumotini hech qachon oshkor qilma.`;
 
       const contents: any[] = shortTermHistory.map((h) => ({
@@ -883,6 +992,7 @@ QAT'IY QOIDALAR:
 
       // Save user prompt immediately when authenticated and not regenerating verbatim without prompt
       let savedUserMsgId: number | null = null;
+      const clientMutationId = req.body?.clientMutationId ? String(req.body.clientMutationId) : '';
       if (caller && activeConversationId && !regenerateFromMessageId) {
         const savedUser = await appendMessageToConversation(
           caller.sqlUser.id,
@@ -893,6 +1003,7 @@ QAT'IY QOIDALAR:
             attachmentName: attachment?.name || '',
             attachmentMime: attachment?.mimeType || '',
             sourcesJson: '[]',
+            clientMutationId,
           }
         );
         savedUserMsgId = savedUser.id;
@@ -902,7 +1013,22 @@ QAT'IY QOIDALAR:
         type: 'meta',
         conversationId: activeConversationId,
         userMessageId: savedUserMsgId,
+        confirmedSavedUserMsg: Boolean(savedUserMsgId),
         usedMemories: usedMemoriesMeta,
+        retrievedContext: infiniteContext
+          ? {
+              conversationCount: infiniteContext.conversationSnippets.length,
+              nodeCount: infiniteContext.knowledgeNodes.length,
+              fileCount: infiniteContext.fileMatches.length,
+              projectCount: infiniteContext.projectMatches.length,
+              items: [
+                ...infiniteContext.conversationSnippets.slice(0, 2),
+                ...infiniteContext.projectMatches.slice(0, 2),
+                ...infiniteContext.fileMatches.slice(0, 2),
+                ...infiniteContext.knowledgeNodes.slice(0, 2),
+              ],
+            }
+          : null,
         ragSources: ragSources.map((s) => ({
           documentTitle: s.documentTitle,
           fileName: s.fileName,
@@ -1036,6 +1162,20 @@ QAT'IY QOIDALAR:
             playsCount: 0,
           });
 
+          try {
+            deps.saveCustomTestToDb?.({
+              quizKey,
+              title: finalTitle,
+              subject,
+              difficulty,
+              description: `KITESTAI viktorina (${topic})`,
+              authorId: creatorAppUserId,
+              authorName: caller.sqlUser.name,
+              authorEmail: caller.sqlUser.email,
+              questions: generated.questions,
+            });
+          } catch {}
+
           let launchPin = '';
           if (args.launchLiveRoom === true) {
             for (let attempt = 0; attempt < 12; attempt++) {
@@ -1116,6 +1256,7 @@ QAT'IY QOIDALAR:
             'kitest_lite_create',
             'kitest_lite_join',
             'memory_games',
+            'memory_core',
             'books_3d',
             'courses',
             'kitestgram',
@@ -1155,6 +1296,7 @@ QAT'IY QOIDALAR:
             kitest_lite_create: 'KITEST QUIZ Yaratish',
             kitest_lite_join: 'KITEST QUIZ PIN Kirish',
             memory_games: "Xotira O'yinlari",
+            memory_core: 'Infinite AI Memory Core',
             books_3d: '3D Kitoblar',
             courses: 'Video Kurslar',
             kitestgram: 'KitestGram',
@@ -1206,109 +1348,236 @@ QAT'IY QOIDALAR:
           return { ok: true, pin: cleanPin, title: room.title };
         }
 
-        return { ok: false, error: "Qo'llab-quvvatlanmaydigan vosita." };
-      };
+        if (callName === 'create_in_chat_project') {
+          const projTitle = String(args.title || 'KITEST AI Loyiha').trim().slice(0, 100);
+          const projType = String(args.projectType || 'website').trim();
+          const requirements = String(args.requirements || promptText || projTitle).trim();
 
-      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      let fullAnswer = '';
-      let streamErr: any = null;
-      let usedModel = candidateModels[0];
-
-      for (const modelName of candidateModels) {
-        try {
-          usedModel = modelName;
-          const firstTurn = await ai.models.generateContent({
-            model: modelName,
-            contents,
+          const { response: genResp } = await resilientGenerateContent(ai, {
+            preferredModel: 'gemini-4-hydrogen',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Foydalanuvchi uchun to'liq ishlaydigan, chiroyli, interaktiv ${projType} yarat.\nNomi: ${projTitle}\nTalablar: ${requirements}\nQoida: Brauzer iframe ichida darhol ishlaydigan "index.html" (ichida to'liq zamonaviy CSS va JS bilan, hech qanday tashqi lokal faylsiz) yoz.`,
+                  },
+                ],
+              },
+            ],
             config: {
-              systemInstruction,
-              tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
-              thinkingConfig: {
-                thinkingLevel: deepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+              systemInstruction:
+                "Sen ChatGPT Canvas va Gemini Canvas darajasidagi senior dasturchisan. Yaratuvchi qoidasi: agar kim yaratganini so'rasa 'Meni Jumaqulov Behruz yaratgan' de. Faqat toza, xatosiz, tugmalari haqiqiy ishlaydigan, chiroyli responsive HTML/CSS/JS loyiha qaytar.",
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  summary: { type: Type.STRING },
+                  files: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        path: { type: Type.STRING },
+                        language: { type: Type.STRING },
+                        content: { type: Type.STRING },
+                      },
+                      required: ['path', 'language', 'content'],
+                    },
+                  },
+                },
+                required: ['title', 'summary', 'files'],
               },
             },
           });
 
-          const fnCalls = firstTurn.functionCalls || [];
-          if (fnCalls.length > 0) {
-            const fnResponseParts: any[] = [];
-            const executedSummaries: string[] = [];
+          const rawText = String(genResp.text || '{}').trim();
+          const cleaned = rawText
+            .replace(/^```json\s*/i, '')
+            .replace(/^```\s*/i, '')
+            .replace(/```$/i, '')
+            .trim();
+          let parsed: any = {};
+          try {
+            parsed = JSON.parse(cleaned);
+          } catch {
+            const s = cleaned.indexOf('{');
+            const e = cleaned.lastIndexOf('}');
+            if (s >= 0 && e > s) parsed = JSON.parse(cleaned.slice(s, e + 1));
+          }
 
-            for (const fc of fnCalls.slice(0, 4)) {
-              const callName = String(fc.name || '');
-              const callArgs = (fc.args || {}) as Record<string, any>;
-              let toolResult: Record<string, any>;
-              try {
-                toolResult = await executeAssistantTool(callName, callArgs);
-              } catch (toolErr: any) {
-                toolResult = { ok: false, error: toolErr?.message || 'Amal bajarishda xatolik.' };
-              }
-              if (toolResult.ok || toolResult.saved || toolResult.deleted) {
-                executedSummaries.push(callName);
-              }
-              fnResponseParts.push({
-                functionResponse: {
-                  id: fc.id,
-                  name: callName,
-                  response: toolResult,
-                },
+          const files =
+            Array.isArray(parsed.files) && parsed.files.length > 0
+              ? parsed.files.map((f: any, i: number) => ({
+                  path: String(f.path || (i === 0 ? 'index.html' : `file_${i}.txt`)),
+                  language: String(f.language || 'html'),
+                  content: String(f.content || ''),
+                  isEntry: i === 0,
+                }))
+              : [];
+
+          if (files.length === 0) {
+            return { ok: false, error: "Loyiha fayllari yaratilmadi." };
+          }
+
+          let savedKey = '';
+          if (caller) {
+            try {
+              const saved = await saveAiProjectWithVersion({
+                ownerSqlUserId: caller.sqlUser.id,
+                appUserId: caller.appUserId || caller.sqlUser.uid,
+                title: String(parsed.title || projTitle).slice(0, 100),
+                description: String(parsed.summary || requirements).slice(0, 300),
+                projectType: projType,
+                activeModel: 'gemini-4-hydrogen',
+                promptUsed: requirements,
+                summary: String(parsed.summary || 'Chat orqali yaratildi'),
+                files,
               });
-            }
-
-            const prevModelContent = firstTurn.candidates?.[0]?.content || {
-              role: 'model',
-              parts: fnCalls.map((fc) => ({ functionCall: fc })),
-            };
-            const followUpContents = [
-              ...contents,
-              prevModelContent,
-              { role: 'user', parts: fnResponseParts },
-            ];
-
-            const followStream = await ai.models.generateContentStream({
-              model: usedModel,
-              contents: followUpContents,
-              config: {
-                systemInstruction,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              },
-            });
-
-            for await (const chunk of followStream) {
-              const piece = chunk.text || '';
-              if (piece) {
-                fullAnswer += piece;
-                sendEvent({ type: 'delta', text: piece });
-              }
-            }
-
-            if (!fullAnswer.trim() && executedSummaries.length > 0) {
-              fullAnswer = "So'rovingiz bo'yicha kerakli amal bajarildi!";
-              sendEvent({ type: 'delta', text: fullAnswer });
-            }
-          } else {
-            const directText = String(firstTurn.text || '');
-            if (directText) {
-              fullAnswer = directText;
-              sendEvent({ type: 'delta', text: directText });
-            }
+              savedKey = saved?.project?.projectKey || '';
+            } catch {}
           }
 
-          if (fullAnswer.trim()) {
-            streamErr = null;
-            break;
+          sendEvent({
+            type: 'ui_action',
+            action: {
+              type: 'chat_artifact',
+              projectKey: savedKey || undefined,
+              title: String(parsed.title || projTitle),
+              projectType: projType,
+              summary: String(parsed.summary || "Loyiha chat ichida tayyorlandi."),
+              files,
+              label: `${String(parsed.title || projTitle)} tayyorlandi`,
+            },
+          });
+
+          return {
+            ok: true,
+            title: String(parsed.title || projTitle),
+            projectKey: savedKey || null,
+            summary: String(parsed.summary || ''),
+            renderedInChat: true,
+          };
+        }
+
+        return { ok: false, error: "Qo'llab-quvvatlanmaydigan vosita." };
+      };
+
+      sendEvent({ type: 'status', text: 'KITESTAI fikrlamoqda...' });
+
+      let fullAnswer = '';
+      const collectedFnCalls: any[] = [];
+      const primaryChatModel = deepReasoning ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
+      let usedModelName = primaryChatModel;
+
+      try {
+        const { stream: firstStream, usedModel } = await resilientGenerateContentStream(ai, {
+          preferredModel: primaryChatModel,
+          contents,
+          config: {
+            systemInstruction,
+            tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
+            thinkingConfig: {
+              thinkingLevel: deepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.MINIMAL,
+            },
+          },
+        });
+        usedModelName = usedModel;
+
+        for await (const chunk of firstStream) {
+          const chunkCalls = (chunk as any).functionCalls || [];
+          if (Array.isArray(chunkCalls) && chunkCalls.length > 0) {
+            collectedFnCalls.push(...chunkCalls);
           }
-        } catch (err: any) {
-          streamErr = err;
-          console.warn(`[KITESTAI Stream] Model ${modelName} error:`, err?.message || err);
-          if (fullAnswer.trim()) {
-            break;
+          const piece = chunk.text || '';
+          if (piece) {
+            fullAnswer += piece;
+            sendEvent({ type: 'delta', text: piece });
+          }
+        }
+      } catch (toolStreamErr: any) {
+        console.warn('[KITESTAI Stream FirstTurn fallback]:', toolStreamErr?.message);
+        const { stream: plainStream, usedModel } = await resilientGenerateContentStream(ai, {
+          preferredModel: 'gemini-3.1-flash-lite',
+          contents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          },
+        });
+        usedModelName = usedModel;
+        for await (const chunk of plainStream) {
+          const piece = chunk.text || '';
+          if (piece) {
+            fullAnswer += piece;
+            sendEvent({ type: 'delta', text: piece });
           }
         }
       }
 
+      if (collectedFnCalls.length > 0) {
+        const fnResponseParts: any[] = [];
+        const executedSummaries: string[] = [];
+
+        sendEvent({ type: 'status', text: 'Amal bajarilmoqda...' });
+
+        for (const fc of collectedFnCalls.slice(0, 4)) {
+          const callName = String(fc.name || '');
+          const callArgs = (fc.args || {}) as Record<string, any>;
+          let toolResult: Record<string, any>;
+          try {
+            toolResult = await executeAssistantTool(callName, callArgs);
+          } catch (toolErr: any) {
+            toolResult = { ok: false, error: toolErr?.message || 'Amal bajarishda xatolik.' };
+          }
+          if (toolResult.ok || toolResult.saved || toolResult.deleted) {
+            executedSummaries.push(callName);
+          }
+          fnResponseParts.push({
+            functionResponse: {
+              id: fc.id,
+              name: callName,
+              response: toolResult,
+            },
+          });
+        }
+
+        const prevModelContent = {
+          role: 'model',
+          parts: collectedFnCalls.map((fc) => ({ functionCall: fc })),
+        };
+        const followUpContents = [
+          ...contents,
+          prevModelContent,
+          { role: 'user', parts: fnResponseParts },
+        ];
+
+        const { stream: followStream } = await resilientGenerateContentStream(ai, {
+          preferredModel: usedModelName,
+          contents: followUpContents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+
+        for await (const chunk of followStream) {
+          const piece = chunk.text || '';
+          if (piece) {
+            fullAnswer += piece;
+            sendEvent({ type: 'delta', text: piece });
+          }
+        }
+
+        if (!fullAnswer.trim() && executedSummaries.length > 0) {
+          fullAnswer = "So'rovingiz bo'yicha kerakli amal bajarildi!";
+          sendEvent({ type: 'delta', text: fullAnswer });
+        }
+      }
+
       if (!fullAnswer.trim()) {
-        if (streamErr) throw streamErr;
         throw new Error("Gemini AI bo'sh javob qaytardi. Qayta urinib ko'ring.");
       }
 
@@ -1335,19 +1604,55 @@ QAT'IY QOIDALAR:
           }
         );
         savedAiMsgId = savedAi.id;
+
+        // Emit done immediately, then index & extract memories asynchronously in the background
+        const appUid = caller.appUserId || caller.sqlUser.uid;
+        const sqlUid = caller.sqlUser.id;
+        const convIdSnapshot = activeConversationId;
+        const savedMsgIdSnapshot = savedAiMsgId;
+        void (async () => {
+          try {
+            await indexMemoryNode({
+              sqlUserId: sqlUid,
+              appUserId: appUid,
+              nodeType: 'conversation',
+              title: promptText ? promptText.slice(0, 100) : 'AI Suhbat',
+              summary: fullAnswer.slice(0, 240),
+              content: `SAVOL:\n${promptText}\n\nJAVOB:\n${fullAnswer}`,
+              tags: ['chat', subjectFilter || 'general'],
+              sourceRefType: 'ai_conversation',
+              sourceRefId: String(convIdSnapshot),
+              importance: 6,
+              aiClient: ai,
+            }).catch(() => {});
+
+            if (allowAutoMemory && promptText.length >= 10) {
+              await autoExtractStructuredMemories(ai, {
+                sqlUserId: sqlUid,
+                appUserId: appUid,
+                conversationId: convIdSnapshot,
+                userMessage: promptText,
+                aiResponse: fullAnswer,
+                sourceMessageId: savedMsgIdSnapshot,
+              }).catch(() => []);
+            }
+          } catch {}
+        })();
       }
 
       sendEvent({
         type: 'done',
         conversationId: activeConversationId,
         messageId: savedAiMsgId,
+        confirmedSavedAiMsg: Boolean(savedAiMsgId),
+        confirmedSavedAt: savedAiMsgId ? new Date().toISOString() : null,
         answer: fullAnswer,
         ...savedSourcesMeta,
       });
       res.end();
     } catch (err: any) {
       console.error('[KITESTAI Stream Error]:', err);
-      const errMessage = formatGeminiError(err);
+      const errMessage = extractReadableGeminiError(err);
       if (!res.headersSent) {
         return res.status(502).json({ error: errMessage });
       }
@@ -1378,14 +1683,9 @@ QAT'IY QOIDALAR:
     }
 
     try {
-      const bulkModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      let responseText = '';
-      let lastBulkErr: any = null;
-      for (const modelName of bulkModels) {
-        try {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: `Quyidagi tartibsiz yoki ko'chirib olingan test matnidan BARCHA test savollarini aniq ajratib ol va KITEST JSON formatiga keltir.
+      const { response: bulkResp } = await resilientGenerateContent(ai, {
+        preferredModel: 'gemini-4-hydrogen',
+        contents: `Quyidagi tartibsiz yoki ko'chirib olingan test matnidan BARCHA test savollarini aniq ajratib ol va KITEST JSON formatiga keltir.
 Fan: "${subject}"
 
 MATN:
@@ -1393,41 +1693,29 @@ ${rawText.slice(0, 24000)}
 
 TALABLAR:
 1. Har bir savoldan: "text" (savol matni), "codeSnippet" (agar kod bo'lsa), 4 ta "options" (A), B), C), D) prefikslarisiz toza variant matnlari), "correctOptionIndex" (0..3, agar matnda to'g'ri javob ko'rsatilgan bo'lsa o'shani ol, ko'rsatilmagan bo'lsa o'zing ilmiy jihatdan to'g'risini aniqla!), va "explanation" (qisqa izoh) qaytar.`,
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    text: { type: Type.STRING },
-                    codeSnippet: { type: Type.STRING },
-                    options: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    correctOptionIndex: { type: Type.INTEGER },
-                    explanation: { type: Type.STRING },
-                  },
-                  required: ['text', 'options', 'correctOptionIndex', 'explanation'],
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                text: { type: Type.STRING },
+                codeSnippet: { type: Type.STRING },
+                options: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
                 },
+                correctOptionIndex: { type: Type.INTEGER },
+                explanation: { type: Type.STRING },
               },
+              required: ['text', 'options', 'correctOptionIndex', 'explanation'],
             },
-          });
-          responseText = String(response.text || '').trim();
-          if (responseText) {
-            lastBulkErr = null;
-            break;
-          }
-        } catch (err: any) {
-          lastBulkErr = err;
-          console.warn(`[AI Parse Bulk] Model ${modelName} error:`, err?.message || err);
-        }
-      }
-      if (!responseText && lastBulkErr) {
-        throw lastBulkErr;
-      }
+          },
+        },
+      });
+      const responseText = String(bulkResp.text || '').trim();
 
       const parsed = JSON.parse(responseText || '[]');
       if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -1466,7 +1754,7 @@ TALABLAR:
       res.json({ success: true, questions, count: questions.length });
     } catch (err: any) {
       console.error('[AI Parse Bulk Error]:', err);
-      res.status(502).json({ error: formatGeminiError(err) });
+      res.status(502).json({ error: extractReadableGeminiError(err) });
     }
   });
 

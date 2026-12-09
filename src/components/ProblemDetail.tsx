@@ -3,6 +3,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
 import { TestItem, User, Submission, QuizQuestion, CertificateData } from '../types';
 import { KitestEmblem, playKitestSound } from './KitestEmblem';
+import { KitestAiAvatar } from './KitestAiEmblem';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
   Clock,
   Flag,
@@ -28,6 +30,7 @@ import {
   ShieldAlert,
   Lock,
   Image as ImageIcon,
+  Gamepad2,
 } from 'lucide-react';
 import { KitestRotatingActionLoader } from './KitestRotatingActionLoader';
 
@@ -40,6 +43,7 @@ interface ProblemDetailProps {
   onRequireLogin: () => void;
   onOpenCertificate?: (cert: CertificateData) => void;
   onOpenCertificatesStore?: () => void;
+  onPlayTestAsQuiz?: (test: TestItem, mode: 'solo' | 'bots' | 'live' | 'minigame') => void;
   onSubmissionComplete: (
     submission: Submission,
     updatedUser: User,
@@ -58,6 +62,7 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
   onRequireLogin,
   onOpenCertificate,
   onOpenCertificatesStore,
+  onPlayTestAsQuiz,
   onSubmissionComplete,
 }) => {
   const [stage, setStage] = useState<ExamStage>('pre_exam');
@@ -71,6 +76,7 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
   // Timer & Submission state
   const [secondsLeft, setSecondsLeft] = useState<number>(test.durationMinutes * 60);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string>('');
   const [resultSubmission, setResultSubmission] = useState<Submission | null>(null);
   const [updatedUserScore, setUpdatedUserScore] = useState<number>(
     currentUser?.totalScore || 0
@@ -205,6 +211,7 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
     setFlaggedIds({});
     setFocusWarnings(0);
     setSecondsLeft(test.durationMinutes * 60);
+    setSubmitError('');
     hasSubmittedRef.current = false;
     enteredFullscreenRef.current = false;
     startTimeRef.current = Date.now();
@@ -212,8 +219,11 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
 
     try {
       if (document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-        enteredFullscreenRef.current = true;
+        Promise.resolve(document.documentElement.requestFullscreen())
+          .then(() => {
+            enteredFullscreenRef.current = true;
+          })
+          .catch(() => {});
       }
     } catch {}
   };
@@ -222,14 +232,19 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
   const submitExam = async (
     reason: 'manual' | 'timeout' | 'anticheat' | 'zoom_exit'
   ) => {
-    if (hasSubmittedRef.current || !currentUser) return;
+    if (hasSubmittedRef.current) return;
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
     hasSubmittedRef.current = true;
     setIsSubmitting(true);
+    setSubmitError('');
     stopEyeCamera();
 
     try {
       if (document.fullscreenElement && document.exitFullscreen) {
-        await document.exitFullscreen();
+        Promise.resolve(document.exitFullscreen()).catch(() => {});
       }
     } catch {}
 
@@ -242,11 +257,13 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
     );
 
     try {
+      const authHeaders = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(`/api/tests/${test.id}/submit`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           userId: currentUser.id,
+          userSnapshot: currentUser,
           answers: answersRef.current,
           timeSpentSeconds,
           warningsCount: reason === 'zoom_exit' ? focusWarnings + 1 : focusWarnings,
@@ -254,7 +271,7 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.submission) {
         setResultSubmission(data.submission);
         if (data.user) {
@@ -279,9 +296,13 @@ export const ProblemDetail: React.FC<ProblemDetailProps> = ({
         }
       } else {
         hasSubmittedRef.current = false;
+        setSubmitError(
+          data?.error || 'Natijani saqlashda xatolik yuz berdi. Qayta urinib ko‘ring.'
+        );
       }
     } catch {
       hasSubmittedRef.current = false;
+      setSubmitError('Server bilan aloqa uzildi. Internetni tekshirib qayta urinib ko‘ring.');
     } finally {
       setIsSubmitting(false);
     }
@@ -489,10 +510,10 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
       >
         <button
           onClick={onBack}
-          className="text-xs font-medium text-slate-400 hover:text-white flex items-center gap-1.5 transition-colors"
+          className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Testlar ro'yxatiga qaytish</span>
+          <span>Testlar ro&apos;yxatiga qaytish</span>
         </button>
 
         {/* STRICT 1ST ATTEMPT SCORING BANNER */}
@@ -528,7 +549,10 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
         <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
           <div className="p-6 sm:p-8 border-b border-slate-800">
             <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
-              <KitestEmblem size="sm" showVerifiedSeal={true} />
+              <div className="flex items-center gap-2.5">
+                <KitestAiAvatar size="sm" variant="squircle" surface="dark" />
+                <KitestEmblem size="sm" showVerifiedSeal={true} />
+              </div>
               <div className="flex items-center gap-2 text-xs text-slate-400 font-mono">
                 <span className="text-emerald-400 font-bold">#{test.id}</span>
                 <span>·</span>
@@ -631,21 +655,34 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
                 )}
               </div>
 
-              <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={handleStartExam}
-                className="py-3.5 px-7 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20"
-              >
-                <Maximize2 className="w-4 h-4" />
-                <span>
-                  {currentUser
-                    ? hasSolvedBefore
-                      ? 'Qayta Mashq Qilish (+0 ball)'
-                      : '1-Urinishni Boshlash (Ball uchun)'
-                    : 'Tizimga kirish va Boshlash'}
-                </span>
-              </motion.button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {onPlayTestAsQuiz && (
+                  <button
+                    type="button"
+                    onClick={() => onPlayTestAsQuiz(test, 'bots')}
+                    className="py-3.5 px-5 rounded-xl bg-gradient-to-r from-[#46178f] to-indigo-600 hover:from-[#5720b0] hover:to-indigo-500 border-b-[3px] border-[#25076b] text-xs sm:text-sm font-black text-white transition-all flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                  >
+                    <Gamepad2 className="w-4 h-4" />
+                    <span>KITEST QUIZ Qilib O&apos;ynash</span>
+                  </button>
+                )}
+
+                <motion.button
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.98 }}
+                  onClick={handleStartExam}
+                  className="py-3.5 px-7 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 cursor-pointer"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                  <span>
+                    {currentUser
+                      ? hasSolvedBefore
+                        ? 'Qayta Mashq Qilish (+0 ball)'
+                        : '1-Urinishni Boshlash (Ball uchun)'
+                      : 'Tizimga kirish va Boshlash'}
+                  </span>
+                </motion.button>
+              </div>
             </div>
           </div>
         </div>
@@ -668,19 +705,17 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
             ? { filter: 'sepia(18%) brightness(92%) contrast(96%)' }
             : undefined
         }
-        className="fixed inset-0 z-50 bg-gradient-to-br from-[#0c142b] via-[#111c3a] to-[#181133] text-slate-100 overflow-y-auto flex flex-col transition-all relative"
+        className="fixed inset-0 z-[80] bg-gradient-to-br from-[#0c142b] via-[#111c3a] to-[#181133] text-slate-100 overflow-y-auto flex flex-col transition-all"
       >
         {/* Jingalakli va Matematik Ilmiy Fon Rasmlari (Rich Curly Doodles Wallpaper) */}
-        <div className="absolute inset-0 pointer-events-none opacity-[0.24] overflow-hidden">
+        <div className="fixed inset-0 pointer-events-none opacity-[0.22] overflow-hidden">
           <svg width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <pattern id="curly-doodles" width="220" height="220" patternUnits="userSpaceOnUse">
-                {/* Spiral curly swirls */}
                 <path d="M30 40 Q70 10 110 40 T190 40 Q220 80 180 120 T130 160 Q80 200 40 160 Z" fill="none" stroke="#38bdf8" strokeWidth="2.5" />
                 <path d="M50 120 Q100 80 150 120 T200 170" fill="none" stroke="#ec4899" strokeWidth="2" strokeDasharray="5 5" />
                 <path d="M10 180 Q60 140 110 180 T170 210" fill="none" stroke="#a855f7" strokeWidth="2" />
                 <path d="M80 60 Q100 30 130 50 Q150 80 120 100 Q90 100 80 80" fill="none" stroke="#f59e0b" strokeWidth="2.2" />
-                {/* Mathematical curly symbols & stars */}
                 <circle cx="65" cy="65" r="14" fill="none" stroke="#38bdf8" strokeWidth="2" />
                 <circle cx="160" cy="150" r="18" fill="none" stroke="#10b981" strokeWidth="2.2" />
                 <path d="M35 170 L55 170 M45 160 L45 180" stroke="#f43f5e" strokeWidth="2.5" strokeLinecap="round" />
@@ -690,10 +725,9 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
             </defs>
             <rect width="100%" height="100%" fill="url(#curly-doodles)" />
           </svg>
+          <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-sky-600/15 blur-3xl" />
+          <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-purple-600/15 blur-3xl" />
         </div>
-        {/* Ambient colored glowing orbs */}
-        <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-sky-600/15 blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-purple-600/15 blur-3xl pointer-events-none" />
 
         {/* 60-Soniya Zoomdan Chiqqanda Firibgarlik Kodini So'rash Modali */}
         {cheatModalOpen && (
@@ -857,8 +891,24 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
           </div>
         </div>
 
+        {/* Submit error banner so failed finishes are never silent */}
+        {submitError && (
+          <div className="relative z-10 max-w-[1320px] w-full mx-auto px-4 sm:px-8 pt-4">
+            <div className="p-3.5 rounded-xl bg-rose-950/90 border border-rose-500/60 text-xs text-rose-100 flex items-center justify-between gap-3">
+              <span>{submitError}</span>
+              <button
+                type="button"
+                onClick={() => submitExam('manual')}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold shrink-0 cursor-pointer"
+              >
+                Qayta yuborish
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Main Exam Content inside Zoom Screen */}
-        <div className="max-w-[1320px] w-full mx-auto px-4 sm:px-8 py-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="relative z-10 max-w-[1320px] w-full mx-auto px-4 sm:px-8 py-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Left 8 Cols: Active Question Sheet */}
           <div className="lg:col-span-8">
             <AnimatePresence mode="wait">
@@ -1188,10 +1238,10 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             onClick={onBack}
-            className="text-xs font-medium text-slate-400 hover:text-white flex items-center gap-1.5"
+            className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Testlar ro'yxatiga qaytish</span>
+            <span>Testlar ro&apos;yxatiga qaytish</span>
           </button>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1376,6 +1426,42 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
           </div>
         </div>
 
+        {/* Post-Test Kahoot Bonus Mini-Game & Leaderboard Card */}
+        {onPlayTestAsQuiz && (
+          <div className="p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-[#25076b] via-[#46178f] to-indigo-900 border-2 border-purple-400/50 text-white shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-white/15 text-amber-300 text-[11px] font-black uppercase tracking-wider">
+                <Gamepad2 className="w-3.5 h-3.5" />
+                <span>Testdan Keyingi Kahoot O&apos;yini (+10 Ball)</span>
+              </div>
+              <h3 className="text-base sm:text-lg font-black">
+                Kahoot uslubida Bonus O&apos;yin o&apos;ynang va +10 ball yutib oling!
+              </h3>
+              <p className="text-xs text-purple-100/90">
+                Yulduzlar poygasida qatnashing, 1–3-o&apos;rin g&apos;oliblar podiumida o&apos;z o&apos;rningizni ko&apos;ring yoki ushbu testni KITEST QUIZ da bellashing.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onPlayTestAsQuiz(test, 'minigame')}
+                className="px-4 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 border-b-[4px] border-amber-600 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer shadow-lg"
+              >
+                <Zap className="w-4 h-4 fill-current" />
+                <span>Bonus O&apos;yin (+10 Ball)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onPlayTestAsQuiz(test, 'bots')}
+                className="px-4 py-3 rounded-xl bg-white hover:bg-purple-50 border-b-[4px] border-purple-200 text-[#46178f] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer shadow-lg"
+              >
+                <Trophy className="w-4 h-4" />
+                <span>KITEST QUIZ da O&apos;ynash</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Question-by-Question Breakdown */}
         <div className="space-y-4">
           <h2 className="text-base font-semibold text-white">
@@ -1466,5 +1552,26 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
     );
   }
 
-  return null;
+  return (
+    <div className="max-w-xl mx-auto px-4 py-10">
+      <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 text-center space-y-4">
+        <div className="flex justify-center">
+          <KitestAiAvatar size="lg" variant="squircle" surface="dark" />
+        </div>
+        <div className="text-base font-bold text-white">
+          Test savollari topilmadi yoki yuklanmoqda
+        </div>
+        <p className="text-xs text-slate-400">
+          Test ro&apos;yxatiga qaytib boshqa testni tanlashingiz mumkin.
+        </p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white cursor-pointer"
+        >
+          Orqaga qaytish
+        </button>
+      </div>
+    </div>
+  );
 };

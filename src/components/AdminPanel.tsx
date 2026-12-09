@@ -72,11 +72,11 @@ import {
   Laptop,
   Terminal,
   Image as ImageIcon,
-  Bot,
   Brain,
 } from 'lucide-react';
 import { OFFICIAL_YOUTUBE_URL } from '../types';
 import { KIDTEST_LOGO_DATA_URL } from './KitestEmblem';
+import { KitestAiEmblemMark } from './KitestAiEmblem';
 import { FaceIdScannerModal } from './FaceIdScannerModal';
 
 interface AdminPanelProps {
@@ -2218,7 +2218,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               : 'bg-slate-900 text-indigo-300 hover:text-white border border-indigo-500/40'
           }`}
         >
-          <Bot className="w-4 h-4 text-indigo-400" />
+          <KitestAiEmblemMark size={18} />
           <span>✨ AI Studio Ilovalar</span>
         </button>
 
@@ -3995,7 +3995,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-cyan-300 flex items-center gap-2">
-                    <Bot className="w-4 h-4 text-cyan-400" />
+                    <KitestAiEmblemMark size={18} />
                     <span>🤖 KitestBot / Telegram Bot Havolasi</span>
                   </label>
                   {extKitestBotUrl && (
@@ -5668,7 +5668,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-                <Bot className="w-5 h-5 text-indigo-400" />
+                <KitestAiEmblemMark size={22} />
                 <span>AI Studio Publish Qilingan Ilovalar ({adminAiApps.length})</span>
               </h2>
               <p className="text-xs text-slate-400">

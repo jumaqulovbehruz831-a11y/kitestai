@@ -2,6 +2,8 @@ import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User, QuizQuestion, TestItem, Difficulty, ADMIN_EMAIL } from '../types';
 import { KitestEmblem, playKitestSound } from './KitestEmblem';
+import { KitestAiAvatar, KitestAiEmblemMark } from './KitestAiEmblem';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 import aiWorkspaceImg from '../assets/images/mohirdev_ai_workspace_1795275930710.jpg';
 import {
   Plus,
@@ -519,13 +521,14 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
 
     setIsSubmitting(true);
     try {
+      const headers = await getKitestAuthHeaders({
+        'Content-Type': 'application/json',
+        'x-user-email': currentUser?.email || ADMIN_EMAIL,
+        ...(isAdminUnlocked && adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
+      });
       const res = await fetch('/api/tests', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          ...(isAdminUnlocked && adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
-        },
+        headers,
         body: JSON.stringify({
           title: effectiveTitle,
           subject,
@@ -536,8 +539,10 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
           shuffleQuestions,
           showExplanations,
           questions: finalQuestions,
+          authorId: currentUser?.id,
           authorName: currentUser?.name || 'KITEST Foydalanuvchisi',
           authorEmail: currentUser?.email || ADMIN_EMAIL,
+          userSnapshot: currentUser,
         }),
       });
 
@@ -597,19 +602,23 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
               onClick={async () => {
                 if (!currentUser) return;
                 try {
+                  const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
                   await fetch('/api/creators/request', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers,
                     body: JSON.stringify({ userId: currentUser.id, note: "Test yaratish uchun ruxsat so'rovi" }),
                   });
-                  alert("Ruxsat so'rovingiz Bosh Adminga yuborildi!");
+                  setError("Ruxsat so'rovingiz Bosh Adminga yuborildi!");
                 } catch {}
               }}
               className="flex-1 py-3 px-4 rounded-xl bg-purple-600 hover:bg-purple-500 text-xs font-black text-white transition-all shadow-lg shadow-purple-600/30 cursor-pointer"
             >
-              Admindan Ruxsat So'rash
+              Admindan Ruxsat So&apos;rash
             </button>
           </div>
+          {error && (
+            <div className="text-xs font-semibold text-emerald-400 pt-1">{error}</div>
+          )}
         </div>
       </div>
     );
@@ -624,7 +633,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-800">
         <div className="flex items-center gap-3">
-          <KitestEmblem size="sm" showVerifiedSeal={true} />
+          <KitestAiAvatar size="lg" variant="squircle" surface="dark" />
           <div>
             <div className="text-xs text-sky-400 font-medium flex items-center gap-1.5">
               <span>Ketma-ket Savollar Konstruktori + Sun'iy Intellekt</span>
@@ -803,9 +812,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
           <section className="p-5 rounded-xl bg-gradient-to-r from-indigo-950/60 via-slate-900 to-sky-950/60 border border-sky-500/40 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-lg bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
-                  <Sparkles className="w-5 h-5" />
-                </div>
+                <KitestAiAvatar size="md" variant="squircle" surface="dark" />
                 <div>
                   <h3 className="text-sm font-bold text-white flex items-center gap-2">
                     <span>KITEST Sun'iy Intellekt (AI) Test Generatori</span>
@@ -963,7 +970,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                           </>
                         ) : (
                           <>
-                            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                            <KitestAiEmblemMark size={16} />
                             <span>
                               {card.text.trim()
                                 ? 'AI bilan variantlarni to‘ldirish'
@@ -1139,11 +1146,11 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                           disabled={aiLoadingCardId === card.id}
                           className="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer shadow-md transition-all"
                         >
-                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                          <KitestAiEmblemMark size={16} />
                           <span>
                             {aiLoadingCardId === card.id
                               ? "AI rasmni o'qimoqda va tahlil qilmoqda..."
-                              : "✨ AI bilan rasmni o'qish (savol va javoblarni chiqarish)"}
+                              : "AI bilan rasmni o'qish (savol va javoblarni chiqarish)"}
                           </span>
                         </button>
                       </div>

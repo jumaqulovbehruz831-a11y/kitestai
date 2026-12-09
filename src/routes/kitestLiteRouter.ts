@@ -14,6 +14,7 @@ import {
 } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { logPlatformActivity } from '../db/globalMemoryRepo.ts';
+import { resilientGenerateContent } from '../services/geminiResilientService.ts';
 
 export type QuizQuestionType =
   | 'multiple_choice'
@@ -40,7 +41,9 @@ export interface KitestLiteQuestion {
 export interface KitestLiteRouterDeps {
   getAppUsers: () => any[];
   getAppTests: () => any[];
-  saveCustomTestToDb: (test: any) => void;
+  saveCustomTestToDb: (test: any) => any;
+  awardUserQuizBonus?: (userId: string, bonusPoints: number, reasonTitle: string) => any;
+  createNotification?: (item: any) => any;
   getActiveSessions: () => Map<string, { sessionToken: string; loggedInAt: string }>;
   verifyAdminSession: (token?: string) => { valid: boolean; actor?: string };
   broadcastWs: (payload: Record<string, any>) => void;
@@ -223,63 +226,47 @@ QAT'IY FORMAT QOIDALARI:
    - "sequenceItems": agar "sequence" bo'lsa, "options" bilan bir xil to'g'ri tartibdagi elementlar massivi
    - "explanation": 1-2 gapli qisqa ilmiy izoh (o'zbek tilida).`;
 
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-  let rawJson = '';
-  let lastErr: any = null;
-
-  for (const modelName of candidateModels) {
-    try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              titleSuggested: { type: Type.STRING },
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    questionType: { type: Type.STRING },
-                    text: { type: Type.STRING },
-                    options: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    correctOptionIndex: { type: Type.INTEGER },
-                    correctOptionIndices: {
-                      type: Type.ARRAY,
-                      items: { type: Type.INTEGER },
-                    },
-                    sequenceItems: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    explanation: { type: Type.STRING },
-                  },
-                  required: ['questionType', 'text', 'options', 'correctOptionIndex', 'explanation'],
+  const { response } = await resilientGenerateContent(ai, {
+    preferredModel: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          titleSuggested: { type: Type.STRING },
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                questionType: { type: Type.STRING },
+                text: { type: Type.STRING },
+                options: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
                 },
+                correctOptionIndex: { type: Type.INTEGER },
+                correctOptionIndices: {
+                  type: Type.ARRAY,
+                  items: { type: Type.INTEGER },
+                },
+                sequenceItems: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                explanation: { type: Type.STRING },
               },
+              required: ['questionType', 'text', 'options', 'correctOptionIndex', 'explanation'],
             },
-            required: ['titleSuggested', 'questions'],
           },
         },
-      });
-      rawJson = String(response.text || '').trim();
-      if (rawJson) {
-        lastErr = null;
-        break;
-      }
-    } catch (err: any) {
-      lastErr = err;
-    }
-  }
-
-  if (!rawJson && lastErr) throw lastErr;
+        required: ['titleSuggested', 'questions'],
+      },
+    },
+  });
+  const rawJson = String(response.text || '').trim();
   const parsed = safeJsonParse<{ titleSuggested?: string; questions?: any[] }>(rawJson, {});
   const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
   const normalized = rawList
@@ -610,6 +597,34 @@ export async function recordQuizUserPlay(params: {
 
 export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
   const router = express.Router();
+  const claimedSoloIds = new Set<string>();
+  const awardedRoomPins = new Set<string>();
+  const claimedBonusKeys = new Set<string>();
+
+  async function awardRoomParticipantsOnce(pin: string, roomTitle: string) {
+    if (awardedRoomPins.has(pin)) return;
+    awardedRoomPins.add(pin);
+    if (awardedRoomPins.size > 1000) {
+      const first = awardedRoomPins.values().next().value;
+      if (first) awardedRoomPins.delete(first);
+    }
+    try {
+      const parts = await sqlDb
+        .select()
+        .from(kitestLiteParticipants)
+        .where(eq(kitestLiteParticipants.roomPin, pin));
+      const seenUsers = new Set<string>();
+      for (const p of parts) {
+        if (p.participantKey.startsWith('bot_')) continue;
+        const avatar = safeJsonParse<Record<string, any>>(p.avatarJson, {});
+        const appUserId = String(avatar.appUserId || '').trim();
+        if (appUserId && !seenUsers.has(appUserId)) {
+          seenUsers.add(appUserId);
+          deps.awardUserQuizBonus?.(appUserId, 10, `${roomTitle} (Jonli O'yin)`);
+        }
+      }
+    } catch {}
+  }
 
   async function ensureSeededQuizzesAndTournaments() {
     try {
@@ -1082,6 +1097,17 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         });
       }
 
+      const savedTest = deps.saveCustomTestToDb?.({
+        quizKey: targetKey,
+        title: cleanTitle,
+        description: String(description || '').trim(),
+        subject: String(subject || 'Umumiy').trim(),
+        authorId: caller.id,
+        authorName: caller.name,
+        authorEmail: caller.email,
+        questions: normalizedQuestions,
+      });
+
       await logPlatformActivity({
         actorAppUserId: caller.id,
         actorEmail: caller.email,
@@ -1093,8 +1119,9 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       return res.status(201).json({
         success: true,
         quizKey: targetKey,
+        savedTest,
         questionsCount: normalizedQuestions.length,
-        message: "Viktorina doimiy bazaga muvaffaqiyatli saqlandi!",
+        message: "Viktorina hamda Testlar bo'limiga muvaffaqiyatli saqlandi!",
       });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
@@ -1440,12 +1467,19 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       )
       .limit(1);
 
+    const authUser = await resolveTeacherCaller(req);
+    const rawAvatar = req.body?.avatar || { emoji: '🦊', bg: '#4F46E5', accessory: 'crown' };
+    const avatarPayload = {
+      ...rawAvatar,
+      ...(authUser?.id ? { appUserId: authUser.id } : {}),
+    };
+
     if (existingParts[0]) {
       await sqlDb
         .update(kitestLiteParticipants)
         .set({
           name,
-          avatarJson: JSON.stringify(avatar),
+          avatarJson: JSON.stringify(avatarPayload),
           updatedAt: new Date(),
         })
         .where(eq(kitestLiteParticipants.id, existingParts[0].id));
@@ -1454,7 +1488,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         roomPin: pin,
         participantKey,
         name,
-        avatarJson: JSON.stringify(avatar),
+        avatarJson: JSON.stringify(avatarPayload),
         score: 0,
         streak: 0,
         correctCount: 0,
@@ -1615,6 +1649,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
           .update(kitestLiteRooms)
           .set({ status: 'finished', updatedAt: new Date() })
           .where(eq(kitestLiteRooms.pin, pin));
+        await awardRoomParticipantsOnce(pin, room.title);
       } else {
         await sqlDb
           .update(kitestLiteRooms)
@@ -1632,6 +1667,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         .update(kitestLiteRooms)
         .set({ status: 'finished', updatedAt: new Date() })
         .where(eq(kitestLiteRooms.pin, pin));
+      await awardRoomParticipantsOnce(pin, room.title);
     } else if (action === 'restart') {
       await sqlDb
         .update(kitestLiteRooms)
@@ -1814,6 +1850,8 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     const caller = await resolveTeacherCaller(req);
     const {
       quizKey,
+      sourceTestId,
+      soloSessionId,
       playerName,
       avatarEmoji,
       answers,
@@ -1822,19 +1860,44 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       tournamentId,
     } = req.body || {};
 
-    if (!quizKey || !Array.isArray(answers)) {
+    if ((!quizKey && !sourceTestId) || !Array.isArray(answers)) {
       return res.status(400).json({ error: 'Viktorina va javoblar yuborilishi shart.' });
     }
 
-    const rows = await sqlDb
-      .select()
-      .from(quizGames)
-      .where(eq(quizGames.quizKey, String(quizKey)))
-      .limit(1);
-    const quiz = rows[0];
-    if (!quiz) return res.status(404).json({ error: 'Viktorina topilmadi.' });
+    let quizTitle = '';
+    let questions: KitestLiteQuestion[] = [];
 
-    const questions = safeJsonParse<KitestLiteQuestion[]>(quiz.questionsJson, []);
+    if (quizKey) {
+      const rows = await sqlDb
+        .select()
+        .from(quizGames)
+        .where(eq(quizGames.quizKey, String(quizKey)))
+        .limit(1);
+      if (rows[0]) {
+        quizTitle = rows[0].title;
+        questions = safeJsonParse<KitestLiteQuestion[]>(rows[0].questionsJson, []);
+      }
+    }
+
+    if (questions.length === 0) {
+      const lookupTestId = String(
+        sourceTestId || (String(quizKey || '').startsWith('test_') ? String(quizKey).slice(5) : '')
+      ).trim();
+      if (lookupTestId) {
+        const foundTest = deps.getAppTests().find((t) => String(t.id) === lookupTestId);
+        if (foundTest && Array.isArray(foundTest.questions)) {
+          quizTitle = String(foundTest.title || 'KITEST Test');
+          questions = foundTest.questions
+            .map((q: any, idx: number) => normalizeQuestion(q, idx))
+            .filter((x: KitestLiteQuestion | null): x is KitestLiteQuestion => Boolean(x));
+        }
+      }
+    }
+
+    if (!quizTitle || questions.length === 0) {
+      return res.status(404).json({ error: 'Viktorina topilmadi.' });
+    }
+
     let totalScore = 0;
     let correctCount = 0;
     let streak = 0;
@@ -1905,12 +1968,16 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       });
     }
     standings.sort((a, b) => b.score - a.score);
+    const userRank = standings.findIndex((s) => s.isUser) + 1;
 
     let updatedStats = null;
+    let rewardPoints = 0;
+    let updatedUser = null;
+
     if (caller?.id) {
       updatedStats = await recordQuizUserPlay({
         appUserId: caller.id,
-        quizTitle: quiz.title,
+        quizTitle,
         score: totalScore,
         correctCount,
         totalQuestions: questions.length,
@@ -1918,6 +1985,19 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         fastestMs: fastestMs < 999999 ? fastestMs : undefined,
         mode: String(mode || 'solo'),
       });
+
+      const dedupKey = soloSessionId ? `${caller.id}::${String(soloSessionId)}` : '';
+      if (!dedupKey || !claimedSoloIds.has(dedupKey)) {
+        if (dedupKey) {
+          claimedSoloIds.add(dedupKey);
+          if (claimedSoloIds.size > 1500) {
+            const first = claimedSoloIds.values().next().value;
+            if (first) claimedSoloIds.delete(first);
+          }
+        }
+        updatedUser = deps.awardUserQuizBonus?.(caller.id, 10, `${quizTitle} (KITEST QUIZ)`) || null;
+        rewardPoints = updatedUser ? 10 : 0;
+      }
     }
 
     if (tournamentId && caller?.id) {
@@ -1942,8 +2022,75 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       accuracyPct,
       durationSec: Math.max(1, Number(durationSec) || 15),
       standings,
+      userRank,
       breakdown,
       stats: updatedStats,
+      rewardPoints,
+      updatedUser,
+    });
+  });
+
+  router.post('/bonus-game/claim', async (req, res) => {
+    const caller = await resolveTeacherCaller(req);
+    const cleanTitle = String(req.body?.title || 'Kahoot Bonus O‘yin').trim().slice(0, 120);
+    const miniScore = Math.max(0, Math.min(2000, Math.round(Number(req.body?.miniScore) || 0)));
+    const claimKey = String(req.body?.claimKey || `bonus_${Date.now()}`).trim().slice(0, 120);
+    const playerName = String(req.body?.playerName || caller?.name || 'Siz').trim().slice(0, 40);
+    const avatarEmoji = String(req.body?.avatarEmoji || '🦊').trim().slice(0, 8);
+
+    const botPool = [
+      { name: 'Alisher AI', avatarEmoji: '🤖', score: 350 },
+      { name: 'Madina Turbo', avatarEmoji: '🦉', score: 290 },
+      { name: 'Sardor Cyber', avatarEmoji: '🦁', score: 220 },
+      { name: 'Zarina Mantiq', avatarEmoji: '🐼', score: 150 },
+    ];
+    const standings = [
+      { name: playerName, avatarEmoji, score: miniScore, isUser: true },
+      ...botPool.map((b) => ({ ...b, isUser: false })),
+    ].sort((a, b) => b.score - a.score);
+    const userRank = standings.findIndex((s) => s.isUser) + 1;
+
+    if (!caller?.id) {
+      return res.json({
+        success: true,
+        miniScore,
+        standings,
+        userRank,
+        rewardPoints: 0,
+        alreadyClaimed: false,
+        updatedUser: null,
+      });
+    }
+
+    const dedup = `${caller.id}::${claimKey}`;
+    if (claimedBonusKeys.has(dedup)) {
+      return res.json({
+        success: true,
+        miniScore,
+        standings,
+        userRank,
+        rewardPoints: 0,
+        alreadyClaimed: true,
+        updatedUser: null,
+      });
+    }
+    claimedBonusKeys.add(dedup);
+    if (claimedBonusKeys.size > 1500) {
+      const first = claimedBonusKeys.values().next().value;
+      if (first) claimedBonusKeys.delete(first);
+    }
+
+    const updatedUser =
+      deps.awardUserQuizBonus?.(caller.id, 10, `${cleanTitle} (Kahoot Bonus O'yin)`) || null;
+
+    return res.json({
+      success: true,
+      miniScore,
+      standings,
+      userRank,
+      rewardPoints: updatedUser ? 10 : 0,
+      alreadyClaimed: false,
+      updatedUser,
     });
   });
 

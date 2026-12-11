@@ -411,6 +411,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       const data = await res.json();
       if (res.ok && data.user) {
         if (data.sessionToken) {
+          setInMemoryUserSessionToken(data.sessionToken);
           try {
             sessionStorage.setItem('kitest_session_token', data.sessionToken);
           } catch {}
@@ -873,7 +874,7 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                 <RotatingPlainText
                   phrases={[
                     '🚀 Google Account va Haqiqiy Kamera Face ID orqali 1-soniyada kirish',
-                    '🧠 AI Test Tuzuvchi: Mavzu va savol sonini kiriting — AI tayyorlaydi',
+                    '📝 Test Yaratish va KITESTAI: AI yordamchingiz istalgan bo‘limga kirib test yaratib beradi',
                     '📚 3D Varaqlanadigan Kitoblar, Video Kurslar va Ustozga Savol',
                     '⭐ Rang-barang Yulduzlar (Ko‘k, Yashil, Qizil, Sariq, Binafsha) • 2x–5x Ball',
                   ]}

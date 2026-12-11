@@ -42,15 +42,15 @@ const TUTORIAL_STEPS = [
   {
     id: 'ai-builder',
     icon: Sparkles,
-    badge: '2-QADAM • AI SAVOL TUZISH',
-    title: "Sun'iy Intellekt (Gemini AI) Yordamida Savol Tuzish",
+    badge: '2-QADAM • TEST VA KITESTAI YORDAMCHI',
+    title: 'Test Yaratish va KITESTAI Orqali Avto-Tuzish',
     description:
-      "Har bir foydalanuvchi 'Test Yaratish' bo'limiga kirib, mavzuni yozishi va 'AI Savol Tuzish' tugmasini bosib sanoqli soniyada professional testlar yaratishi mumkin!",
+      "Test Yaratish bo'limida o'zingiz mustaqil savollar tuzishingiz mumkin. Yoki yon paneldagi KITESTAI Yordamchiga 'Testlar bo'limiga kirib test yaratib ber' desangiz, u o'sha bo'limga kirib ko'z oldingizda testni yaratib saqlaydi!",
     tips: [
-      "Mavzu va qiyinchilik darajasini tanlang — AI o'zi 4 variantli savollar va izohlar tuzadi",
-      "Tayyor testni '💾 Saqlash' tugmasi orqali bazaga qo'shing",
+      "Mavzu va savollar sonini KITESTAI ga ayting — u bo'limga kirib savollarni yozadi",
+      "Qo'lda tuzganda tayyor testni '💾 Saqlash' tugmasi orqali bazaga qo'shing",
     ],
-    actionLabel: 'AI Test Yaratishga o‘tish',
+    actionLabel: 'Test Yaratishga o‘tish',
     targetTab: 'quiz-builder',
   },
   {
@@ -128,7 +128,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
-                Barcha yangi funksiyalar, Qidiruv, AI Test, Video Majlis va Nastroyka bo'yicha to'liq tushuntirish
+                Barcha funksiyalar, Qidiruv, Test Yaratish, Video Majlis va KITESTAI Yordamchi bo'yicha qo'llanma
               </p>
             </div>
           </div>

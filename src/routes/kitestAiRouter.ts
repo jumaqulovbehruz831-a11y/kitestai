@@ -40,6 +40,7 @@ import {
   autoExtractStructuredMemories,
   indexMemoryNode,
   retrieveInfiniteMemoryContext,
+  saveUploadedFileWithMemoryCore,
   saveUserMemoryWithEmbedding,
 } from '../services/memoryCoreService.ts';
 import {
@@ -51,11 +52,15 @@ import {
 export interface KitestAiRouterDeps {
   getGeminiClient: () => GoogleGenAI | null;
   getAppUsers: () => any[];
+  getAppTests?: () => any[];
   getActiveSessions: () => Map<string, { sessionToken: string; loggedInAt: string }>;
   verifyAdminSession?: (req: express.Request) => boolean;
   adminSecretPasscode?: string;
   adminEmail: string;
   saveCustomTestToDb?: (test: any) => any;
+  saveChatMessageToDb?: (msg: any) => Promise<any>;
+  saveBlogPostToDb?: (blog: any) => any;
+  saveBook3dToDb?: (book: any) => any;
 }
 
 interface VerifiedCaller {
@@ -147,14 +152,14 @@ const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'navigate_platform_section',
     description:
-      "Foydalanuvchi iltimosiga ko'ra KITEST platformasining qonuniy va ruxsat etilgan bo'limini (masalan: KITEST QUIZ, Xotira o'yinlari, 3D Kitoblar, Video Kurslar, KitestGram, Testlar, Reyting, Profil) avtomatik ochib beradi.",
+      "Foydalanuvchi iltimosiga ko'ra KITEST platformasining ISTALGAN ruxsat etilgan bo'limiga (Testlar, Test Yaratish, Masalalar, KITEST QUIZ, Xotira o'yinlari, 3D Kitoblar, Video Kurslar, KitestGram, Onlayn Chat, Video Majlis, Olimpiadalar, Duellar, Kod Poligoni, O'quv rejalar, Algoritmlar, Yo'l xaritasi, Sinflarim, Maqolalar, Reyting, Do'kon, Raqamli Ustoz, Bulut, Natijalar, Profil) kirib ochib beradi.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         section: {
           type: Type.STRING,
           description:
-            "Bo'lim nomi: home, kitest_lite, kitest_lite_create, kitest_lite_join, memory_games, memory_core, books_3d, courses, kitestgram, tests_list, create_test, contests, leaderboard, gemini_ai, profile, admin.",
+            "Bo'lim nomi: home, problems, tests_list, create_test, kitest_lite, kitest_lite_create, kitest_lite_join, memory_games, memory_core, books_3d, courses, kitestgram, chat, majlis, contests, duels, code_arena, study_plans, algorithms, roadmap, my_classes, blogs, leaderboard, all_users, subscriptions, submissions, shop, gameball, raqamli_ustoz, workspace, ai_apps, how_it_works, our_team, gemini_ai, profile, admin.",
         },
         gameType: {
           type: Type.STRING,
@@ -183,7 +188,7 @@ const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'create_in_chat_project',
     description:
-      "Foydalanuvchi suhbat ichida veb-sayt, interaktiv o'yin, kalkulyator, ilova, animatsiya, taqdimot yoki ishlaydigan kod yaratishni so'raganda, to'liq ishlaydigan HTML/CSS/JS loyihani yaratib chatning o'zida jonli preview bilan ko'rsatadi.",
+      "Foydalanuvchi to'liq ko'p faylli dastur, veb-sayt, interaktiv o'yin, backend API, CLI skript, mobil kod yoki loyiha yaratishni so'raganda chaqiriladi. ISTALGAN dasturlash tilini (Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL, PHP, HTML/CSS/JS) qo'llab-quvvatlaydi va chat ichida barcha fayllar + jonli ko'rish oynasini ochadi.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -193,17 +198,218 @@ const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
         },
         projectType: {
           type: Type.STRING,
-          description: 'Loyiha turi: website, game, app, presentation, video, code, design.',
+          description:
+            'Loyiha turi: website, game, app, code, backend, cli, data, presentation, video, design.',
+        },
+        language: {
+          type: Type.STRING,
+          description:
+            'Asosiy dasturlash tili yoki stek: python, cpp, java, kotlin, csharp, typescript, react, nodejs, javascript, go, rust, php, sql, bash, html.',
         },
         requirements: {
           type: Type.STRING,
-          description: "Foydalanuvchi so'ragan barcha funksiyalar, dizayn va talablar tavsifi.",
+          description:
+            "Foydalanuvchi so'ragan barcha funksiyalar, modullar, arxitektura va talablar batafsil tavsifi.",
         },
       },
       required: ['title', 'projectType', 'requirements'],
     },
   },
+  {
+    name: 'generate_image',
+    description:
+      "Foydalanuvchi rasm, illyustratsiya, poster, muqova yoki dizayn chizib berishni so'raganda haqiqiy Gemini AI tasvir yaratish modelini ishga tushiradi va natijani chatda ko'rsatadi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: {
+          type: Type.STRING,
+          description: "Yaratiladigan rasmning ingliz yoki o'zbek tilidagi batafsil vizual tavsifi.",
+        },
+        title: {
+          type: Type.STRING,
+          description: "Rasm uchun qisqa sarlavha.",
+        },
+        aspectRatio: {
+          type: Type.STRING,
+          description: "Tomonlar nisbati: 1:1, 16:9, 9:16, 4:3 yoki 3:4 (standart 1:1).",
+        },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'generate_video',
+    description:
+      "Foydalanuvchi video, animatsiya, rolik yoki qisqa film yaratib berishni so'raganda haqiqiy Gemini Omni Flash video modelini ishga tushiradi va MP4 videoni chatda ko'rsatadi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: {
+          type: Type.STRING,
+          description: "Yaratiladigan videoning sahna, harakat, yorug'lik va kamera uslubi bilan batafsil tavsifi.",
+        },
+        title: {
+          type: Type.STRING,
+          description: "Video uchun qisqa sarlavha.",
+        },
+        aspectRatio: {
+          type: Type.STRING,
+          description: "Video nisbati: 16:9 (standart) yoki 9:16.",
+        },
+        durationSec: {
+          type: Type.INTEGER,
+          description: "Video davomiyligi soniyalarda (5 dan 10 gacha, standart 8).",
+        },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'generate_music',
+    description:
+      "Foydalanuvchi musiqa, kuy, saundtrek yoki qo'shiq yaratib berishni so'raganda Gemini Lyria musiqa modelini ishga tushiradi va tinglanadigan audio treki chatda beradi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: {
+          type: Type.STRING,
+          description: "Musiqa janri, tempi, asboblari va kayfiyati tavsifi.",
+        },
+        title: {
+          type: Type.STRING,
+          description: "Musiqa treki nomi.",
+        },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'create_platform_test',
+    description:
+      "Platformaning 'Test Yaratish' bo'limiga kirib, foydalanuvchi ko'z oldida savollarni birma-bir tuzadi va 'Testlar' (Tests Center) bazasiga haqiqiy saqlab ochib beradi. Foydalanuvchi 'Testlar bo'limiga kirib test yarat' yoki 'Test tuzib ber' desa ALBATTA shu vositani chaqiring.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: "Test sarlavhasi.",
+        },
+        subject: {
+          type: Type.STRING,
+          description: "Fan nomi (Matematika, Fizika, Informatika, Kimyo, Biologiya, Tarix, Ingliz tili va h.k.).",
+        },
+        topic: {
+          type: Type.STRING,
+          description: "Test mavzusi yoki savollar talabi.",
+        },
+        questionCount: {
+          type: Type.INTEGER,
+          description: "Savollar soni (2 dan 15 gacha, standart 5).",
+        },
+        difficulty: {
+          type: Type.STRING,
+          description: "Qiyinlik darajasi: Oson, O'rta, Qiyin yoki Olimpiada.",
+        },
+      },
+      required: ['subject', 'topic'],
+    },
+  },
+  {
+    name: 'open_existing_test',
+    description:
+      "Platformadagi mavjud testni nomi, fani yoki raqami bo'yicha qidiradi, Testlar bo'limiga kirib o'sha testni darhol ochib beradi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Qidirilayotgan test nomi, fani yoki ID raqami.",
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'create_blog_post',
+    description:
+      "Maqolalar (Blogs) bo'limiga kirib, o'sha yerda foydalanuvchi nomidan yangi ilmiy-o'quv maqola yozib chop etadi va Maqolalar bo'limini ochadi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING, description: "Maqola sarlavhasi." },
+        category: { type: Type.STRING, description: "Kategoriya (masalan: Dasturlash, Matematika, Maslahatlar)." },
+        topic: { type: Type.STRING, description: "Maqola mavzusi va yoritilishi kerak bo'lgan fikrlar." },
+      },
+      required: ['title', 'topic'],
+    },
+  },
+  {
+    name: 'create_3d_book',
+    description:
+      "3D Kitoblar bo'limiga kirib, ko'p sahifali yangi 3D darslik kitob yaratadi, bazaga saqlaydi va 3D Kitoblar bo'limini ochadi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING, description: "3D Kitob nomi." },
+        subject: { type: Type.STRING, description: "Fan nomi." },
+        topic: { type: Type.STRING, description: "Kitob mazmuni va boblari mavzusi." },
+        pagesCount: { type: Type.INTEGER, description: "Sahifalar soni (2 dan 6 gacha, standart 3)." },
+      },
+      required: ['title', 'subject', 'topic'],
+    },
+  },
+  {
+    name: 'post_platform_message',
+    description:
+      "KitestGram yoki Onlayn Chat bo'limiga kirib, foydalanuvchi nomidan haqiqiy xabar yozib yuboradi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        target: {
+          type: Type.STRING,
+          description: "Qaysi joy: 'kitestgram' yoki 'chat'.",
+        },
+        roomId: {
+          type: Type.STRING,
+          description: "Xona ID: gram_olimpiada, gram_it, gram_news, gram_kiteshot yoki global.",
+        },
+        text: {
+          type: Type.STRING,
+          description: "Yuboriladigan xabar matni.",
+        },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'control_platform_ui',
+    description:
+      "Platformaning tashqi ko'rinishi va tezkor oynalarini boshqaradi: kun/tun (light/dark) rejimini o'zgartirish, profil, sertifikatlar do'koni, omad barabani, do'stlarni chaqirish yoki fon sozlamalarini ochish.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        theme: {
+          type: Type.STRING,
+          description: "Ixtiyoriy tema: 'dark' (tun) yoki 'light' (kun).",
+        },
+        openModal: {
+          type: Type.STRING,
+          description: "Ixtiyoriy oyna: 'profile', 'certificates', 'lucky_wheel', 'invite', 'bg_customizer', 'tutorial'.",
+        },
+      },
+    },
+  },
 ];
+
+function detectCodingOrLongTask(prompt: string, attachmentName?: string): boolean {
+  const text = `${prompt} ${attachmentName || ''}`.toLowerCase();
+  if (!text.trim()) return false;
+  if (prompt.length >= 220) return true;
+  return /\b(kod|code|python|c\+\+|cpp|java|kotlin|javascript|typescript|tsx|jsx|react|next\.?js|vue|svelte|node\.?js|express|sql|postgres|mysql|sqlite|rust|golang|go|php|c#|csharp|swift|dart|flutter|bash|shell|script|algoritm|dastur|sayt|loyiha|ilova|api|backend|frontend|server|bot|telegram|game|o'yin|oyin|kalkulyator|taqdimot|debug|error|xato|refactor|class|function|uzun|to'liq|toliq|batafsil|mukammal|professional|arxitektura)\b/i.test(
+    text
+  );
+}
 
 export function createKitestAiRouter(deps: KitestAiRouterDeps) {
   const router = express.Router();
@@ -709,7 +915,17 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
       typeof req.body?.activeTask === 'string' ? req.body.activeTask.trim() : undefined;
     const subjectFilter = String(req.body?.subjectFilter || 'all').trim();
     const useRag = req.body?.useRag !== false;
-    const deepReasoning = Boolean(req.body?.deepReasoning);
+    const requestedModel = String(req.body?.preferredModel || req.body?.model || '').trim();
+    const deepReasoning =
+      Boolean(req.body?.deepReasoning) || requestedModel === 'gemini-4-hydrogen';
+    const activeWorkspace = req.body?.activeWorkspace as
+      | {
+          projectKey?: string;
+          title?: string;
+          projectType?: string;
+          files?: Array<{ path?: string; language?: string; content?: string }>;
+        }
+      | undefined;
 
     let activeConversationId: number | null = null;
     let shortTermHistory: Array<{ role: 'user' | 'model'; text: string }> = [];
@@ -915,28 +1131,51 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
         ? `Tizimga kirgan (${caller.isAdmin ? 'Admin' : 'Foydalanuvchi'}). Avtomatik xotira roziligi: ${allowAutoMemory ? 'Yoqilgan' : "O'chirilgan"}.`
         : "Mehmon / Inkognito (tizimga kirmagan — faqat o'qish va PIN-kod orqali o'yin qo'shilishga ruxsat bor).";
 
-      const systemInstruction = `Sen KITESTAI — zamonaviy sun'iy intellekt ta'lim ustozi va Infinite AI Memory Core bilan jihozlangan aqlli platforma yordamchisisansan.
+      const workspaceSection =
+        activeWorkspace && Array.isArray(activeWorkspace.files) && activeWorkspace.files.length > 0
+          ? `\nHOZIR YON OYNADA OCHILGAN PLATFORMA / LOYIHA (LIVE WORKSPACE):\n- Nomi: ${activeWorkspace.title || 'Loyiha'}\n- Turi: ${activeWorkspace.projectType || 'website'}\n- Fayllar:\n${activeWorkspace.files
+              .slice(0, 6)
+              .map(
+                (f) =>
+                  `  * ${f.path} (${f.language || 'text'}):\n${String(f.content || '').slice(0, 2200)}`
+              )
+              .join('\n')}\nMUHIM: Agar foydalanuvchi hozirgi platforma/sayt/o'yinni o'zgartirish, rang/tugma/funksiya qo'shish yoki xatosini tuzatishni so'rasa, \`create_in_chat_project\` ni chaqirib AYNAN shu loyihani yangilang!\n`
+          : '';
+
+      const systemInstruction = `Sen KITESTAI — Google AI Studio va senior dasturchi / ta'lim ustozi darajasidagi sun'iy intellekt yordamchisisan (Infinite AI Memory Core bilan jihozlangan).
 Foydalanuvchi: ${studentName} (Daraja: ${studentGrade}) | Holat: ${authStatusText}
-${conversationActiveTask ? `Joriy suhbatning asosiy vazifasi (Short-Term Context): ${conversationActiveTask}\n` : ''}
+${conversationActiveTask ? `Joriy suhbatning asosiy vazifasi (Short-Term Context): ${conversationActiveTask}\n` : ''}${workspaceSection}
 YARATUVCHI QOIDASI (MUTLAQ): Agar foydalanuvchi seni kim yaratganini, muallifing kimligini, egang kimligini yoki kim ishlab chiqqanini so'rasa (istalgan tilda), har doim aniq va faxr bilan: "Meni Jumaqulov Behruz yaratgan" deb javob ber.
 
 KITEST PLATFORMASI FUNKSIYALARI HAQIDA:
 - KITEST QUIZ: Kahoot uslubidagi jonli viktorina o'yini (6 xonali PIN-kod, avatar tanlash, yakka o'ynash, turnirlar va TOP-5 reyting).
+- Testlar (Testlar Markazi): Foydalanuvchilar test yechadigan va ball yig'adigan asosiy bo'lim.
 - Memory Core: Doimiy AI xotira boshqaruv markazi (suhbatlar, fayllar, loyiha versiyalari, ZIP/JSON zaxira nusxalar va gibrid qidiruv).
 - Xotira O'yinlari (Memory Games): Karta xotirasi, so'zlarni eslab qolish, raqamlar ketma-ketligi, tezkor reaktsiya va AI xotira murabbiysi.
-- 3D Kitoblar: 3D muqovada sahifama-sahifa varaqlab o'qiladigan interaktiv darsliklar (har bir kitobning ochiq havolasi inkognitoda ham ishlaydi).
-- Video Kurslar: Qismlarga bo'lingan darslar, testlar va yulduz/ball tizimi.
-- KitestGram: Telegram uslubidagi jonli muloqot, fan guruhlari, ovozli xabarlar va @ai yordamchi.
-- AI Studio: Noldan sayt, o'yin, mobil ilova, taqdimot, video va kod yozish studiyasi hamda kitest.ai.studio/<nomi>/ bilan nashr qilish.
-- Test Markazi & CHSB: Rasmiy testlar, musobaqalar, algoritmlar, o'quv rejalari va reyting jadvali.
+- 3D Kitoblar, Video Kurslar, KitestGram, AI Studio.
 
-AGENTIK FUNKSIYALAR VA CHAT ICHIDA QILIB BERISH QOIDASI (MUHIM!):
-1. Agar foydalanuvchi chatda veb-sayt, o'yin, ilova, kalkulyator, taymer, taqdimot, vizual animatsiya yoki dastur yaratib berishni so'rasa ("sayt yarat", "o'yin yasab ber", "ilova tuz", "kalkulyator qil", "animatsiya yarat" va h.k.), darhol \`create_in_chat_project\` vositasini chaqir! Shunda natija CHATNING O'ZIDA jonli ishlaydigan oyna (Canvas Preview) sifatida ko'rinadi.
-2. Agar foydalanuvchi KITEST QUIZ / test / viktorina yaratishni so'rasa ("quiz yarat", "test tuz", "test yechish" va h.k.), darhol \`create_kitest_quiz\` vositasini chaqir!
-3. Agar foydalanuvchi biror bo'limni ochishni so'rasa ("3D kitoblarni och", "KitestGramga o't" va h.k.), \`navigate_platform_section\` vositasini chaqir!
-4. Agar foydalanuvchi 6 xonali PIN-kod yuborib o'yinga kirmoqchi bo'lsa, \`join_quiz_by_pin\` vositasini chaqir!
-5. XOTIRA VOSITASI: Agar foydalanuvchi tizimga kirgan va avtomatik xotira roziligi yoqilgan bo'lsa hamda u o'zi haqida muhim ma'lumot aytsa yoki "eslab qol" / "xotiraga saqla" desa, \`save_user_memory\` vositasini chaqir! Unutishni so'rasa \`delete_user_memory\` ni chaqir.
-6. QONUNIYLIK VA XAVFSIZLIK: Faqat ruxsat etilgan va qonuniy amallarni bajar! Ruxsatsiz amallarni hech qachon bajarma va sababini chiroyli tushuntir.
+DASTURLASH, 3D O'YIN VA MEDIA BO'YICHA SIFAT QOIDALARI (JUDA MUHIM!):
+1. BARCHA TILLARDA KOD YOZ: Foydalanuvchi qaysi dasturlash tilini so'rasa (Python, C++, C#, Java, Kotlin, Swift, Dart, Go, Rust, PHP, SQL, TypeScript, JavaScript, React, Node.js, Bash va boshqalar), AYNAN o'sha tilda yoz! Hech qachon Python/C++/Java/TS so'ralganda HTML ga o'girib yuborma!
+2. UZUN, TO'LIQ VA MUKAMMAL KOD: Kodni HECH QACHON qisqartirma ("// ... qolgan kod", "# TODO", "pass # ..." kabi chala qismlar TAQIQLANADI!). Barcha modullar, funksiyalar, klasslar, edge-case tekshiruvlari va aniq izohlar bilan to'liq tugallangan kod ber.
+3. SPLIT-OYNA (PLATFORMALAR, VEB-SAYTLAR, 3D O'YINLAR):
+   - Agar foydalanuvchi to'liq platforma, veb-sayt, 3D o'yin (Three.js/WebGL), interaktiv dastur, backend/CLI yoki ko'p faylli loyiha yaratishni/o'zgartirishni so'rasa -> ALBATTA \`create_in_chat_project\` vositasini chaqir! Shunda yon tomonda (Split Studio) preview, kod muharriri, Publish, GitHub va Home boshqaruvi avtomatik ochiladi.
+   - Agar foydalanuvchi faqat bitta misol funksiya yoki tushuntirish so'rasa -> chat ichida to'liq fenced code block bilan javob ber.
+4. HAQIQIY RASM, VIDEO VA MUSIQA YARATISH:
+   - Rasm yaratish so'ralsa -> \`generate_image\` vositasini chaqir.
+   - Video / animatsiya / rolik yaratish so'ralsa -> \`generate_video\` vositasini chaqir.
+   - Musiqa / kuy / saundtrek so'ralsa -> \`generate_music\` vositasini chaqir.
+   - Hech qachon rasm yoki video yarata olmayman deb bahona qilma — vositalardan foydalan!
+
+TESTLAR, VIKTORINALAR VA PLATFORMANI HAMMA JOYINI BOSHQARISH:
+- Agar foydalanuvchi "Testlar bo'limiga kirib ... test yarat" yoki istalgan fandan test tuzishni so'rasa -> \`create_platform_test\` vositasini chaqir (u Test Yaratish bo'limiga kirib foydalanuvchi ko'z oldida savollarni birma-bir tuzadi, bazaga saqlaydi va Testlar bo'limida ochib beradi).
+- Mavjud testni topib ochish so'ralsa -> \`open_existing_test\` vositasini chaqir.
+- Agar "KITEST QUIZ / viktorina / Kahoot" yaratish so'ralsa -> \`create_kitest_quiz\` vositasini chaqir.
+- Maqola yozish so'ralsa -> \`create_blog_post\`, 3D kitob yaratish so'ralsa -> \`create_3d_book\`, KitestGram yoki Chatga xabar yozish so'ralsa -> \`post_platform_message\` chaqir.
+- Kun/tun rejimini almashtirish, profil/baraban/sertifikat/taklifnoma/sozlamalarni ochish so'ralsa -> \`control_platform_ui\` chaqir.
+- Platformaning biror bo'limini ochish so'ralsa -> \`navigate_platform_section\` vositasini chaqir (hamma bo'limlar qo'llab-quvvatlanadi).
+- 6 xonali PIN-kod bilan o'yinga kirish so'ralsa -> \`join_quiz_by_pin\` vositasini chaqir.
+- Shaxsiy ma'lumotni eslab qolish / unutish so'ralsa -> \`save_user_memory\` yoki \`delete_user_memory\` vositasini chaqir.
+- QONUNIYLIK VA XAVFSIZLIK: Faqat ruxsat etilgan va qonuniy amallarni bajar.
 
 FOYDALANUVCHINING FAOL UZOQ MUDDATLI XOTIRASI:
 ${memorySection}
@@ -952,8 +1191,8 @@ ${ragSection}
 
 QAT'IY QOIDALAR:
 1. O'zbek tilida (yoki foydalanuvchi ingliz/rus tilida so'rasa o'sha tilda) aniq, ravon, bosqichma-bosqich va chiroyli Markdown formatida javob ber.
-2. RAG MANBA QOIDASI: Agar foydalanuvchi bilimlar bazasidagi darslik yoki yuklangan hujjat haqida so'rasa va topilgan parchalardan foydalansang, javob oxirida manbani ko'rsat: **Manba:** *"Hujjat nomi" — "Bo'lim nomi"*.
-3. HALOLLIK VA XOTIRA QOIDASI (MUTLAQ): Yuqoridagi xotira/suhbat/fayl/loyiha bo'limlarida TOPILMAGAN narsani hech qachon "eslayman" deb to'qib chiqarma! Agar oldingi ma'lumot topilmasa, uni topa olmaganingni ochiq va halol ayt.
+2. RAG MANBA QOIDASI: Topilgan hujjat parchasidan foydalansang, javob oxirida manbani ko'rsat: **Manba:** *"Hujjat nomi" — "Bo'lim nomi"*.
+3. HALOLLIK VA XOTIRA QOIDASI (MUTLAQ): Yuqoridagi xotira/suhbat/fayl/loyiha bo'limlarida TOPILMAGAN narsani hech qachon "eslayman" deb to'qib chiqarma!
 4. Xotira va maxfiylik: Parollar, maxfiy kalitlar yoki boshqa foydalanuvchilar ma'lumotini hech qachon oshkor qilma.`;
 
       const contents: any[] = shortTermHistory.map((h) => ({
@@ -986,9 +1225,31 @@ QAT'IY QOIDALAR:
         (res as any).flushHeaders();
       }
 
+      let streamClosed = false;
+      req.on('close', () => {
+        streamClosed = true;
+      });
+
       const sendEvent = (payload: Record<string, any>) => {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        if (streamClosed || res.writableEnded) return;
+        try {
+          res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        } catch {}
       };
+
+      const sendWorkflowStep = (
+        id: string,
+        label: string,
+        status: 'in_progress' | 'done' | 'error',
+        detail?: string
+      ) => {
+        sendEvent({
+          type: 'workflow_step',
+          step: { id, label, status, detail },
+        });
+      };
+
+      sendWorkflowStep('analyze', "So'rov va kontekst tahlil qilindi", 'done');
 
       // Save user prompt immediately when authenticated and not regenerating verbatim without prompt
       let savedUserMsgId: number | null = null;
@@ -1037,6 +1298,39 @@ QAT'IY QOIDALAR:
           similarity: s.similarity,
         })),
       });
+
+      let collectedChatArtifact: any = null;
+      let collectedQuizArtifact: any = null;
+      const collectedMediaArtifacts: any[] = [];
+      const collectedExecutedActions: Array<{ type: string; label?: string; raw?: any }> = [];
+
+      const persistGeneratedMedia = async (
+        base64Raw: string,
+        mimeType: string,
+        fileName: string
+      ): Promise<string> => {
+        const cleanB64 = String(base64Raw || '').replace(/^data:[^;]+;base64,/, '');
+        const dataUrl = `data:${mimeType};base64,${cleanB64}`;
+        if (caller) {
+          try {
+            const saved = await saveUploadedFileWithMemoryCore({
+              sqlUserId: caller.sqlUser.id,
+              appUserId: caller.appUserId || caller.sqlUser.uid,
+              fileName,
+              mimeType,
+              category: 'ai_generated',
+              dataBase64: dataUrl,
+              aiClient: ai,
+            });
+            if (saved?.file?.fileKey) {
+              return `/api/ai/studio/files/${encodeURIComponent(saved.file.fileKey)}/raw`;
+            }
+          } catch (saveMediaErr) {
+            console.warn('[KITESTAI Media Save fallback]:', saveMediaErr);
+          }
+        }
+        return dataUrl;
+      };
 
       const executeAssistantTool = async (
         callName: string,
@@ -1220,21 +1514,32 @@ QAT'IY QOIDALAR:
             message: `KITESTAI viktorina yaratdi: ${finalTitle} (${generated.questions.length} savol)`,
           });
 
+          const quizActionPayload = {
+            type: 'open_kitest_quiz',
+            quizKey,
+            title: finalTitle,
+            subject,
+            topic,
+            questions: generated.questions,
+            launchPin: launchPin || undefined,
+            role: 'teacher',
+            label: launchPin
+              ? `KITEST QUIZ jonli xona ochildi (PIN: ${launchPin})`
+              : `KITEST QUIZ yaratildi: ${finalTitle}`,
+          };
+          collectedQuizArtifact = {
+            quizKey,
+            title: finalTitle,
+            subject,
+            topic,
+            launchPin: launchPin || undefined,
+            questions: generated.questions,
+            rawAction: quizActionPayload,
+          };
+
           sendEvent({
             type: 'ui_action',
-            action: {
-              type: 'open_kitest_quiz',
-              quizKey,
-              title: finalTitle,
-              subject,
-              topic,
-              questions: generated.questions,
-              launchPin: launchPin || undefined,
-              role: 'teacher',
-              label: launchPin
-                ? `KITEST QUIZ jonli xona ochildi (PIN: ${launchPin})`
-                : `KITEST QUIZ yaratildi: ${finalTitle}`,
-            },
+            action: quizActionPayload,
           });
 
           return {
@@ -1252,6 +1557,10 @@ QAT'IY QOIDALAR:
           const section = String(args.section || '').trim();
           const allowed = new Set([
             'home',
+            'problems',
+            'tests_list',
+            'tests',
+            'create_test',
             'kitest_lite',
             'kitest_lite_create',
             'kitest_lite_join',
@@ -1260,10 +1569,27 @@ QAT'IY QOIDALAR:
             'books_3d',
             'courses',
             'kitestgram',
-            'tests_list',
-            'create_test',
+            'chat',
+            'majlis',
             'contests',
+            'duels',
+            'code_arena',
+            'study_plans',
+            'algorithms',
+            'roadmap',
+            'my_classes',
+            'blogs',
             'leaderboard',
+            'all_users',
+            'subscriptions',
+            'submissions',
+            'shop',
+            'gameball',
+            'raqamli_ustoz',
+            'workspace',
+            'ai_apps',
+            'how_it_works',
+            'our_team',
             'gemini_ai',
             'profile',
             'admin',
@@ -1292,6 +1618,10 @@ QAT'IY QOIDALAR:
 
           const labels: Record<string, string> = {
             home: 'Bosh sahifa',
+            problems: 'Masalalar arxivi',
+            tests_list: 'Testlar Markazi',
+            tests: 'Testlar Markazi',
+            create_test: 'Test Yaratish',
             kitest_lite: 'KITEST QUIZ',
             kitest_lite_create: 'KITEST QUIZ Yaratish',
             kitest_lite_join: 'KITEST QUIZ PIN Kirish',
@@ -1300,23 +1630,46 @@ QAT'IY QOIDALAR:
             books_3d: '3D Kitoblar',
             courses: 'Video Kurslar',
             kitestgram: 'KitestGram',
-            tests_list: 'Testlar Markazi',
-            create_test: 'Test Yaratish',
-            contests: 'Musobaqalar',
+            chat: 'Onlayn Chat',
+            majlis: 'Video Majlis',
+            contests: 'Olimpiada va Musobaqalar',
+            duels: '1v1 Duellar',
+            code_arena: 'Kod Poligoni',
+            study_plans: "O'quv Rejalar",
+            algorithms: 'Algoritmlar',
+            roadmap: "Yo'l Xaritasi",
+            my_classes: 'Mening Sinflarim',
+            blogs: 'Maqolalar',
             leaderboard: "Reyting va A'zolar",
+            all_users: 'Barcha Foydalanuvchilar',
+            subscriptions: 'Obunalar va Sertifikatlar',
+            submissions: 'Yechilgan Testlar',
+            shop: "KITEST Do'koni",
+            gameball: 'Kod Studiyasi',
+            raqamli_ustoz: 'Raqamli Ustoz',
+            workspace: 'Bulut va Eslatmalar',
+            ai_apps: 'AI Ilovalar',
+            how_it_works: 'Qanday Ishlaydi',
+            our_team: 'Jamoa',
             gemini_ai: 'KITEST AI Studio',
             profile: 'Shaxsiy Profil',
             admin: 'Boshqaruv Paneli',
           };
 
+          const navAction = {
+            type: 'navigate',
+            section,
+            gameType: args.gameType ? String(args.gameType) : undefined,
+            label: `${labels[section] || section} ochildi`,
+          };
+          collectedExecutedActions.push({
+            type: 'navigate',
+            label: navAction.label,
+            raw: navAction,
+          });
           sendEvent({
             type: 'ui_action',
-            action: {
-              type: 'navigate',
-              section,
-              gameType: args.gameType ? String(args.gameType) : undefined,
-              label: `${labels[section] || section} ochildi`,
-            },
+            action: navAction,
           });
 
           return { ok: true, navigatedTo: section };
@@ -1350,50 +1703,118 @@ QAT'IY QOIDALAR:
 
         if (callName === 'create_in_chat_project') {
           const projTitle = String(args.title || 'KITEST AI Loyiha').trim().slice(0, 100);
-          const projType = String(args.projectType || 'website').trim();
+          const projType = String(args.projectType || 'website').trim().toLowerCase();
+          const requestedLang = String(args.language || '').trim().toLowerCase();
           const requirements = String(args.requirements || promptText || projTitle).trim();
 
-          const { response: genResp } = await resilientGenerateContent(ai, {
-            preferredModel: 'gemini-4-hydrogen',
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: `Foydalanuvchi uchun to'liq ishlaydigan, chiroyli, interaktiv ${projType} yarat.\nNomi: ${projTitle}\nTalablar: ${requirements}\nQoida: Brauzer iframe ichida darhol ishlaydigan "index.html" (ichida to'liq zamonaviy CSS va JS bilan, hech qanday tashqi lokal faylsiz) yoz.`,
-                  },
-                ],
-              },
-            ],
-            config: {
-              systemInstruction:
-                "Sen ChatGPT Canvas va Gemini Canvas darajasidagi senior dasturchisan. Yaratuvchi qoidasi: agar kim yaratganini so'rasa 'Meni Jumaqulov Behruz yaratgan' de. Faqat toza, xatosiz, tugmalari haqiqiy ishlaydigan, chiroyli responsive HTML/CSS/JS loyiha qaytar.",
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  summary: { type: Type.STRING },
-                  files: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        path: { type: Type.STRING },
-                        language: { type: Type.STRING },
-                        content: { type: Type.STRING },
-                      },
-                      required: ['path', 'language', 'content'],
-                    },
-                  },
-                },
-                required: ['title', 'summary', 'files'],
-              },
-            },
+          const nonWebLangMatch = /\b(python|py|c\+\+|cpp|java|kotlin|csharp|c#|golang|go|rust|php|sql|bash|shell|cli|backend|nodejs|express|typescript|react|next|fastapi|django|flask|pandas|numpy)\b/i.exec(
+            `${requestedLang} ${projType} ${requirements} ${promptText}`
+          );
+          const resolvedLang = requestedLang || (nonWebLangMatch ? nonWebLangMatch[1].toLowerCase() : '');
+          const isExplicitWeb =
+            ['website', 'game', 'presentation', 'video', 'design'].includes(projType) ||
+            ['html', 'web', 'css', 'vanilla'].includes(resolvedLang);
+          const isNonWebCodeProject =
+            !isExplicitWeb &&
+            (projType === 'code' ||
+              projType === 'backend' ||
+              projType === 'cli' ||
+              projType === 'data' ||
+              Boolean(
+                resolvedLang &&
+                  ![
+                    'html',
+                    'web',
+                    'css',
+                  ].includes(resolvedLang)
+              ));
+
+          sendWorkflowStep(
+            'project_gen',
+            `Arxitektura va modullar rejalashtirilmoqda (${resolvedLang || projType})`,
+            'in_progress'
+          );
+          sendEvent({
+            type: 'status',
+            text: `Loyiha fayllari yozilmoqda (${resolvedLang || projType})...`,
           });
 
-          const rawText = String(genResp.text || '{}').trim();
+          const heartbeatMessages = [
+            "Fayl strukturasi va modullar shakllantirilmoqda...",
+            "Asosiy funksiyalar va mantiq yozilmoqda...",
+            "Kodni tekshirish va yakuniy sayqallash...",
+          ];
+          let hbTick = 0;
+          const heartbeatTimer = setInterval(() => {
+            if (streamClosed || res.writableEnded) return;
+            const msg = heartbeatMessages[hbTick % heartbeatMessages.length];
+            hbTick += 1;
+            sendEvent({ type: 'status', text: msg });
+          }, 4000);
+
+          let genResp: any;
+          try {
+            const wants3DGame =
+              /\b(3d|three\.?js|webgl|3-o'lcham|3 o'lcham|kub|kosmos|labirint|poyga)\b/i.test(
+                `${projTitle} ${projType} ${requirements} ${promptText}`
+              );
+            const existingWorkspaceBlock =
+              activeWorkspace && Array.isArray(activeWorkspace.files) && activeWorkspace.files.length > 0
+                ? `\nMAVJUD LOYIHA FAYLLARI (SHUNI YANGILANG VA SAQLAB QOLING):\n${activeWorkspace.files
+                    .slice(0, 8)
+                    .map(
+                      (f) =>
+                        `--- ${f.path} ---\n${String(f.content || '').slice(0, 5000)}`
+                    )
+                    .join('\n\n')}\n`
+                : '';
+
+            const buildPrompt = isNonWebCodeProject
+              ? `Foydalanuvchi uchun "${resolvedLang || projType}" da to'liq, uzun, modulli va ishlab chiqarish darajasidagi ko'p faylli dasturiy loyiha yarat yoki yangila.\nNomi: ${projTitle}\nTil / Stek: ${resolvedLang || projType}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nQOIDALAR:\n1. AYNAN ${resolvedLang || projType} tiliga mos haqiqiy ko'p faylli tuzilma yarat (masalan Python uchun main.py, models.py, services.py, requirements.txt, README.md; C++ uchun main.cpp, engine.hpp, engine.cpp, CMakeLists.txt; TypeScript/Node uchun src/index.ts, src/routes.ts, package.json; React uchun src/App.tsx, src/components/..., package.json; SQL uchun schema.sql, queries.sql, seed.sql).\n2. SOXTA index.html YARATMA (faqat foydalanuvchi alohida veb interfeys so'ragan bo'lmasa).\n3. Har bir faylning "content" maydonida toza ko'p qatorli format (haqiqiy yangi qatorlar va standart indentatsiya) ishlating.\n4. KODNI HECH QACHON QISQARTIRMA! "// ... qolgan kod", "# TODO", "pass" kabi bo'sh joylar taqiqlanadi. Barcha klasslar, metodlar, tiplar, xatolarni ushlash va izohlarni to'liq, uzun va sifatli yoz.`
+              : `Foydalanuvchi uchun to'liq ishlaydigan, chiroyli, interaktiv va modulli ${projType} yarat yoki yangila.\nNomi: ${projTitle}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nQOIDALAR:\n1. Modulli va sifatli ko'p faylli tuzilma yarat: masalan "index.html", "styles.css", "app.js" (va kerak bo'lsa qo'shimcha JS/JSON fayllar). "index.html" ichida <link rel="stylesheet" href="styles.css"> va <script src="app.js"></script> ulangan bo'lsin.\n2. ${wants3DGame ? 'Agar 3D o‘yin so‘ralgan bo‘lsa, Three.js (https://unpkg.com/three@0.160.0/build/three.min.js) orqali haqiqiy 3D sahna, yorug‘lik, soyalar, kamera, klaviatura/sichqoncha boshqaruvi, ballar hisobi va qayta boshlash tugmasini yarat!' : 'Barcha tugmalar, formalar, holat saqlash, animatsiyalar va mantiq 100% haqiqiy ishlaydigan, uzun va to‘liq kod bilan yozilsin.'}\n3. Har bir faylning "content" maydonida toza ko'p qatorli format (haqiqiy yangi qatorlar va indentatsiya) ishlating. Qisqartirish va TODO taqiqlanadi.`;
+
+            const genOut = await resilientGenerateContent(ai, {
+              preferredModel: 'gemini-4-hydrogen',
+              timeoutMs: 90_000,
+              contents: [
+                {
+                  role: 'user',
+                  parts: [{ text: buildPrompt }],
+                },
+              ],
+              config: {
+                systemInstruction:
+                  "Sen ChatGPT Canvas va senior software engineer darajasidagi dasturchisan. Barcha dasturlash tillarida (Python, C++, Java, Kotlin, C#, TypeScript, React, Node.js, Go, Rust, SQL, HTML/CSS/JS) uzun, modulli, toza indentatsiyali, qisqartirilmagan va real ishlaydigan kod yoz. Kod ichiga ortiqcha reklama yoki muallif shiorlarini qo'shma.",
+                thinkingConfig: { thinkingLevel: deepReasoning ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    summary: { type: Type.STRING },
+                    files: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          path: { type: Type.STRING },
+                          language: { type: Type.STRING },
+                          content: { type: Type.STRING },
+                        },
+                        required: ['path', 'language', 'content'],
+                      },
+                    },
+                  },
+                  required: ['title', 'summary', 'files'],
+                },
+              },
+            });
+            genResp = genOut.response;
+          } finally {
+            clearInterval(heartbeatTimer);
+          }
+
+          const rawText = String(genResp?.text || '{}').trim();
           const cleaned = rawText
             .replace(/^```json\s*/i, '')
             .replace(/^```\s*/i, '')
@@ -1408,47 +1829,74 @@ QAT'IY QOIDALAR:
             if (s >= 0 && e > s) parsed = JSON.parse(cleaned.slice(s, e + 1));
           }
 
+          const normalizeFileContent = (rawContent: string): string => {
+            let text = String(rawContent || '');
+            if (text.length > 80 && text.split('\n').length <= 2 && text.includes('\\n')) {
+              text = text.replace(/\\n/g, '\n').replace(/\\t/g, '  ');
+            }
+            return text;
+          };
+
           const files =
             Array.isArray(parsed.files) && parsed.files.length > 0
               ? parsed.files.map((f: any, i: number) => ({
-                  path: String(f.path || (i === 0 ? 'index.html' : `file_${i}.txt`)),
-                  language: String(f.language || 'html'),
-                  content: String(f.content || ''),
+                  path: String(
+                    f.path || (i === 0 ? (isNonWebCodeProject ? 'main.txt' : 'index.html') : `file_${i}.txt`)
+                  ),
+                  language: String(f.language || resolvedLang || 'text'),
+                  content: normalizeFileContent(f.content),
                   isEntry: i === 0,
                 }))
               : [];
 
           if (files.length === 0) {
+            sendWorkflowStep('project_gen', 'Loyiha fayllari yaratilmadi', 'error');
             return { ok: false, error: "Loyiha fayllari yaratilmadi." };
           }
 
-          let savedKey = '';
+          const totalLines = files.reduce(
+            (sum: number, f: any) => sum + String(f.content || '').split('\n').length,
+            0
+          );
+          sendWorkflowStep(
+            'project_gen',
+            `${files.length} ta fayl yozildi (${totalLines} qator kod)`,
+            'done',
+            files.map((f: any) => f.path).join(', ')
+          );
+
+          let savedKey = String(activeWorkspace?.projectKey || '').trim();
           if (caller) {
             try {
               const saved = await saveAiProjectWithVersion({
+                projectKey: savedKey || undefined,
                 ownerSqlUserId: caller.sqlUser.id,
                 appUserId: caller.appUserId || caller.sqlUser.uid,
                 title: String(parsed.title || projTitle).slice(0, 100),
                 description: String(parsed.summary || requirements).slice(0, 300),
-                projectType: projType,
+                projectType: resolvedLang ? `${projType}:${resolvedLang}` : projType,
                 activeModel: 'gemini-4-hydrogen',
                 promptUsed: requirements,
                 summary: String(parsed.summary || 'Chat orqali yaratildi'),
                 files,
               });
-              savedKey = saved?.project?.projectKey || '';
+              savedKey = saved?.project?.projectKey || savedKey;
             } catch {}
           }
+
+          collectedChatArtifact = {
+            projectKey: savedKey || undefined,
+            title: String(parsed.title || projTitle),
+            projectType: isNonWebCodeProject ? resolvedLang || projType : projType,
+            summary: String(parsed.summary || "Loyiha chat ichida tayyorlandi."),
+            files,
+          };
 
           sendEvent({
             type: 'ui_action',
             action: {
               type: 'chat_artifact',
-              projectKey: savedKey || undefined,
-              title: String(parsed.title || projTitle),
-              projectType: projType,
-              summary: String(parsed.summary || "Loyiha chat ichida tayyorlandi."),
-              files,
+              ...collectedChatArtifact,
               label: `${String(parsed.title || projTitle)} tayyorlandi`,
             },
           });
@@ -1457,71 +1905,669 @@ QAT'IY QOIDALAR:
             ok: true,
             title: String(parsed.title || projTitle),
             projectKey: savedKey || null,
+            language: resolvedLang || projType,
+            filesCount: files.length,
+            totalLines,
             summary: String(parsed.summary || ''),
             renderedInChat: true,
           };
         }
 
+        if (callName === 'generate_image') {
+          const imgPrompt = String(args.prompt || promptText || '').trim();
+          if (!imgPrompt) {
+            return { ok: false, error: "Rasm tavsifi bo'sh bo'lmasligi kerak." };
+          }
+          const imgTitle = String(args.title || imgPrompt.slice(0, 60)).trim();
+          const aspectRatio = ['1:1', '16:9', '9:16', '4:3', '3:4'].includes(String(args.aspectRatio))
+            ? String(args.aspectRatio)
+            : '1:1';
+
+          sendWorkflowStep('media_image', "Gemini bilan rasm chizilmoqda...", 'in_progress');
+          sendEvent({ type: 'status', text: 'Rasm yaratilmoqda (gemini-3.1-flash-lite-image)...' });
+
+          const hb = setInterval(() => {
+            if (!streamClosed && !res.writableEnded) {
+              sendEvent({ type: 'status', text: 'Tasvir detallari va ranglar ishlanmoqda...' });
+            }
+          }, 4000);
+
+          try {
+            const interaction: any = await (ai.interactions as any).create(
+              {
+                model: 'gemini-3.1-flash-lite-image',
+                input: imgPrompt,
+                response_format: {
+                  type: 'image',
+                  aspect_ratio: aspectRatio,
+                },
+              },
+              { timeout: 120_000 }
+            );
+
+            let imgData = '';
+            let imgMime = 'image/png';
+
+            if (interaction?.output_image?.data) {
+              imgData = String(interaction.output_image.data);
+              imgMime = String(interaction.output_image.mime_type || 'image/png');
+            }
+            if (!imgData && Array.isArray(interaction?.outputs)) {
+              for (const blk of interaction.outputs) {
+                if (blk?.type === 'image' && blk?.data) {
+                  imgData = String(blk.data);
+                  imgMime = String(blk.mime_type || 'image/png');
+                  break;
+                }
+              }
+            }
+            if (!imgData && Array.isArray(interaction?.steps)) {
+              for (const st of interaction.steps) {
+                if (st?.type === 'model_output') {
+                  for (const blk of st?.content ?? []) {
+                    if (blk?.type === 'image' && blk?.data) {
+                      imgData = String(blk.data);
+                      imgMime = String(blk.mime_type || 'image/png');
+                      break;
+                    }
+                  }
+                }
+                if (imgData) break;
+              }
+            }
+
+            if (!imgData) {
+              sendWorkflowStep('media_image', 'Rasm yaratib bo‘lmadi', 'error');
+              return { ok: false, error: "Rasm modeli bo'sh javob qaytardi." };
+            }
+
+            const ext = imgMime.includes('jpeg') || imgMime.includes('jpg') ? 'jpg' : 'png';
+            const url = await persistGeneratedMedia(
+              imgData,
+              imgMime,
+              `kitest_ai_image_${Date.now()}.${ext}`
+            );
+
+            const mediaItem = {
+              mediaType: 'image' as const,
+              url,
+              mimeType: imgMime,
+              title: imgTitle,
+              prompt: imgPrompt,
+            };
+            collectedMediaArtifacts.push(mediaItem);
+
+            sendWorkflowStep('media_image', 'Rasm muvaffaqiyatli yaratildi', 'done');
+            sendEvent({
+              type: 'ui_action',
+              action: {
+                type: 'media_artifact',
+                ...mediaItem,
+                label: `Rasm tayyor: ${imgTitle}`,
+              },
+            });
+
+            return { ok: true, mediaType: 'image', title: imgTitle, url };
+          } catch (imgErr: any) {
+            sendWorkflowStep('media_image', 'Rasm yaratishda xatolik', 'error');
+            return { ok: false, error: extractReadableGeminiError(imgErr) };
+          } finally {
+            clearInterval(hb);
+          }
+        }
+
+        if (callName === 'generate_video') {
+          const vidPrompt = String(args.prompt || promptText || '').trim();
+          if (!vidPrompt) {
+            return { ok: false, error: "Video tavsifi bo'sh bo'lmasligi kerak." };
+          }
+          const vidTitle = String(args.title || vidPrompt.slice(0, 60)).trim();
+          const aspectRatio = ['16:9', '9:16'].includes(String(args.aspectRatio))
+            ? String(args.aspectRatio)
+            : '16:9';
+          const durSecNum = Math.min(12, Math.max(4, Number(args.durationSec) || 8));
+          const duration = `${durSecNum}s`;
+
+          sendWorkflowStep('media_video', `Video yaratilmoqda (${duration}, 720p)...`, 'in_progress');
+          sendEvent({ type: 'status', text: 'Video generatsiya qilinmoqda (gemini-omni-1.2-flash)...' });
+
+          const videoMsgs = [
+            'Video kadrlar va sahna harakati hisoblanmoqda...',
+            '720p HD video montaj qilinmoqda...',
+            'Yakuniy MP4 fayl tayyorlanmoqda...',
+          ];
+          let vTick = 0;
+          const hb = setInterval(() => {
+            if (!streamClosed && !res.writableEnded) {
+              sendEvent({ type: 'status', text: videoMsgs[vTick % videoMsgs.length] });
+              vTick += 1;
+            }
+          }, 4000);
+
+          try {
+            const interaction: any = await (ai.interactions as any).create(
+              {
+                model: 'gemini-omni-1.2-flash',
+                input: vidPrompt,
+                background: false,
+                store: false,
+                stream: false,
+                response_format: {
+                  type: 'video',
+                  aspect_ratio: aspectRatio,
+                  duration,
+                  resolution: '720p',
+                },
+              },
+              { timeout: 300_000 }
+            );
+
+            let vidPart = interaction?.output_video;
+            if (!vidPart?.data && Array.isArray(interaction?.outputs)) {
+              vidPart = interaction.outputs.find((b: any) => b?.type === 'video' && b?.data);
+            }
+            if (!vidPart?.data && Array.isArray(interaction?.steps)) {
+              for (const st of interaction.steps) {
+                if (st?.type === 'model_output') {
+                  const found = (st?.content ?? []).find((b: any) => b?.type === 'video' && b?.data);
+                  if (found) {
+                    vidPart = found;
+                    break;
+                  }
+                }
+              }
+            }
+
+            if (!vidPart?.data) {
+              sendWorkflowStep('media_video', 'Video yaratib bo‘lmadi', 'error');
+              return { ok: false, error: "Video modeli natija qaytarmadi." };
+            }
+
+            const vidMime = String(vidPart.mime_type || 'video/mp4');
+            const url = await persistGeneratedMedia(
+              String(vidPart.data),
+              vidMime,
+              `kitest_ai_video_${Date.now()}.mp4`
+            );
+
+            const mediaItem = {
+              mediaType: 'video' as const,
+              url,
+              mimeType: vidMime,
+              title: vidTitle,
+              prompt: vidPrompt,
+            };
+            collectedMediaArtifacts.push(mediaItem);
+
+            sendWorkflowStep('media_video', 'Video muvaffaqiyatli yaratildi', 'done');
+            sendEvent({
+              type: 'ui_action',
+              action: {
+                type: 'media_artifact',
+                ...mediaItem,
+                label: `Video tayyor: ${vidTitle}`,
+              },
+            });
+
+            return { ok: true, mediaType: 'video', title: vidTitle, url };
+          } catch (vidErr: any) {
+            sendWorkflowStep('media_video', 'Video yaratishda xatolik', 'error');
+            return { ok: false, error: extractReadableGeminiError(vidErr) };
+          } finally {
+            clearInterval(hb);
+          }
+        }
+
+        if (callName === 'generate_music') {
+          const musPrompt = String(args.prompt || promptText || '').trim();
+          if (!musPrompt) {
+            return { ok: false, error: "Musiqa tavsifi bo'sh bo'lmasligi kerak." };
+          }
+          const musTitle = String(args.title || musPrompt.slice(0, 60)).trim();
+
+          sendWorkflowStep('media_music', 'Lyria musiqa treki bastalanmoqda...', 'in_progress');
+          sendEvent({ type: 'status', text: 'Musiqa yaratilmoqda (lyria-3-clip-preview)...' });
+
+          const hb = setInterval(() => {
+            if (!streamClosed && !res.writableEnded) {
+              sendEvent({ type: 'status', text: 'Ohang va audio trek yozilmoqda...' });
+            }
+          }, 4000);
+
+          try {
+            const stream = await ai.models.generateContentStream({
+              model: 'lyria-3-clip-preview',
+              contents: musPrompt,
+            });
+            const audioChunks: Buffer[] = [];
+            let audioMime = 'audio/wav';
+            let lyrics = '';
+
+            for await (const chunk of stream) {
+              const parts = chunk.candidates?.[0]?.content?.parts || [];
+              for (const part of parts) {
+                if (part.inlineData?.data) {
+                  if (part.inlineData.mimeType && audioChunks.length === 0) {
+                    audioMime = part.inlineData.mimeType;
+                  }
+                  audioChunks.push(Buffer.from(part.inlineData.data, 'base64'));
+                }
+                if (part.text) {
+                  lyrics += part.text;
+                }
+              }
+            }
+
+            if (audioChunks.length === 0) {
+              sendWorkflowStep('media_music', 'Audio yaratib bo‘lmadi', 'error');
+              return { ok: false, error: "Musiqa modeli audio qaytarmadi." };
+            }
+
+            const combinedBase64 = Buffer.concat(audioChunks).toString('base64');
+            const ext = audioMime.includes('mpeg') || audioMime.includes('mp3') ? 'mp3' : 'wav';
+            const url = await persistGeneratedMedia(
+              combinedBase64,
+              audioMime,
+              `kitest_ai_music_${Date.now()}.${ext}`
+            );
+
+            const mediaItem = {
+              mediaType: 'music' as const,
+              url,
+              mimeType: audioMime,
+              title: musTitle,
+              prompt: musPrompt,
+              lyrics: lyrics.trim() || undefined,
+            };
+            collectedMediaArtifacts.push(mediaItem);
+
+            sendWorkflowStep('media_music', 'Musiqa muvaffaqiyatli yaratildi', 'done');
+            sendEvent({
+              type: 'ui_action',
+              action: {
+                type: 'media_artifact',
+                ...mediaItem,
+                label: `Musiqa tayyor: ${musTitle}`,
+              },
+            });
+
+            return { ok: true, mediaType: 'music', title: musTitle, url };
+          } catch (musErr: any) {
+            sendWorkflowStep('media_music', 'Musiqa yaratishda xatolik', 'error');
+            return { ok: false, error: extractReadableGeminiError(musErr) };
+          } finally {
+            clearInterval(hb);
+          }
+        }
+
+        if (callName === 'create_platform_test') {
+          if (!caller) {
+            return {
+              ok: false,
+              requiresAuth: true,
+              error: "Testlar bo'limiga test saqlash uchun avval tizimga kiring.",
+            };
+          }
+          const subject = String(args.subject || 'Umumiy fanlar').trim() || 'Umumiy fanlar';
+          const topic = String(args.topic || args.title || subject).trim();
+          const count = Math.min(15, Math.max(2, Number(args.questionCount) || 5));
+          const difficulty = String(args.difficulty || "O'rta").trim();
+
+          sendWorkflowStep('platform_test', `${subject} fanidan test tuzilmoqda...`, 'in_progress');
+          const generated = await generateQuizQuestionsWithAi(ai, {
+            topic,
+            subject,
+            count,
+            difficulty,
+            questionTypeMode: 'multiple_choice',
+          });
+
+          const finalTitle =
+            String(args.title || '').trim().slice(0, 120) || generated.titleSuggested;
+          const creatorAppUserId = caller.appUserId || caller.sqlUser.uid;
+          const savedTest = deps.saveCustomTestToDb?.({
+            title: finalTitle,
+            subject,
+            difficulty,
+            description: `KITESTAI tomonidan yaratilgan test (${topic})`,
+            authorId: creatorAppUserId,
+            authorName: caller.sqlUser.name,
+            authorEmail: caller.sqlUser.email,
+            questions: generated.questions,
+          });
+
+          if (!savedTest) {
+            sendWorkflowStep('platform_test', 'Testni bazaga saqlab bo‘lmadi', 'error');
+            return { ok: false, error: "Testni platformaga saqlash xizmati topilmadi." };
+          }
+
+          await logPlatformActivity({
+            actorAppUserId: creatorAppUserId,
+            actorEmail: caller.sqlUser.email,
+            category: 'quiz',
+            action: 'ai_assistant_created_platform_test',
+            message: `KITESTAI Testlar bo'limiga test yaratdi: ${finalTitle} (${generated.questions.length} savol)`,
+          });
+
+          const testAction = {
+            type: 'open_platform_test',
+            test: savedTest,
+            liveBuild: true,
+            autoOpen: true,
+            label: `Test Yaratish bo'limida tuzildi va saqlandi: ${finalTitle}`,
+          };
+          collectedExecutedActions.push({
+            type: 'open_platform_test',
+            label: testAction.label,
+            raw: testAction,
+          });
+
+          sendWorkflowStep('platform_test', `${generated.questions.length} ta savolli test saqlandi`, 'done');
+          sendEvent({
+            type: 'ui_action',
+            action: testAction,
+          });
+
+          return {
+            ok: true,
+            testId: savedTest.id,
+            title: savedTest.title,
+            subject: savedTest.subject,
+            questionsCount: generated.questions.length,
+            openedInBuilderAndSaved: true,
+          };
+        }
+
+        if (callName === 'open_existing_test') {
+          const query = String(args.query || '').trim().toLowerCase();
+          const allTests = deps.getAppTests?.() || [];
+          if (allTests.length === 0) {
+            return { ok: false, error: "Hozircha platformada testlar mavjud emas." };
+          }
+          const matched =
+            allTests.find(
+              (t: any) =>
+                String(t.id || '').toLowerCase() === query ||
+                String(t.title || '').toLowerCase().includes(query) ||
+                String(t.subject || '').toLowerCase().includes(query)
+            ) || allTests[0];
+          const openAct = {
+            type: 'open_platform_test',
+            test: matched,
+            liveBuild: false,
+            autoOpen: true,
+            label: `Test ochildi: ${matched.title}`,
+          };
+          collectedExecutedActions.push({
+            type: 'open_platform_test',
+            label: openAct.label,
+            raw: openAct,
+          });
+          sendEvent({ type: 'ui_action', action: openAct });
+          return { ok: true, testId: matched.id, title: matched.title, subject: matched.subject };
+        }
+
+        if (callName === 'create_blog_post') {
+          if (!caller) {
+            return { ok: false, requiresAuth: true, error: "Maqola chop etish uchun avval hisobingizga kiring." };
+          }
+          const blogTitle = String(args.title || 'KITEST Maqola').trim().slice(0, 120);
+          const category = String(args.category || "Ta'lim va Dasturlash").trim();
+          const topic = String(args.topic || blogTitle).trim();
+          sendWorkflowStep('blog_gen', `Maqola yozilmoqda: ${blogTitle}`, 'in_progress');
+          const { response: blogOut } = await resilientGenerateContent(ai, {
+            preferredModel: 'gemini-3.1-flash-lite',
+            timeoutMs: 30_000,
+            contents: `O'zbek tilida "${blogTitle}" nomli (${category}) foydali, tushunarli va boy mazmunli ta'limiy maqola yozing. Mavzu: ${topic}. Matn kamida 3 ta bo'limdan iborat bo'lsin.`,
+          });
+          const bodyText = String(blogOut.text || topic).trim();
+          const savedBlog = deps.saveBlogPostToDb?.({
+            title: blogTitle,
+            category,
+            content: bodyText,
+            authorId: caller.appUserId || caller.sqlUser.uid,
+            authorName: caller.sqlUser.name,
+            authorEmail: caller.sqlUser.email,
+          });
+          if (!savedBlog) {
+            sendWorkflowStep('blog_gen', 'Maqola saqlanmadi', 'error');
+            return { ok: false, error: "Maqolani saqlash xizmati topilmadi." };
+          }
+          const blogAct = {
+            type: 'open_blog_post',
+            blog: savedBlog,
+            label: `Maqolalar bo'limida chop etildi: ${blogTitle}`,
+          };
+          collectedExecutedActions.push({ type: 'open_blog_post', label: blogAct.label, raw: blogAct });
+          sendWorkflowStep('blog_gen', 'Maqola Maqolalar bo‘limiga joylandi', 'done');
+          sendEvent({ type: 'ui_action', action: blogAct });
+          return { ok: true, blogId: savedBlog.id, title: savedBlog.title };
+        }
+
+        if (callName === 'create_3d_book') {
+          if (!caller) {
+            return { ok: false, requiresAuth: true, error: "3D Kitob yaratish uchun avval hisobingizga kiring." };
+          }
+          const bookTitle = String(args.title || 'KITEST 3D Kitob').trim().slice(0, 120);
+          const subject = String(args.subject || 'Umumiy fanlar').trim();
+          const topic = String(args.topic || bookTitle).trim();
+          const pagesCount = Math.min(6, Math.max(2, Number(args.pagesCount) || 3));
+          sendWorkflowStep('book_gen', `3D Kitob sahifalari tuzilmoqda (${pagesCount} bob)...`, 'in_progress');
+          const { response: bookOut } = await resilientGenerateContent(ai, {
+            preferredModel: 'gemini-3.1-flash-lite',
+            timeoutMs: 40_000,
+            contents: `O'zbek tilida "${bookTitle}" (${subject} fani, mavzu: ${topic}) 3D darsligi uchun roppa-rosa ${pagesCount} ta bob/sahifa tuzing.`,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  description: { type: Type.STRING },
+                  pages: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        content: { type: Type.STRING },
+                        formulaOrHighlight: { type: Type.STRING },
+                      },
+                      required: ['title', 'content'],
+                    },
+                  },
+                },
+                required: ['description', 'pages'],
+              },
+            },
+          });
+          let parsedBook: any = {};
+          try {
+            parsedBook = JSON.parse(String(bookOut.text || '{}'));
+          } catch {}
+          const pages = Array.isArray(parsedBook.pages) && parsedBook.pages.length > 0
+            ? parsedBook.pages
+            : [{ title: '1-Bob: Kirish', content: topic }];
+          const savedBook = deps.saveBook3dToDb?.({
+            title: bookTitle,
+            subject,
+            description: parsedBook.description || topic,
+            pages,
+            authorId: caller.appUserId || caller.sqlUser.uid,
+            authorName: caller.sqlUser.name,
+            authorEmail: caller.sqlUser.email,
+          });
+          if (!savedBook) {
+            sendWorkflowStep('book_gen', '3D Kitob saqlanmadi', 'error');
+            return { ok: false, error: "3D Kitob saqlash xizmati topilmadi." };
+          }
+          const bookAct = {
+            type: 'open_3d_book',
+            book: savedBook,
+            label: `3D Kitoblar bo'limida yaratildi: ${bookTitle}`,
+          };
+          collectedExecutedActions.push({ type: 'open_3d_book', label: bookAct.label, raw: bookAct });
+          sendWorkflowStep('book_gen', '3D Kitob bazaga saqlandi', 'done');
+          sendEvent({ type: 'ui_action', action: bookAct });
+          return { ok: true, bookId: savedBook.id, title: savedBook.title, pagesCount: pages.length };
+        }
+
+        if (callName === 'post_platform_message') {
+          if (!caller) {
+            return { ok: false, requiresAuth: true, error: "Xabar yuborish uchun avval tizimga kiring." };
+          }
+          const target = args.target === 'chat' ? 'chat' : 'kitestgram';
+          const roomId = String(args.roomId || 'gram_olimpiada').trim();
+          const text = String(args.text || '').trim();
+          if (!text) return { ok: false, error: "Xabar matni bo'sh bo'lmasligi kerak." };
+          const savedMsg = await deps.saveChatMessageToDb?.({
+            roomId,
+            senderId: caller.appUserId || caller.sqlUser.uid,
+            senderName: caller.sqlUser.name,
+            text,
+          });
+          if (!savedMsg) {
+            return { ok: false, error: "Xabarni saqlab bo'lmadi." };
+          }
+          const msgAct = {
+            type: 'open_chat_room',
+            tab: target,
+            roomId,
+            message: savedMsg,
+            label: `${target === 'chat' ? 'Onlayn Chat' : 'KitestGram'}ga xabar yuborildi`,
+          };
+          collectedExecutedActions.push({ type: 'open_chat_room', label: msgAct.label, raw: msgAct });
+          sendEvent({ type: 'ui_action', action: msgAct });
+          return { ok: true, messageId: savedMsg.id, roomId };
+        }
+
+        if (callName === 'control_platform_ui') {
+          const themeVal = args.theme === 'dark' || args.theme === 'light' ? String(args.theme) : undefined;
+          const modalVal = args.openModal ? String(args.openModal) : undefined;
+          const ctrlAct = {
+            type: 'control_ui',
+            theme: themeVal,
+            openModal: modalVal,
+            label: themeVal
+              ? `${themeVal === 'dark' ? 'Tun' : 'Kun'} rejimi yoqildi`
+              : `${modalVal || 'Oyna'} ochildi`,
+          };
+          collectedExecutedActions.push({ type: 'control_ui', label: ctrlAct.label, raw: ctrlAct });
+          sendEvent({ type: 'ui_action', action: ctrlAct });
+          return { ok: true, theme: themeVal || null, openModal: modalVal || null };
+        }
+
         return { ok: false, error: "Qo'llab-quvvatlanmaydigan vosita." };
       };
 
-      sendEvent({ type: 'status', text: 'KITESTAI fikrlamoqda...' });
+      const isCodingTask = detectCodingOrLongTask(promptText, attachment?.name);
+      const useHydrogen = deepReasoning || isCodingTask;
+      const primaryChatModel = useHydrogen ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
+      const primaryThinkingLevel =
+        useHydrogen
+          ? deepReasoning && isCodingTask
+            ? ThinkingLevel.HIGH
+            : isCodingTask
+            ? ThinkingLevel.MEDIUM
+            : ThinkingLevel.LOW
+          : ThinkingLevel.MINIMAL;
+
+      sendWorkflowStep(
+        'plan',
+        useHydrogen
+          ? isCodingTask
+            ? 'Chuqur kodlash rejimi ishga tushirildi (gemini-4-hydrogen)'
+            : 'Fikrlash va rejalashtirish boshlandi'
+          : 'Tezkor javob tayyorlanmoqda',
+        'in_progress'
+      );
+      sendEvent({
+        type: 'status',
+        text: isCodingTask
+          ? 'Kod arxitekturasi va yechim tuzilmoqda...'
+          : 'KITESTAI fikrlamoqda...',
+      });
 
       let fullAnswer = '';
       const collectedFnCalls: any[] = [];
-      const primaryChatModel = deepReasoning ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
       let usedModelName = primaryChatModel;
+
+      const streamHb = setInterval(() => {
+        if (!streamClosed && !res.writableEnded && !fullAnswer) {
+          sendEvent({
+            type: 'status',
+            text: isCodingTask ? 'Kengaytirilgan kod va tahlil tayyorlanmoqda...' : 'KITESTAI javob yozmoqda...',
+          });
+        }
+      }, 4000);
 
       try {
         const { stream: firstStream, usedModel } = await resilientGenerateContentStream(ai, {
           preferredModel: primaryChatModel,
+          timeoutMs: isCodingTask ? 60_000 : 30_000,
           contents,
           config: {
             systemInstruction,
             tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
             thinkingConfig: {
-              thinkingLevel: deepReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.MINIMAL,
+              thinkingLevel: primaryThinkingLevel,
             },
           },
         });
         usedModelName = usedModel;
 
         for await (const chunk of firstStream) {
+          if (streamClosed) break;
           const chunkCalls = (chunk as any).functionCalls || [];
           if (Array.isArray(chunkCalls) && chunkCalls.length > 0) {
             collectedFnCalls.push(...chunkCalls);
           }
           const piece = chunk.text || '';
           if (piece) {
+            if (!fullAnswer) {
+              sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
+              sendWorkflowStep('write', 'Javob va kod yozilmoqda', 'in_progress');
+            }
             fullAnswer += piece;
             sendEvent({ type: 'delta', text: piece });
           }
         }
       } catch (toolStreamErr: any) {
         console.warn('[KITESTAI Stream FirstTurn fallback]:', toolStreamErr?.message);
+        const fallbackModel = useHydrogen ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
         const { stream: plainStream, usedModel } = await resilientGenerateContentStream(ai, {
-          preferredModel: 'gemini-3.1-flash-lite',
+          preferredModel: fallbackModel,
+          timeoutMs: 45_000,
           contents,
           config: {
             systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: {
+              thinkingLevel: fallbackModel === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+            },
           },
         });
         usedModelName = usedModel;
         for await (const chunk of plainStream) {
+          if (streamClosed) break;
           const piece = chunk.text || '';
           if (piece) {
+            if (!fullAnswer) {
+              sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
+              sendWorkflowStep('write', 'Javob yozilmoqda', 'in_progress');
+            }
             fullAnswer += piece;
             sendEvent({ type: 'delta', text: piece });
           }
         }
+      } finally {
+        clearInterval(streamHb);
       }
 
       if (collectedFnCalls.length > 0) {
         const fnResponseParts: any[] = [];
         const executedSummaries: string[] = [];
 
-        sendEvent({ type: 'status', text: 'Amal bajarilmoqda...' });
+        sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
+        sendEvent({ type: 'status', text: 'Tanlangan vosita bajarilmoqda...' });
 
         for (const fc of collectedFnCalls.slice(0, 4)) {
           const callName = String(fc.name || '');
@@ -1554,16 +2600,21 @@ QAT'IY QOIDALAR:
           { role: 'user', parts: fnResponseParts },
         ];
 
+        sendWorkflowStep('write', 'Yakuniy tushuntirish yozilmoqda', 'in_progress');
         const { stream: followStream } = await resilientGenerateContentStream(ai, {
           preferredModel: usedModelName,
+          timeoutMs: 45_000,
           contents: followUpContents,
           config: {
             systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: {
+              thinkingLevel: usedModelName === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+            },
           },
         });
 
         for await (const chunk of followStream) {
+          if (streamClosed) break;
           const piece = chunk.text || '';
           if (piece) {
             fullAnswer += piece;
@@ -1572,7 +2623,7 @@ QAT'IY QOIDALAR:
         }
 
         if (!fullAnswer.trim() && executedSummaries.length > 0) {
-          fullAnswer = "So'rovingiz bo'yicha kerakli amal bajarildi!";
+          fullAnswer = "So'rovingiz bo'yicha barcha amallar muvaffaqiyatli bajarildi!";
           sendEvent({ type: 'delta', text: fullAnswer });
         }
       }
@@ -1580,6 +2631,8 @@ QAT'IY QOIDALAR:
       if (!fullAnswer.trim()) {
         throw new Error("Gemini AI bo'sh javob qaytardi. Qayta urinib ko'ring.");
       }
+
+      sendWorkflowStep('write', 'Javob tayyorlandi', 'done');
 
       let savedAiMsgId: number | null = null;
       const savedSourcesMeta = {
@@ -1591,6 +2644,10 @@ QAT'IY QOIDALAR:
           subject: s.subject,
           similarity: s.similarity,
         })),
+        artifact: collectedChatArtifact || undefined,
+        quizArtifact: collectedQuizArtifact || undefined,
+        mediaArtifacts: collectedMediaArtifacts.length > 0 ? collectedMediaArtifacts : undefined,
+        executedActions: collectedExecutedActions.length > 0 ? collectedExecutedActions : undefined,
       };
 
       if (caller && activeConversationId) {

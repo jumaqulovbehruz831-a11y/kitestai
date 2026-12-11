@@ -163,7 +163,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     void loadNotifications();
     const timer = setInterval(() => {
       void loadNotifications();
-    }, 15000);
+    }, 8000);
     return () => {
       active = false;
       clearInterval(timer);
@@ -444,12 +444,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                 {activeNotifications.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       setReadNotifs(activeNotifications.map((n) => n.id));
                       if (currentUser) {
+                        const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
                         fetch('/api/notifications/read-all', {
                           method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
+                          headers: hdrs,
                           body: JSON.stringify({ userId: currentUser.id }),
                         }).catch(() => {});
                       }
@@ -475,12 +476,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <button
                         key={`notif_${notif.id || 'item'}_${idx}`}
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           setReadNotifs((prev) => [...prev, notif.id]);
                           if (currentUser) {
+                            const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
                             fetch(`/api/notifications/${notif.id}/read`, {
                               method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
+                              headers: hdrs,
                               body: JSON.stringify({ userId: currentUser.id }),
                             }).catch(() => {});
                           }

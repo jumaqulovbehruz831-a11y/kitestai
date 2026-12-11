@@ -42,7 +42,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { User, TestItem } from '../types';
-import { getKitestAuthHeaders } from '../utils/authHeaders';
+import {
+  getKitestAuthHeaders,
+  getInMemoryUserSessionToken,
+  setInMemoryUserSessionToken,
+} from '../utils/authHeaders';
 import { KitestAiEmblemMark, KitestAnimatedRibbonEmblem } from './KitestAiEmblem';
 
 const KitestAiModeIcon: React.FC<{ className?: string }> = ({ className }) => (
@@ -389,6 +393,23 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const [userStats, setUserStats] = useState<any | null>(null);
 
   // Create/Edit Quiz State
+  const createDefaultQuestion = useCallback(
+    (): LiteQuestion => ({
+      id: `nq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      questionType: 'multiple_choice',
+      text: '',
+      imageUrl: '',
+      videoUrl: '',
+      options: ['', '', '', ''],
+      correctOptionIndex: 0,
+      correctOptionIndices: [0],
+      sequenceItems: ['1-bosqich', '2-bosqich', '3-bosqich'],
+      timeLimitSec: 20,
+      points: 1000,
+      explanation: '',
+    }),
+    []
+  );
   const [editingQuizKey, setEditingQuizKey] = useState<string>('');
   const [qTitle, setQTitle] = useState('');
   const [qDesc, setQDesc] = useState('');
@@ -396,7 +417,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const [qTopic, setQTopic] = useState('');
   const [qCoverUrl, setQCoverUrl] = useState('');
   const [qIsPublic, setQIsPublic] = useState(true);
-  const [qItems, setQItems] = useState<LiteQuestion[]>([
+  const [qItems, setQItems] = useState<LiteQuestion[]>(() => [
     {
       id: 'nq_1',
       questionType: 'multiple_choice',
@@ -409,20 +430,12 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       sequenceItems: ['1-bosqich', '2-bosqich', '3-bosqich'],
       timeLimitSec: 20,
       points: 1000,
+      explanation: '',
     },
   ]);
   const [savingQuiz, setSavingQuiz] = useState(false);
   const [quizFormMsg, setQuizFormMsg] = useState('');
   const [quizFormErr, setQuizFormErr] = useState('');
-
-  // AI Question Generator in Quiz Creator
-  const [aiGenTopic, setAiGenTopic] = useState('');
-  const [aiGenCount, setAiGenCount] = useState(5);
-  const [aiGenType, setAiGenType] = useState('mixed');
-  const [aiGenDiff, setAiGenDiff] = useState("O'rta");
-  const [aiGenReplace, setAiGenReplace] = useState(true);
-  const [aiGenBusy, setAiGenBusy] = useState(false);
-  const [aiGenErr, setAiGenErr] = useState('');
 
   // Create Tournament Modal
   const [newTourOpen, setNewTourOpen] = useState(false);
@@ -441,6 +454,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     questionsCount: number;
   } | null>(null);
   const [studentName, setStudentName] = useState(currentUser?.name || '');
+  useEffect(() => {
+    if (currentUser?.name && !studentName.trim()) {
+      setStudentName(currentUser.name);
+    }
+  }, [currentUser?.name, studentName]);
   const [studentAvatar, setStudentAvatar] = useState<LiteAvatar>({
     emoji: AVATAR_EMOJIS[0],
     bg: AVATAR_COLORS[0],
@@ -472,6 +490,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     explanation?: string;
   } | null>(null);
   const autoRevealedIdxRef = useRef<number>(-1);
+  const finishedCelebratedPinRef = useRef<string>('');
   const [miniGameScore, setMiniGameScore] = useState(0);
   const [miniGameTimeLeft, setMiniGameTimeLeft] = useState(8);
   const [miniGameSubmitted, setMiniGameSubmitted] = useState(false);
@@ -522,13 +541,55 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const [reportTarget, setReportTarget] = useState<{ quizKey?: string; roomPin?: string }>({});
   const [reportStatus, setReportStatus] = useState('');
 
+  // Sync client session token if server restarted or session not yet synced, then retry once on 401
+  const runAuthedKitestRequest = useCallback(
+    async (
+      url: string,
+      init: { method?: string; body?: string; extraHeaders?: Record<string, string> } = {}
+    ): Promise<{ res: Response; data: any }> => {
+      const makeHeaders = () => getKitestAuthHeaders(init.extraHeaders || {});
+      let res = await fetch(url, {
+        method: init.method || 'GET',
+        headers: await makeHeaders(),
+        body: init.body,
+      });
+      if (res.status === 401 && currentUser && !currentUser.isIncognito) {
+        try {
+          const syncRes = await fetch('/api/auth/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              user: currentUser,
+              sessionToken: getInMemoryUserSessionToken(),
+              restoreOnly: true,
+            }),
+          });
+          const syncData = await syncRes.json().catch(() => ({}));
+          if (syncRes.ok && syncData?.sessionToken) {
+            setInMemoryUserSessionToken(syncData.sessionToken, {
+              ephemeralOnly: currentUser.role === 'admin',
+            });
+            res = await fetch(url, {
+              method: init.method || 'GET',
+              headers: await makeHeaders(),
+              body: init.body,
+            });
+          }
+        } catch {}
+      }
+      const data = await res.json().catch(() => ({}));
+      return { res, data };
+    },
+    [currentUser]
+  );
+
   // Load Quizzes, Tournaments, Leaderboard, Stats
   const loadQuizzes = useCallback(async () => {
     setLoadingQuizzes(true);
     try {
       const headers = await getKitestAuthHeaders();
       const res = await fetch('/api/kitest-lite/quizzes', { headers });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(data.quizzes)) {
         setQuizzes(data.quizzes);
       }
@@ -539,7 +600,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const loadTournaments = useCallback(async () => {
     try {
       const res = await fetch('/api/kitest-lite/tournaments');
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(data.tournaments)) {
         setTournaments(data.tournaments);
       }
@@ -549,7 +610,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const loadLeaderboard = useCallback(async () => {
     try {
       const res = await fetch('/api/kitest-lite/leaderboard');
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(data.leaderboard)) {
         setGlobalBoard(data.leaderboard);
       }
@@ -560,7 +621,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     if (!currentUser?.id) return;
     try {
       const res = await fetch(`/api/kitest-lite/stats/${encodeURIComponent(currentUser.id)}`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.stats) {
         setUserStats(data.stats);
       }
@@ -703,59 +764,87 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     soloResult,
   ]);
 
-  // Live countdown (3-2-1) and Question Timer
+  // Live countdown (3-2-1)
   useEffect(() => {
-    if (!activeRoom) return;
-    if (activeRoom.status === 'countdown') {
-      setCountdownNum(3);
+    if (!activeRoom || activeRoom.status !== 'countdown') return;
+    setCountdownNum(3);
+    playLiteChime('tick', soundOn);
+    const t1 = setTimeout(() => {
+      setCountdownNum(2);
       playLiteChime('tick', soundOn);
-      const t1 = setTimeout(() => {
-        setCountdownNum(2);
-        playLiteChime('tick', soundOn);
-      }, 1000);
-      const t2 = setTimeout(() => {
-        setCountdownNum(1);
-        playLiteChime('start', soundOn);
-      }, 2000);
-      return () => {
-        clearTimeout(t1);
-        clearTimeout(t2);
-      };
+    }, 1000);
+    const t2 = setTimeout(() => {
+      setCountdownNum(1);
+      playLiteChime('start', soundOn);
+    }, 2000);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [activeRoom?.pin, activeRoom?.status, soundOn]);
+
+  // Live question timer (does NOT reset other phases when polling updates activeRoom)
+  const currentLiveTimeLimit = currentLiveQ?.timeLimitSec || 20;
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'question' || !currentLiveQ) return;
+    const limit = currentLiveTimeLimit;
+    const calcLeft = () => {
+      const started = activeRoom.questionStartedAt
+        ? new Date(activeRoom.questionStartedAt).getTime()
+        : Date.now();
+      return Math.max(0, Math.ceil(limit - (Date.now() - started) / 1000));
+    };
+    setTimeLeft(calcLeft());
+    const iv = setInterval(() => setTimeLeft(calcLeft()), 400);
+    return () => clearInterval(iv);
+  }, [
+    activeRoom?.pin,
+    activeRoom?.status,
+    activeRoom?.currentQuestionIndex,
+    activeRoom?.questionStartedAt,
+    currentLiveTimeLimit,
+    Boolean(currentLiveQ),
+  ]);
+
+  // Bonus mini-game round inside Live Room (runs once per minigame phase, immune to 2.5s polls)
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'minigame') return;
+    setMiniGameScore(0);
+    setMiniGameTimeLeft(8);
+    setMiniGameSubmitted(false);
+    setMiniGameStars(
+      Array.from({ length: 6 }, (_, i) => ({
+        id: i + 1,
+        x: 12 + Math.floor(Math.random() * 76),
+        y: 16 + Math.floor(Math.random() * 64),
+      }))
+    );
+    const iv = setInterval(() => {
+      setMiniGameTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(iv);
+  }, [activeRoom?.pin, activeRoom?.status, activeRoom?.currentQuestionIndex]);
+
+  // Celebrate live room finish ONCE per finished room PIN
+  useEffect(() => {
+    if (!activeRoom) {
+      finishedCelebratedPinRef.current = '';
+      return;
     }
-    if (activeRoom.status === 'question' && currentLiveQ) {
-      const limit = currentLiveQ.timeLimitSec || 20;
-      const calcLeft = () => {
-        const started = activeRoom.questionStartedAt
-          ? new Date(activeRoom.questionStartedAt).getTime()
-          : Date.now();
-        return Math.max(0, Math.ceil(limit - (Date.now() - started) / 1000));
-      };
-      setTimeLeft(calcLeft());
-      const iv = setInterval(() => setTimeLeft(calcLeft()), 400);
-      return () => clearInterval(iv);
+    if (activeRoom.status !== 'finished') {
+      if (finishedCelebratedPinRef.current === activeRoom.pin) {
+        finishedCelebratedPinRef.current = '';
+      }
+      return;
     }
-    if (activeRoom.status === 'minigame') {
-      setMiniGameScore(0);
-      setMiniGameTimeLeft(8);
-      setMiniGameSubmitted(false);
-      setMiniGameStars(
-        Array.from({ length: 6 }, (_, i) => ({
-          id: i + 1,
-          x: 12 + Math.floor(Math.random() * 76),
-          y: 16 + Math.floor(Math.random() * 64),
-        }))
-      );
-      const iv = setInterval(() => {
-        setMiniGameTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
-      }, 1000);
-      return () => clearInterval(iv);
-    }
-    if (activeRoom.status === 'finished') {
-      playLiteChime('win', soundOn);
-      confetti({ particleCount: 95, spread: 90, origin: { y: 0.55 } });
-      onRefreshState?.();
-    }
-  }, [activeRoom?.status, activeRoom?.currentQuestionIndex, currentLiveQ, soundOn, onRefreshState]);
+    if (finishedCelebratedPinRef.current === activeRoom.pin) return;
+    finishedCelebratedPinRef.current = activeRoom.pin;
+    playLiteChime('win', soundOn);
+    confetti({ particleCount: 95, spread: 90, origin: { y: 0.55 } });
+    onRefreshState?.();
+    void loadLeaderboard();
+    void loadUserStats();
+  }, [activeRoom?.pin, activeRoom?.status, soundOn, onRefreshState, loadLeaderboard, loadUserStats]);
 
   // Urgent last-5-seconds tick sound in Live Room
   useEffect(() => {
@@ -849,21 +938,23 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   const handleRoomControl = useCallback(async (action: string, extra?: Record<string, any>) => {
     if (!activeRoom) return;
     try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(
+      const { res, data } = await runAuthedKitestRequest(
         `/api/kitest-lite/rooms/${encodeURIComponent(activeRoom.pin)}/control`,
         {
           method: 'POST',
-          headers,
+          extraHeaders: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action, ...extra }),
         }
       );
-      const data = await res.json();
       if (res.ok && data.room) {
         setActiveRoom(data.room);
+      } else if (!res.ok) {
+        setQuizFormErr(data.error || "Xonani boshqarishda xatolik yuz berdi.");
       }
-    } catch {}
-  }, [activeRoom]);
+    } catch {
+      setQuizFormErr("Server bilan bog'lanishda xatolik.");
+    }
+  }, [activeRoom, runAuthedKitestRequest]);
 
   // Auto-reveal when timer reaches 0 or all joined participants answered
   useEffect(() => {
@@ -958,18 +1049,20 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
   };
 
   const handleLaunchQuizRoom = async (quizKey: string) => {
-    if (!currentUser) {
+    if (!currentUser || currentUser.isIncognito) {
       onRequireLogin();
       return;
     }
+    setQuizFormErr('');
     try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`/api/kitest-lite/quizzes/${encodeURIComponent(quizKey)}/launch-room`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ mode: 'live' }),
-      });
-      const data = await res.json();
+      const { res, data } = await runAuthedKitestRequest(
+        `/api/kitest-lite/quizzes/${encodeURIComponent(quizKey)}/launch-room`,
+        {
+          method: 'POST',
+          extraHeaders: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'live' }),
+        }
+      );
       if (res.ok && data.room) {
         setActiveRoom(data.room);
         setRoomRole('host');
@@ -978,7 +1071,9 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       } else {
         setQuizFormErr(data.error || 'Xona ochib bo‘lmadi.');
       }
-    } catch {}
+    } catch {
+      setQuizFormErr("Server bilan bog'lanishda xatolik.");
+    }
   };
 
   const convertTestToQuizRecord = useCallback((t: TestItem): QuizGameRecord => {
@@ -1010,21 +1105,17 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
 
   const launchPlatformTestRoom = useCallback(
     async (t: TestItem) => {
-      if (!currentUser) {
+      if (!currentUser || currentUser.isIncognito) {
         onRequireLogin();
         return;
       }
       setQuizFormErr('');
       try {
-        const headers = await getKitestAuthHeaders({
-          'Content-Type': 'application/json',
-        });
-        const res = await fetch('/api/kitest-lite/rooms', {
+        const { res, data: d } = await runAuthedKitestRequest('/api/kitest-lite/rooms', {
           method: 'POST',
-          headers,
+          extraHeaders: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sourceTestId: t.id, mode: 'live' }),
         });
-        const d = await res.json();
         if (res.ok && d.room) {
           setActiveRoom(d.room);
           setRoomRole('host');
@@ -1037,7 +1128,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         setQuizFormErr("Server bilan bog'lanishda xatolik.");
       }
     },
-    [currentUser, onRequireLogin, soundOn]
+    [currentUser, onRequireLogin, runAuthedKitestRequest, soundOn]
   );
 
   const startBonusGame = useCallback(
@@ -1376,9 +1467,66 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     advanceSoloQuestion,
   ]);
 
+  const normalizeQuestionForEditor = useCallback((q: LiteQuestion): LiteQuestion => {
+    const qt = q.questionType || 'multiple_choice';
+    const rawOpts = Array.isArray(q.options) ? q.options.map((o) => String(o || '')) : [];
+    const options =
+      qt === 'true_false'
+        ? [rawOpts[0] || "Ha (To'g'ri)", rawOpts[1] || "Yo'q (Noto'g'ri)"]
+        : qt === 'sequence'
+        ? (q.sequenceItems?.length ? q.sequenceItems : rawOpts.length >= 2 ? rawOpts : ['1-bosqich', '2-bosqich'])
+        : [rawOpts[0] || '', rawOpts[1] || '', rawOpts[2] || '', rawOpts[3] || ''];
+    return {
+      ...q,
+      questionType: qt,
+      imageUrl: q.imageUrl || '',
+      videoUrl: q.videoUrl || '',
+      explanation: q.explanation || '',
+      options,
+      sequenceItems: qt === 'sequence' ? options : q.sequenceItems || ['1-bosqich', '2-bosqich', '3-bosqich'],
+      correctOptionIndex: Number(q.correctOptionIndex ?? 0),
+      correctOptionIndices: Array.isArray(q.correctOptionIndices) ? q.correctOptionIndices : [Number(q.correctOptionIndex ?? 0)],
+      timeLimitSec: Number(q.timeLimitSec) || 20,
+      points: Number(q.points) || 1000,
+    };
+  }, []);
+
+  const resetQuizCreator = useCallback(() => {
+    setEditingQuizKey('');
+    setQTitle('');
+    setQDesc('');
+    setQSubject('Matematika');
+    setQTopic('');
+    setQCoverUrl('');
+    setQIsPublic(true);
+    setQItems([createDefaultQuestion()]);
+    setQuizFormMsg('');
+    setQuizFormErr('');
+  }, [createDefaultQuestion]);
+
+  const openQuizForEdit = useCallback(
+    (q: QuizGameRecord) => {
+      setEditingQuizKey(q.quizKey);
+      setQTitle(q.title || '');
+      setQDesc(q.description || '');
+      setQSubject(q.subject || 'Umumiy');
+      setQTopic(q.topic || '');
+      setQCoverUrl(q.coverImageUrl || '');
+      setQIsPublic(q.isPublic !== false);
+      const list = Array.isArray(q.questions) && q.questions.length > 0
+        ? q.questions.map(normalizeQuestionForEditor)
+        : [createDefaultQuestion()];
+      setQItems(list);
+      setQuizFormMsg('');
+      setQuizFormErr('');
+      setScreen('create');
+    },
+    [createDefaultQuestion, normalizeQuestionForEditor]
+  );
+
   const handleSaveQuizGame = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser) {
+    if (!currentUser || currentUser.isIncognito) {
       onRequireLogin();
       return;
     }
@@ -1412,6 +1560,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           questionType: 'sequence',
           options: seq,
           sequenceItems: seq,
+          correctOptionIndex: 0,
         });
       } else if (qType === 'true_false') {
         const tfOpts = [
@@ -1423,32 +1572,62 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           questionType: 'true_false',
           options: tfOpts,
           correctOptionIndex: q.correctOptionIndex === 1 ? 1 : 0,
+          correctOptionIndices: [q.correctOptionIndex === 1 ? 1 : 0],
         });
       } else {
-        const opts = (q.options || []).map((o) => String(o || '').trim()).filter(Boolean);
+        const rawOpts = (q.options || []).slice(0, 4);
+        const origToCompact = new Map<number, number>();
+        const opts: string[] = [];
+        rawOpts.forEach((rawOpt, origIdx) => {
+          const trimmed = String(rawOpt || '').trim();
+          if (trimmed) {
+            origToCompact.set(origIdx, opts.length);
+            opts.push(trimmed);
+          }
+        });
         if (opts.length < 2) {
           setQuizFormErr(`${i + 1}-savolda kamida 2 ta javob variantini kiriting!`);
           return;
         }
-        const safeCorrect = Math.min(Math.max(0, Number(q.correctOptionIndex) || 0), opts.length - 1);
-        const safeMulti = Array.isArray(q.correctOptionIndices)
-          ? q.correctOptionIndices.filter((idx) => idx >= 0 && idx < opts.length)
-          : [safeCorrect];
-        preparedQuestions.push({
-          ...q,
-          options: opts,
-          correctOptionIndex: safeCorrect,
-          correctOptionIndices: safeMulti.length > 0 ? safeMulti : [safeCorrect],
-        });
+        if (qType === 'multi_select') {
+          const selectedRaw = Array.isArray(q.correctOptionIndices) ? q.correctOptionIndices : [];
+          if (selectedRaw.length === 0) {
+            setQuizFormErr(`${i + 1}-savolda kamida 1 ta to'g'ri javob belgilang!`);
+            return;
+          }
+          if (selectedRaw.some((idx) => !origToCompact.has(idx))) {
+            setQuizFormErr(`${i + 1}-savolda belgilangan to'g'ri javob matni bo'sh qolmasligi kerak!`);
+            return;
+          }
+          const mappedMulti = Array.from(new Set(selectedRaw.map((idx) => origToCompact.get(idx)!)));
+          preparedQuestions.push({
+            ...q,
+            options: opts,
+            correctOptionIndex: mappedMulti[0],
+            correctOptionIndices: mappedMulti,
+          });
+        } else {
+          const rawCorrect = Number(q.correctOptionIndex) || 0;
+          if (!origToCompact.has(rawCorrect)) {
+            setQuizFormErr(`${i + 1}-savolda belgilangan to'g'ri javob matni bo'sh qolmasligi kerak!`);
+            return;
+          }
+          const mappedCorrect = origToCompact.get(rawCorrect)!;
+          preparedQuestions.push({
+            ...q,
+            options: opts,
+            correctOptionIndex: mappedCorrect,
+            correctOptionIndices: [mappedCorrect],
+          });
+        }
       }
     }
 
     setSavingQuiz(true);
     try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/kitest-lite/quizzes', {
+      const { res, data } = await runAuthedKitestRequest('/api/kitest-lite/quizzes', {
         method: 'POST',
-        headers,
+        extraHeaders: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           quizKey: editingQuizKey || undefined,
           title: cleanTitle,
@@ -1460,14 +1639,25 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           questions: preparedQuestions,
         }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        setQuizFormErr(data.error || 'Saqlashda xatolik.');
+        if (res.status === 401) {
+          setQuizFormErr(data.error || "Saqlash uchun hisobingizga qaytadan kiring.");
+        } else {
+          setQuizFormErr(data.error || 'Saqlashda xatolik yuz berdi.');
+        }
       } else {
         setQuizFormMsg(
           data.message || "Viktorina hamda Testlar bo'limiga muvaffaqiyatli saqlandi!"
         );
-        setEditingQuizKey(data.quizKey);
+        if (data.quizKey) setEditingQuizKey(data.quizKey);
+        if (data.quiz) {
+          setQuizzes((prev) => {
+            const exists = prev.some((x) => x.quizKey === data.quiz.quizKey);
+            return exists
+              ? prev.map((x) => (x.quizKey === data.quiz.quizKey ? data.quiz : x))
+              : [data.quiz, ...prev];
+          });
+        }
         await loadQuizzes();
         onRefreshState?.();
         playLiteChime('correct', soundOn);
@@ -1489,7 +1679,7 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
             `/api/kitest-lite/rooms/${encodeURIComponent(aiDraft.launchPin!)}`,
             { headers }
           );
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (res.ok && data.room) {
             setActiveRoom(data.room);
             setRoomRole('host');
@@ -1507,96 +1697,59 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
     if (aiDraft.title) setQTitle(aiDraft.title);
     if (aiDraft.subject) setQSubject(aiDraft.subject);
     if (aiDraft.topic) setQTopic(aiDraft.topic);
-    if (Array.isArray(aiDraft.questions) && aiDraft.questions.length > 0) {
-      setQItems(aiDraft.questions);
-    }
-    setQuizFormMsg("KITESTAI yordamchisi savollarni avtomatik yaratib yukladi!");
     setQuizFormErr('');
     setScreen('create');
+
+    const incoming = Array.isArray(aiDraft.questions)
+      ? aiDraft.questions.map(normalizeQuestionForEditor)
+      : [];
+
+    if (incoming.length > 0) {
+      setQItems([]);
+      setQuizFormMsg(`KITESTAI KITEST QUIZ bo'limiga kirdi — ${incoming.length} ta savol yozilmoqda...`);
+      incoming.forEach((qItem, idx) => {
+        window.setTimeout(() => {
+          setQItems((prev) => [...prev, qItem]);
+          setQuizFormMsg(
+            idx + 1 < incoming.length
+              ? `KITESTAI savollarni yozmoqda (${idx + 1}/${incoming.length})...`
+              : `KITESTAI ${incoming.length} ta savolni yozib bazaga saqladi! Jonli Xona Ochish tugmasini bosing.`
+          );
+          playLiteChime(idx + 1 === incoming.length ? 'correct' : 'tick', soundOn);
+        }, 260 * (idx + 1));
+      });
+    } else {
+      setQuizFormMsg("KITESTAI yordamchisi viktorinani tayyorladi!");
+    }
+
     void loadQuizzes();
     onConsumeAiDraft?.();
-  }, [aiDraft, isGuestMode, soundOn, loadQuizzes, onConsumeAiDraft]);
-
-  const handleAiGenerateQuestions = async () => {
-    if (!currentUser) {
-      onRequireLogin();
-      return;
-    }
-    const topicVal = (aiGenTopic || qTopic || qTitle || qSubject).trim();
-    if (!topicVal || topicVal.length < 2) {
-      setAiGenErr("AI savol yaratishi uchun mavzu yoki topshiriq yozing.");
-      return;
-    }
-    setAiGenBusy(true);
-    setAiGenErr('');
-    setQuizFormErr('');
-    try {
-      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch('/api/kitest-lite/ai-generate-questions', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          topic: topicVal,
-          subject: qSubject.trim() || 'Umumiy fanlar',
-          count: aiGenCount,
-          questionTypeMode: aiGenType,
-          difficulty: aiGenDiff,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setAiGenErr(data.error || "AI savollar yarata olmadi.");
-        return;
-      }
-      const generated: LiteQuestion[] = Array.isArray(data.questions) ? data.questions : [];
-      if (generated.length === 0) {
-        setAiGenErr("AI bo'sh ro'yxat qaytardi. Qayta urining.");
-        return;
-      }
-      if (!qTitle.trim() && data.titleSuggested) {
-        setQTitle(data.titleSuggested);
-      }
-      if (!qTopic.trim()) {
-        setQTopic(topicVal);
-      }
-      setQItems((prev) => {
-        const hasOnlyEmptyStarter =
-          prev.length === 1 && !prev[0].text.trim() && prev[0].options.every((o) => !o.trim());
-        if (aiGenReplace || hasOnlyEmptyStarter) {
-          return generated;
-        }
-        return [...prev, ...generated];
-      });
-      setQuizFormMsg(`AI orqali ${generated.length} ta tayyor savol qo'shildi!`);
-      playLiteChime('correct', soundOn);
-    } catch {
-      setAiGenErr("Server bilan bog'lanishda xatolik.");
-    } finally {
-      setAiGenBusy(false);
-    }
-  };
+  }, [aiDraft, isGuestMode, soundOn, loadQuizzes, onConsumeAiDraft, normalizeQuestionForEditor]);
 
   const handleUploadImageAsset = async (
     file: File,
     onDone: (url: string) => void
   ) => {
-    if (!file || file.size > 8 * 1024 * 1024) return;
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      setQuizFormErr("Rasm hajmi 8 MB dan katta bo'lmasligi kerak.");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = async () => {
       const dataUrl = String(reader.result || '');
       if (currentUser) {
         try {
-          const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-          const res = await fetch('/api/ai/studio/files', {
+          const { res, data: d } = await runAuthedKitestRequest('/api/ai/studio/files', {
             method: 'POST',
-            headers,
+            extraHeaders: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               fileName: file.name,
               mimeType: file.type,
-              dataUrl,
+              category: 'quiz',
+              dataBase64: dataUrl,
             }),
           });
-          const d = await res.json();
           if (res.ok && d.file?.url) {
             onDone(d.file.url);
             return;
@@ -1648,15 +1801,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       icon: Plus,
       accent: 'from-violet-600 to-purple-600',
       onClick: () => {
-        if (!currentUser) {
+        if (!currentUser || currentUser.isIncognito) {
           onRequireLogin();
           return;
         }
-        setEditingQuizKey('');
-        setQTitle('');
-        setQDesc('');
-        setQuizFormMsg('');
-        setQuizFormErr('');
+        resetQuizCreator();
         setScreen('create');
       },
     },
@@ -1666,6 +1815,12 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       desc: "Ustoz bergan 6 xonali kod yoki QR bilan qo'shiling",
       icon: QrCode,
       accent: 'from-blue-600 to-cyan-600',
+      onClick: () => {
+        setStudentStep('pin');
+        setVerifiedRoomMeta(null);
+        setJoinError('');
+        setScreen('join_pin');
+      },
     },
     {
       id: 'browse',
@@ -1786,7 +1941,12 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           {!isGuestMode && (
             <button
               type="button"
-              onClick={() => setScreen('join_pin')}
+              onClick={() => {
+                setStudentStep('pin');
+                setVerifiedRoomMeta(null);
+                setJoinError('');
+                setScreen('join_pin');
+              }}
               className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#46178f] hover:bg-purple-50 text-xs font-black shadow-[0_3px_0_rgba(0,0,0,0.2)] cursor-pointer whitespace-nowrap shrink-0"
             >
               <QrCode className="w-3.5 h-3.5" />
@@ -1812,6 +1972,27 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
       </header>
 
       <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        {screen !== 'create' && (quizFormErr || quizFormMsg) && (
+          <div
+            className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-3 ${
+              quizFormErr
+                ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+                : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+            }`}
+          >
+            <span>{quizFormErr || quizFormMsg}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setQuizFormErr('');
+                setQuizFormMsg('');
+              }}
+              className="px-2.5 py-1 rounded-lg bg-black/30 hover:bg-black/50 text-[11px] text-white cursor-pointer"
+            >
+              Yopish
+            </button>
+          </div>
+        )}
         {/* 1. 9-CARD KAHOOT HUB */}
         {screen === 'hub' && (
           <div className="space-y-6">
@@ -1832,7 +2013,12 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               <div className="flex flex-wrap gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setScreen('join_pin')}
+                  onClick={() => {
+                    setStudentStep('pin');
+                    setVerifiedRoomMeta(null);
+                    setJoinError('');
+                    setScreen('join_pin');
+                  }}
                   className="px-6 py-3.5 rounded-2xl bg-[#1368CE] hover:bg-[#0f5bb8] border-b-[5px] border-[#0c458d] active:border-b-0 active:translate-y-1 text-white text-sm font-black inline-flex items-center gap-2 cursor-pointer transition-all"
                 >
                   <QrCode className="w-4 h-4" />
@@ -1841,10 +2027,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (!currentUser) {
+                    if (!currentUser || currentUser.isIncognito) {
                       onRequireLogin();
                       return;
                     }
+                    resetQuizCreator();
                     setScreen('create');
                   }}
                   className="px-6 py-3.5 rounded-2xl bg-[#26890C] hover:bg-[#20740a] border-b-[5px] border-[#185907] active:border-b-0 active:translate-y-1 text-white text-sm font-black inline-flex items-center gap-2 cursor-pointer transition-all"
@@ -1912,12 +2099,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 </button>
               </div>
             </div>
-
-            {quizFormErr && (
-              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 font-bold">
-                {quizFormErr}
-              </div>
-            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {quizzes
@@ -2062,11 +2243,51 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
         {/* 3. QUIZ CREATOR (5 QUESTION TYPES, TIMERS, IMAGES/VIDEO, PUBLIC/PRIVATE) */}
         {screen === 'create' && (
           <form onSubmit={handleSaveQuizGame} className="space-y-6 max-w-4xl mx-auto">
+            {quizFormErr && (
+              <div className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-400/50 text-xs text-rose-200 font-bold">
+                {quizFormErr}
+              </div>
+            )}
+            {quizFormMsg && (
+              <div className="p-3.5 rounded-2xl bg-emerald-500/20 border border-emerald-400/50 text-xs text-emerald-200 font-bold flex flex-wrap items-center justify-between gap-3">
+                <span>{quizFormMsg}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setScreen('my_games')}
+                    className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Mening O&apos;yinlarim
+                  </button>
+                  {editingQuizKey && (
+                    <button
+                      type="button"
+                      onClick={() => void handleLaunchQuizRoom(editingQuizKey)}
+                      className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Jonli Xona Ochish
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="p-6 rounded-3xl bg-[#0e1429] border border-indigo-500/30 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xl font-black">
-                  {editingQuizKey ? "Viktorinani Tahrirlash" : "Yangi Viktorina Yaratish"}
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-xl font-black">
+                    {editingQuizKey ? "Viktorinani Tahrirlash" : "Yangi Viktorina Yaratish"}
+                  </h2>
+                  {editingQuizKey && (
+                    <button
+                      type="button"
+                      onClick={() => resetQuizCreator()}
+                      className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer"
+                    >
+                      + Yangi Boshlash
+                    </button>
+                  )}
+                </div>
                 <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
                   <input
                     type="checkbox"
@@ -2132,94 +2353,19 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               />
             </div>
 
-            {/* AI Question Generator Card */}
-            <div className="p-5 rounded-3xl bg-gradient-to-br from-[#161238] to-[#0e1429] border border-violet-500/40 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <KitestAiEmblemMark size={24} />
-                  <div>
-                    <h3 className="text-sm font-black text-white">AI bilan Savollar Yaratish</h3>
-                    <p className="text-[11px] text-slate-400">
-                      Mavzu yozing — AI Kahoot uslubidagi tayyor savollar, variantlar va izohlarni avtomatik tuzib beradi.
-                    </p>
-                  </div>
-                </div>
-                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={aiGenReplace}
-                    onChange={(e) => setAiGenReplace(e.target.checked)}
-                    className="accent-violet-500"
-                  />
-                  <span>Mavjudlarini almashtirish</span>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-                <input
-                  type="text"
-                  value={aiGenTopic}
-                  onChange={(e) => setAiGenTopic(e.target.value)}
-                  placeholder="Mavzu yoki topshiriq (mas. Pifagor teoremasi va uchburchaklar)"
-                  className="md:col-span-5 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-                />
-                <select
-                  value={aiGenCount}
-                  onChange={(e) => setAiGenCount(Number(e.target.value))}
-                  className="md:col-span-2 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-                >
-                  {[3, 5, 8, 10].map((c) => (
-                    <option key={c} value={c}>
-                      {c} ta savol
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={aiGenType}
-                  onChange={(e) => setAiGenType(e.target.value)}
-                  className="md:col-span-3 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-                >
-                  <option value="mixed">Aralash (5 xil tur)</option>
-                  <option value="multiple_choice">Oddiy test (4 variant)</option>
-                  <option value="true_false">Ha / Yo&apos;q</option>
-                  <option value="multi_select">Ko&apos;p tanlov</option>
-                  <option value="sequence">Ketma-ketlik</option>
-                </select>
-                <select
-                  value={aiGenDiff}
-                  onChange={(e) => setAiGenDiff(e.target.value)}
-                  className="md:col-span-2 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-                >
-                  <option value="Oson">Oson</option>
-                  <option value="O'rta">O&apos;rta</option>
-                  <option value="Qiyin">Qiyin</option>
-                </select>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {aiGenErr ? (
-                  <span className="text-xs font-semibold text-rose-400">{aiGenErr}</span>
-                ) : (
-                  <span className="text-[11px] text-slate-400">
-                    Yaratilgan savollarni pastda tahrirlashingiz yoki darhol jonli xona ochishingiz mumkin.
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={aiGenBusy}
-                  onClick={() => void handleAiGenerateQuestions()}
-                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <KitestAiEmblemMark size={18} className={aiGenBusy ? 'animate-spin' : ''} />
-                  <span>{aiGenBusy ? 'AI Yaratmoqda...' : 'AI Savol Yaratish'}</span>
-                </button>
-              </div>
-            </div>
-
             {/* Questions List */}
             <div className="space-y-4">
               {qItems.map((item, qIdx) => {
                 const qType = item.questionType || 'multiple_choice';
+                const displayOpts =
+                  qType === 'true_false'
+                    ? [item.options[0] || "Ha (To'g'ri)", item.options[1] || "Yo'q (Noto'g'ri)"]
+                    : [
+                        item.options[0] || '',
+                        item.options[1] || '',
+                        item.options[2] || '',
+                        item.options[3] || '',
+                      ];
                 return (
                   <div
                     key={item.id}
@@ -2235,20 +2381,43 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                           onChange={(e) => {
                             const nextType = e.target.value as QuizQuestionType;
                             setQItems((prev) =>
-                              prev.map((q, idx) =>
-                                idx === qIdx
-                                  ? {
-                                      ...q,
-                                      questionType: nextType,
-                                      options:
-                                        nextType === 'true_false'
-                                          ? ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"]
-                                          : q.options.length < 4
-                                          ? ['', '', '', '']
-                                          : q.options,
-                                    }
-                                  : q
-                              )
+                              prev.map((q, idx) => {
+                                if (idx !== qIdx) return q;
+                                if (nextType === 'true_false') {
+                                  return {
+                                    ...q,
+                                    questionType: nextType,
+                                    options: ["Ha (To'g'ri)", "Yo'q (Noto'g'ri)"],
+                                    correctOptionIndex: q.correctOptionIndex === 1 ? 1 : 0,
+                                  };
+                                }
+                                if (nextType === 'sequence') {
+                                  const existingSeq = (q.sequenceItems || q.options || []).filter((s) =>
+                                    String(s || '').trim()
+                                  );
+                                  const nextSeq =
+                                    existingSeq.length >= 2
+                                      ? existingSeq.slice(0, 6)
+                                      : ['1-bosqich', '2-bosqich', '3-bosqich'];
+                                  return {
+                                    ...q,
+                                    questionType: nextType,
+                                    sequenceItems: nextSeq,
+                                    options: nextSeq,
+                                  };
+                                }
+                                const padded = [
+                                  q.options[0] || '',
+                                  q.options[1] || '',
+                                  q.options[2] || '',
+                                  q.options[3] || '',
+                                ];
+                                return {
+                                  ...q,
+                                  questionType: nextType,
+                                  options: padded,
+                                };
+                              })
                             );
                           }}
                           className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
@@ -2370,32 +2539,71 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                     {/* Options / Sequence Editor */}
                     {qType === 'sequence' ? (
                       <div className="space-y-2">
-                        <div className="text-xs text-slate-400">
-                          To&apos;g&apos;ri ketma-ketlikda yozing (o&apos;yinda aralashtirib beriladi):
+                        <div className="flex items-center justify-between text-xs text-slate-400">
+                          <span>
+                            To&apos;g&apos;ri ketma-ketlikda yozing (o&apos;yinda aralashtirib beriladi):
+                          </span>
+                          {(item.sequenceItems || item.options).length < 6 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQItems((p) =>
+                                  p.map((q, i) => {
+                                    if (i !== qIdx) return q;
+                                    const next = [...(q.sequenceItems || q.options), ''];
+                                    return { ...q, sequenceItems: next, options: next };
+                                  })
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-white cursor-pointer"
+                            >
+                              + Bosqich qo&apos;shish
+                            </button>
+                          )}
                         </div>
-                        {(item.sequenceItems || item.options).map((seqVal, sIdx) => (
-                          <input
-                            key={sIdx}
-                            type="text"
-                            value={seqVal}
-                            onChange={(e) =>
-                              setQItems((p) =>
-                                p.map((q, i) => {
-                                  if (i !== qIdx) return q;
-                                  const next = [...(q.sequenceItems || q.options)];
-                                  next[sIdx] = e.target.value;
-                                  return { ...q, sequenceItems: next, options: next };
-                                })
-                              )
-                            }
-                            placeholder={`${sIdx + 1}-element`}
-                            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-                          />
+                        {(item.sequenceItems || item.options).map((seqVal, sIdx, arr) => (
+                          <div key={sIdx} className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={seqVal}
+                              onChange={(e) =>
+                                setQItems((p) =>
+                                  p.map((q, i) => {
+                                    if (i !== qIdx) return q;
+                                    const next = [...(q.sequenceItems || q.options)];
+                                    next[sIdx] = e.target.value;
+                                    return { ...q, sequenceItems: next, options: next };
+                                  })
+                                )
+                              }
+                              placeholder={`${sIdx + 1}-element`}
+                              className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
+                            />
+                            {arr.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setQItems((p) =>
+                                    p.map((q, i) => {
+                                      if (i !== qIdx) return q;
+                                      const next = (q.sequenceItems || q.options).filter(
+                                        (_, idx2) => idx2 !== sIdx
+                                      );
+                                      return { ...q, sequenceItems: next, options: next };
+                                    })
+                                  )
+                                }
+                                className="p-2 rounded-lg bg-slate-800 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         ))}
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {item.options.slice(0, qType === 'true_false' ? 2 : 4).map((opt, oIdx) => {
+                        {displayOpts.map((opt, oIdx) => {
                           const isChecked =
                             qType === 'multi_select'
                               ? (item.correctOptionIndices || []).includes(oIdx)
@@ -2439,9 +2647,17 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                                   setQItems((p) =>
                                     p.map((q, i) => {
                                       if (i !== qIdx) return q;
-                                      const nextOpts = [...q.options];
-                                      nextOpts[oIdx] = e.target.value;
-                                      return { ...q, options: nextOpts };
+                                      const base =
+                                        qType === 'true_false'
+                                          ? [q.options[0] || '', q.options[1] || '']
+                                          : [
+                                              q.options[0] || '',
+                                              q.options[1] || '',
+                                              q.options[2] || '',
+                                              q.options[3] || '',
+                                            ];
+                                      base[oIdx] = e.target.value;
+                                      return { ...q, options: base };
                                     })
                                   )
                                 }
@@ -2453,6 +2669,18 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                         })}
                       </div>
                     )}
+
+                    <input
+                      type="text"
+                      value={item.explanation || ''}
+                      onChange={(e) =>
+                        setQItems((p) =>
+                          p.map((q, i) => (i === qIdx ? { ...q, explanation: e.target.value } : q))
+                        )
+                      }
+                      placeholder="Javob izohi (ixtiyoriy — natija chiqqanda ko'rinadi)"
+                      className="w-full px-3.5 py-2 rounded-xl bg-slate-950/70 border border-slate-800/80 text-xs text-slate-300"
+                    />
                   </div>
                 );
               })}
@@ -2790,13 +3018,26 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                     {(activeRoom.status === 'reveal' ||
                       activeRoom.status === 'question' ||
                       activeRoom.status === 'minigame') && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRoomControl('next')}
-                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        Keyingi Savol
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRoomControl('next')}
+                          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {activeRoom.currentQuestionIndex + 1 >= activeRoom.questionsCount
+                            ? "Natijalar (Podium)"
+                            : 'Keyingi Savol'}
+                        </button>
+                        {activeRoom.currentQuestionIndex + 1 < activeRoom.questionsCount && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRoomControl('finish')}
+                            className="px-3.5 py-2 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Yakunlash
+                          </button>
+                        )}
+                      </>
                     )}
 
                     {activeRoom.status === 'finished' && (
@@ -3074,7 +3315,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 {/* Question Answer Controls */}
                 {activeRoom.status === 'question' && (
                   <>
-                    {roomRole === 'student' && answerFeedback ? (
+                    {roomRole === 'student' &&
+                    (answerFeedback ||
+                      activeRoom.participants.some(
+                        (p) => p.participantKey === participantKey && p.answeredCurrent
+                      )) ? (
                       <div className="p-8 sm:p-10 rounded-3xl bg-[#381272] border-2 border-white/20 text-center space-y-3 shadow-2xl">
                         <div className="flex justify-center">
                           <KitestAnimatedRibbonEmblem size={68} />
@@ -4043,173 +4288,6 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           </div>
         )}
 
-        {/* 6B. STANDALONE KAHOOT BONUS MINI-GAME (+10 BALL) */}
-        {screen === 'bonus_game' && (
-          <div className="max-w-4xl mx-auto space-y-6">
-            {bonusGameResult ? (
-              <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-b from-[#2b0d61] to-[#140736] border-2 border-amber-400/50 space-y-6 shadow-2xl text-center">
-                <Trophy className="w-14 h-14 text-amber-400 mx-auto" />
-                <div className="space-y-1.5">
-                  <div className="text-xs font-black uppercase text-amber-300">
-                    {bonusGameTitle}
-                  </div>
-                  <h2 className="text-2xl sm:text-3xl font-black text-white">
-                    Bonus O&apos;yin G&apos;oliblari
-                  </h2>
-                  <p className="text-sm text-purple-200">
-                    Sizning mini-o&apos;yin balingiz: <strong className="text-amber-300 font-mono">{bonusGameResult.miniScore}</strong> · O&apos;rningiz:{' '}
-                    <strong className="text-emerald-300 font-mono">{bonusGameResult.userRank}-o&apos;rin</strong>
-                  </p>
-                  {bonusGameResult.rewardPoints > 0 && (
-                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-300 text-xs font-black mt-2">
-                      <Award className="w-4 h-4" />
-                      <span>+{bonusGameResult.rewardPoints} ball umumiy hisobingizga qo&apos;shildi!</span>
-                    </div>
-                  )}
-                </div>
-
-                {Array.isArray(bonusGameResult.standings) && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto items-end pt-3">
-                    {[1, 0, 2].map((rankIdx) => {
-                      const st = bonusGameResult.standings[rankIdx];
-                      if (!st) return <div key={rankIdx} className="hidden sm:block" />;
-                      const heightClass =
-                        rankIdx === 0 ? 'sm:min-h-[195px]' : rankIdx === 1 ? 'sm:min-h-[160px]' : 'sm:min-h-[135px]';
-                      const cardTheme =
-                        rankIdx === 0
-                          ? 'bg-amber-500/25 border-amber-400 order-1 sm:order-none'
-                          : rankIdx === 1
-                          ? 'bg-slate-400/15 border-slate-300 order-2 sm:order-none'
-                          : 'bg-orange-600/20 border-orange-400 order-3 sm:order-none';
-                      return (
-                        <motion.div
-                          key={`${st.name}_${rankIdx}`}
-                          initial={{ y: 30, opacity: 0 }}
-                          animate={{ y: 0, opacity: 1 }}
-                          transition={{ delay: rankIdx === 2 ? 0.1 : rankIdx === 1 ? 0.3 : 0.55 }}
-                          className={`p-5 rounded-2xl border-2 flex flex-col justify-between ${heightClass} ${cardTheme}`}
-                        >
-                          <div>
-                            {rankIdx === 0 && <Crown className="w-7 h-7 text-amber-300 mx-auto mb-1" />}
-                            <div className="text-3xl mb-1">
-                              {rankIdx === 0 ? '🥇' : rankIdx === 1 ? '🥈' : '🥉'}
-                            </div>
-                            <div className="text-3xl mb-1">{st.avatarEmoji || '🦊'}</div>
-                            <div className="text-base font-black text-white">
-                              {st.name} {st.isUser ? '(Siz)' : ''}
-                            </div>
-                          </div>
-                          <div className="text-lg font-mono font-black text-amber-300 tabular-nums mt-2">
-                            {st.score} ball
-                          </div>
-                        </motion.div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {Array.isArray(bonusGameResult.standings) && (
-                  <div className="max-w-xl mx-auto space-y-1.5 text-left text-xs">
-                    {bonusGameResult.standings.map((st: any, idx: number) => (
-                      <div
-                        key={`${st.name}_${idx}`}
-                        className={`p-3 rounded-xl border flex items-center justify-between ${
-                          st.isUser
-                            ? 'bg-emerald-500/20 border-emerald-400 text-white'
-                            : 'bg-slate-900/70 border-slate-800 text-slate-200'
-                        }`}
-                      >
-                        <span className="font-bold">
-                          {idx + 1}-o&apos;rin · {st.avatarEmoji} {st.name}
-                          {st.isUser ? ' (Siz)' : ''}
-                        </span>
-                        <span className="font-mono font-black text-amber-300">{st.score} ball</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => startBonusGame(bonusGameTitle)}
-                    className="px-6 py-3 rounded-xl bg-[#26890C] hover:bg-[#20740a] border-b-[4px] border-[#185907] text-white text-xs font-black cursor-pointer"
-                  >
-                    Qayta O&apos;ynash
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScreen('hub')}
-                    className="px-6 py-3 rounded-xl bg-white text-[#46178f] text-xs font-black cursor-pointer"
-                  >
-                    Bosh Sahifa
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="p-6 sm:p-8 rounded-3xl bg-white text-slate-900 shadow-[0_8px_0_rgba(0,0,0,0.22)] space-y-5">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-black uppercase text-[#46178f]">
-                      Kahoot Bonus O&apos;yini · +10 Platforma Balli
-                    </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900">
-                      {bonusGameTitle}
-                    </h2>
-                    <p className="text-xs text-slate-600">
-                      10 soniya ichida yulduz va chaqmoqlarni iloji boricha tezroq bosing!
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 font-mono shrink-0">
-                    <div className="px-4 py-2 rounded-2xl bg-amber-100 text-amber-900 text-lg font-black">
-                      {bonusGameScore} ball
-                    </div>
-                    <div
-                      className={`w-14 h-14 rounded-full flex items-center justify-center text-2xl font-black text-white ${
-                        bonusGameTimeLeft <= 3 ? 'bg-[#E21B3C] animate-pulse' : 'bg-[#46178f]'
-                      }`}
-                    >
-                      {bonusGameTimeLeft}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="relative h-72 sm:h-80 rounded-2xl bg-gradient-to-br from-[#25076b] via-[#46178f] to-indigo-900 overflow-hidden select-none shadow-inner">
-                  {bonusGameTargets.map((tg) => (
-                    <button
-                      key={tg.id}
-                      type="button"
-                      disabled={bonusGameTimeLeft <= 0}
-                      onClick={() => {
-                        playLiteChime('correct', soundOn);
-                        setBonusGameScore((prev) => prev + tg.points);
-                        setBonusGameTargets((prev) =>
-                          prev.map((item) =>
-                            item.id === tg.id
-                              ? {
-                                  ...item,
-                                  x: 10 + Math.floor(Math.random() * 80),
-                                  y: 14 + Math.floor(Math.random() * 72),
-                                }
-                              : item
-                          )
-                        );
-                      }}
-                      style={{ left: `${tg.x}%`, top: `${tg.y}%` }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-2xl ${tg.color} flex flex-col items-center justify-center shadow-xl cursor-pointer transition-transform hover:scale-110 active:scale-90 border-b-4 border-black/25`}
-                    >
-                      <span className="text-xl leading-none">{tg.icon}</span>
-                      <span className="text-[10px] font-black font-mono leading-none mt-0.5">
-                        +{tg.points}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
         {/* 7. TOURNAMENTS */}
         {screen === 'tournaments' && (
           <div className="space-y-5">
@@ -4361,11 +4439,11 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (!currentUser) {
+                  if (!currentUser || currentUser.isIncognito) {
                     onRequireLogin();
                     return;
                   }
-                  setEditingQuizKey('');
+                  resetQuizCreator();
                   setScreen('create');
                 }}
                 className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold cursor-pointer"
@@ -4373,6 +4451,16 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                 + Yangi Yaratish
               </button>
             </div>
+            {quizFormErr && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 font-bold">
+                {quizFormErr}
+              </div>
+            )}
+            {quizFormMsg && (
+              <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 font-bold">
+                {quizFormMsg}
+              </div>
+            )}
             {myQuizzes.length === 0 ? (
               <div className="p-8 rounded-2xl bg-[#0e1429] border border-slate-800 text-center text-xs text-slate-400">
                 Siz hali viktorina yaratmagansiz.
@@ -4386,7 +4474,8 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                   >
                     <div>
                       <div className="text-[11px] font-mono text-indigo-300">
-                        {q.subject} · {q.isPublic ? 'Ommaviy' : 'Maxfiy'}
+                        {q.subject} · {q.questionsCount || q.questions.length} savol ·{' '}
+                        {q.isPublic ? 'Ommaviy' : 'Maxfiy'}
                       </div>
                       <h3 className="text-base font-extrabold truncate">{q.title}</h3>
                     </div>
@@ -4394,24 +4483,14 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleLaunchQuizRoom(q.quizKey)}
-                        className="flex-1 py-2 rounded-xl bg-violet-600 text-xs font-bold cursor-pointer"
+                        className="flex-1 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-bold cursor-pointer"
                       >
                         Jonli Boshlash
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingQuizKey(q.quizKey);
-                          setQTitle(q.title);
-                          setQDesc(q.description);
-                          setQSubject(q.subject);
-                          setQTopic(q.topic || '');
-                          setQCoverUrl(q.coverImageUrl || '');
-                          setQIsPublic(q.isPublic);
-                          setQItems(q.questions);
-                          setScreen('create');
-                        }}
-                        className="p-2 rounded-xl bg-slate-800 cursor-pointer"
+                        onClick={() => openQuizForEdit(q)}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 cursor-pointer"
                         title="Tahrirlash"
                       >
                         <Edit3 className="w-4 h-4" />
@@ -4419,14 +4498,22 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          const headers = await getKitestAuthHeaders();
-                          await fetch(
+                          setQuizFormErr('');
+                          setQuizFormMsg('');
+                          const { res, data } = await runAuthedKitestRequest(
                             `/api/kitest-lite/quizzes/${encodeURIComponent(q.quizKey)}`,
-                            { method: 'DELETE', headers }
+                            { method: 'DELETE' }
                           );
-                          void loadQuizzes();
+                          if (!res.ok) {
+                            setQuizFormErr(data.error || "O'chirishda xatolik.");
+                            return;
+                          }
+                          setQuizzes((prev) => prev.filter((item) => item.quizKey !== q.quizKey));
+                          setQuizFormMsg(`"${q.title}" o'chirildi.`);
+                          await loadQuizzes();
+                          onRefreshState?.();
                         }}
-                        className="p-2 rounded-xl bg-rose-500/15 text-rose-400 cursor-pointer"
+                        className="p-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
                         title="O'chirish"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -4523,10 +4610,9 @@ export const KitestLiteView: React.FC<KitestLiteViewProps> = ({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-              const res = await fetch('/api/kitest-lite/tournaments', {
+              const { res } = await runAuthedKitestRequest('/api/kitest-lite/tournaments', {
                 method: 'POST',
-                headers,
+                extraHeaders: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   title: tourTitle.trim(),
                   category: tourCategory,

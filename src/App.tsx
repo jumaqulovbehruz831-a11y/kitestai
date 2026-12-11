@@ -436,6 +436,10 @@ export default function App() {
     test: TestItem;
     mode: 'solo' | 'bots' | 'live' | 'minigame';
   } | null>(null);
+  const [aiLiveTestDraft, setAiLiveTestDraft] = useState<{
+    test: TestItem;
+    nonce: number;
+  } | null>(null);
   const [isQuizCurtainActive, setIsQuizCurtainActive] = useState<boolean>(false);
   const [quizCurtainPhase, setQuizCurtainPhase] = useState<'expanding' | 'fading'>('expanding');
   const [sectionPulseSeq, setSectionPulseSeq] = useState<number>(0);
@@ -511,15 +515,29 @@ export default function App() {
     return true;
   });
 
+  const applyPlatformTheme = (next: 'dark' | 'light') => {
+    const nextPreset = next === 'light' ? 'clean-light' : 'default-dark';
+    setTheme(next);
+    setBgConfig((prevBg) => {
+      const updatedBg: CustomBackgroundConfig = {
+        ...prevBg,
+        mode: 'preset',
+        presetId: nextPreset,
+      };
+      try {
+        localStorage.setItem(BG_CONFIG_STORAGE_KEY, JSON.stringify(updatedBg));
+      } catch {}
+      return updatedBg;
+    });
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {}
+  };
+
   const handleToggleTheme = () => {
     playKitestSound('click', soundEnabled);
-    setTheme((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      try {
-        localStorage.setItem(THEME_STORAGE_KEY, next);
-      } catch {}
-      return next;
-    });
+    const next = theme === 'dark' ? 'light' : 'dark';
+    applyPlatformTheme(next);
   };
 
   const handleToggleSound = () => {
@@ -1309,9 +1327,10 @@ export default function App() {
     try {
       const optimizedDataUrl = await readAndOptimizeAvatarFile(file);
       if (!optimizedDataUrl) return;
+      const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(`/api/users/${currentUser.id}/profile`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: hdrs,
         body: JSON.stringify({
           avatarUrl: optimizedDataUrl,
         }),
@@ -1414,7 +1433,7 @@ export default function App() {
           : currentTab === 'chat'
           ? '💬 Onlayn Chatda'
           : currentTab === 'create_test'
-          ? '✨ AI Savol va Test yaratmoqda'
+          ? '📝 Yangi test yaratmoqda'
           : currentTab === 'courses'
           ? '🎬 Video Kurs ko‘rmoqda'
           : currentTab === 'problems' || currentTab === 'tests'
@@ -1423,9 +1442,10 @@ export default function App() {
           ? '🛡️ Admin Panelda'
           : 'Asosiy sahifada';
 
+        const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/presence/heartbeat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: hdrs,
           credentials: 'include',
           body: JSON.stringify({
             userId: currentUser?.id || 'guest_active',
@@ -1451,7 +1471,10 @@ export default function App() {
           }
           if (Array.isArray(data.pendingInvites) && data.pendingInvites.length > 0 && currentUser?.id) {
             for (const inv of data.pendingInvites) {
-              if (inv?.id && !seenInviteIdsRef.current.has(inv.id)) {
+              const matchesMe =
+                inv?.targetUserId === currentUser.id ||
+                inv?.targetUsername?.toLowerCase() === currentUser.username?.toLowerCase();
+              if (inv?.id && matchesMe && !seenInviteIdsRef.current.has(inv.id)) {
                 seenInviteIdsRef.current.add(inv.id);
                 setIncomingInvite(inv);
                 playIncomingCallRingtone();
@@ -1464,7 +1487,8 @@ export default function App() {
     };
 
     sendHeartbeat();
-    const timer = setInterval(sendHeartbeat, 4000);
+    const intervalMs = currentUser && !currentUser.isIncognito ? 2500 : 4000;
+    const timer = setInterval(sendHeartbeat, intervalMs);
     return () => clearInterval(timer);
   }, [currentUser, currentTab, selectedTest]);
 
@@ -1541,6 +1565,9 @@ export default function App() {
       }, 420);
     }
     setSelectedTest(null);
+    if (tab !== 'create_test') {
+      setAiLiveTestDraft(null);
+    }
     setCurrentTab(tab);
     if (TAB_TO_HASH[tab]) {
       window.location.hash = TAB_TO_HASH[tab];
@@ -1552,6 +1579,10 @@ export default function App() {
   };
 
   useEffect(() => {
+    const closeSideDrawerOnSmallScreen = () => {
+      setIsAiSideDrawerOpen(false);
+    };
+
     const handleAiAction = (ev: Event) => {
       const detail = (ev as CustomEvent<any>)?.detail;
       if (!detail || typeof detail !== 'object') return;
@@ -1574,14 +1605,37 @@ export default function App() {
             likesUserIds: [],
             createdAt: new Date().toISOString(),
           });
-          setIsAiSideDrawerOpen(false);
+          closeSideDrawerOnSmallScreen();
           navigateTab('gemini_ai');
         }
         return;
       }
 
+      if (detail.type === 'open_platform_test' && detail.test) {
+        const createdTest = detail.test as TestItem;
+        setTests((prev) =>
+          prev.some((t) => t.id === createdTest.id)
+            ? prev.map((t) => (t.id === createdTest.id ? createdTest : t))
+            : [createdTest, ...prev]
+        );
+        closeSideDrawerOnSmallScreen();
+        void fetchPlatformState();
+        if (detail.liveBuild) {
+          setSelectedTest(null);
+          setAiLiveTestDraft({ test: createdTest, nonce: Date.now() });
+          navigateTab('create_test');
+        } else {
+          setAiLiveTestDraft(null);
+          navigateTab('tests_list');
+          if (detail.autoOpen !== false) {
+            setSelectedTest(createdTest);
+          }
+        }
+        return;
+      }
+
       if (detail.type === 'open_kitest_quiz') {
-        setIsAiSideDrawerOpen(false);
+        closeSideDrawerOnSmallScreen();
         void fetchPlatformState();
         if (detail.role === 'student' && detail.launchPin) {
           setLiteJoinPin(String(detail.launchPin));
@@ -1601,9 +1655,54 @@ export default function App() {
         return;
       }
 
+      if (detail.type === 'open_blog_post') {
+        closeSideDrawerOnSmallScreen();
+        void fetchPlatformState();
+        navigateTab('blogs');
+        return;
+      }
+
+      if (detail.type === 'open_3d_book') {
+        closeSideDrawerOnSmallScreen();
+        void fetchPlatformState();
+        navigateTab('books_3d');
+        return;
+      }
+
+      if (detail.type === 'open_chat_room') {
+        closeSideDrawerOnSmallScreen();
+        void fetchPlatformState();
+        navigateTab(detail.tab === 'chat' ? 'chat' : 'kitestgram');
+        return;
+      }
+
+      if (detail.type === 'control_ui') {
+        if (detail.theme === 'dark' || detail.theme === 'light') {
+          applyPlatformTheme(detail.theme);
+        }
+        const modal = String(detail.openModal || '').trim();
+        if (modal === 'profile') {
+          if (currentUser && !currentUser.isIncognito) {
+            setViewingUser(null);
+            setIsProfileOpen(true);
+          }
+        } else if (modal === 'certificates') {
+          setIsCertificatesStoreOpen(true);
+        } else if (modal === 'lucky_wheel') {
+          setIsLuckyWheelOpen(true);
+        } else if (modal === 'invite') {
+          openInviteModal();
+        } else if (modal === 'bg_customizer') {
+          setIsBgCustomizerOpen(true);
+        } else if (modal === 'tutorial') {
+          setIsOnboardingOpen(true);
+        }
+        return;
+      }
+
       if (detail.type === 'navigate') {
         const sec = String(detail.section || '').trim();
-        setIsAiSideDrawerOpen(false);
+        closeSideDrawerOnSmallScreen();
         if (sec === 'kitest_lite') {
           openKitestQuizWithCurtain('portal');
         } else if (sec === 'kitest_lite_create') {
@@ -1631,15 +1730,38 @@ export default function App() {
         } else {
           const validTabs: NavTab[] = [
             'home',
-            'books_3d',
-            'courses',
-            'kitestgram',
+            'problems',
+            'tests',
             'tests_list',
+            'duels',
+            'code_arena',
+            'activity_map',
+            'courses',
+            'books_3d',
+            'study_plans',
+            'algorithms',
+            'roadmap',
+            'my_classes',
             'create_test',
-            'contests',
-            'leaderboard',
             'gemini_ai',
+            'kitestgram',
+            'contests',
+            'submissions',
+            'leaderboard',
+            'all_users',
+            'subscriptions',
+            'blogs',
+            'chat',
+            'majlis',
+            'gameball',
+            'how_it_works',
+            'our_team',
+            'shop',
+            'raqamli_ustoz',
+            'workspace',
+            'memory_games',
             'memory_core',
+            'ai_apps',
           ];
           if (validTabs.includes(sec as NavTab)) {
             navigateTab(sec as NavTab);
@@ -1650,7 +1772,7 @@ export default function App() {
 
     window.addEventListener('kitest:ai_action', handleAiAction);
     return () => window.removeEventListener('kitest:ai_action', handleAiAction);
-  }, [currentUser, isAdminUnlocked]);
+  }, [currentUser, isAdminUnlocked, openInviteModal]);
 
   // KITEST Standard Hash-Based URL Routing Listener
   useEffect(() => {
@@ -1762,8 +1884,9 @@ export default function App() {
               if (currentUser) {
                 const refreshedMe = nextUsers.find((u) => u.id === currentUser.id);
                 if (refreshedMe) {
-                  setCurrentUser(refreshedMe);
-                  saveUserToLocalStorage(refreshedMe);
+                  const mergedMe = { ...currentUser, ...refreshedMe };
+                  setCurrentUser(mergedMe);
+                  saveUserToLocalStorage(mergedMe);
                 }
               }
             } else if (data.type === 'invite:incoming' && data.invite) {
@@ -2301,7 +2424,7 @@ export default function App() {
                     }`}
                   >
                     <PlusCircle className="w-4 h-4 shrink-0" />
-                    <span>AI Test Tuzuvchi</span>
+                    <span>Test Yaratish</span>
                   </button>
 
                   <button
@@ -2860,7 +2983,14 @@ export default function App() {
                         isAdminUnlocked={isAdminUnlocked}
                         adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
+                        aiLiveDraft={aiLiveTestDraft}
+                        onAiLiveDraftComplete={(completedTest) => {
+                          setAiLiveTestDraft(null);
+                          setCurrentTab('tests_list');
+                          setSelectedTest(completedTest);
+                        }}
                         onTestCreated={(newTest) => {
+                          setAiLiveTestDraft(null);
                           setTests((prev) => [
                             newTest,
                             ...prev.filter((t) => t.id !== newTest.id),
@@ -2869,7 +2999,10 @@ export default function App() {
                           setCurrentTab('problems');
                           setSelectedTest(newTest);
                         }}
-                        onCancel={() => navigateTab('problems')}
+                        onCancel={() => {
+                          setAiLiveTestDraft(null);
+                          navigateTab('problems');
+                        }}
                       />
                     ) : currentTab === 'contests' ? (
                       <ContestView
@@ -3290,6 +3423,8 @@ export default function App() {
       <ProfileModal
         isOpen={isProfileOpen}
         user={viewingUser || currentUser}
+        currentUser={currentUser}
+        isAdmin={isMainAdmin}
         submissions={submissions}
         soundEnabled={soundEnabled}
         onClose={() => {

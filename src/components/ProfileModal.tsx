@@ -113,6 +113,8 @@ export type ProfileTab = 'profil' | 'ijtimoiy' | 'faollik' | 'boshqaruv' | 'sert
 interface ProfileModalProps {
   isOpen: boolean;
   user: User | null;
+  currentUser?: User | null;
+  isAdmin?: boolean;
   submissions?: Submission[];
   soundEnabled?: boolean;
   initialTab?: ProfileTab | 'overview_edit' | 'certificates' | 'history';
@@ -126,6 +128,8 @@ interface ProfileModalProps {
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   isOpen,
   user,
+  currentUser = null,
+  isAdmin = false,
   submissions = [],
   soundEnabled = true,
   initialTab = 'profil',
@@ -135,8 +139,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onOpenCertificate,
   onOpenCertificatesStore,
 }) => {
+  const isOwnProfile = Boolean(
+    user &&
+      currentUser &&
+      !currentUser.isIncognito &&
+      user.id === currentUser.id
+  );
+  const canSeePrivateEmail = Boolean(isOwnProfile || isAdmin);
+
   const mapInitialTab = (t: string): ProfileTab => {
-    if (t === 'overview_edit' || t === 'boshqaruv') return 'boshqaruv';
+    if ((t === 'overview_edit' || t === 'boshqaruv') && isOwnProfile) return 'boshqaruv';
     if (t === 'certificates' || t === 'sertifikatlar') return 'sertifikatlar';
     if (t === 'history' || t === 'faollik') return 'faollik';
     if (t === 'ijtimoiy') return 'ijtimoiy';
@@ -217,12 +229,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   };
 
   useEffect(() => {
-    setActiveTab(mapInitialTab(initialTab));
+    const nextTab = mapInitialTab(initialTab);
+    setActiveTab(!isOwnProfile && nextTab === 'boshqaruv' ? 'profil' : nextTab);
     setShowDeleteConfirm(false);
     if (!isOpen) {
       stopCamera();
     }
-  }, [initialTab, isOpen]);
+  }, [initialTab, isOpen, isOwnProfile]);
 
   useEffect(() => {
     return () => {
@@ -302,23 +315,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               })
               .catch(() => {});
 
-            fetch('/api/auth/2fa/settings', { headers: hdrs })
-              .then((r) => (r.ok ? r.json() : null))
-              .then((d) => {
-                if (d?.settings) {
-                  setTwoFaEmailEnabled(Boolean(d.settings.emailEnabled));
-                  setTwoFaSmsEnabled(Boolean(d.settings.smsEnabled));
-                  setTwoFaPhone(String(d.settings.phone || ''));
-                  setTwoFaHasPin8(Boolean(d.settings.hasPin8));
-                  setTwoFaBackupRemaining(Number(d.settings.backupCodesRemaining) || 0);
-                }
-              })
-              .catch(() => {});
+            if (isOwnProfile && !user.isIncognito) {
+              fetch('/api/auth/2fa/settings', { headers: hdrs })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d?.settings) {
+                    setTwoFaEmailEnabled(Boolean(d.settings.emailEnabled));
+                    setTwoFaSmsEnabled(Boolean(d.settings.smsEnabled));
+                    setTwoFaPhone(String(d.settings.phone || ''));
+                    setTwoFaHasPin8(Boolean(d.settings.hasPin8));
+                    setTwoFaBackupRemaining(Number(d.settings.backupCodesRemaining) || 0);
+                  }
+                })
+                .catch(() => {});
+            }
           })
           .catch(() => {});
       }
     }
-  }, [user, isOpen]);
+  }, [user, isOpen, isOwnProfile]);
 
   const activeUser =
     serverProfile?.user && user && serverProfile.user.id === user.id
@@ -576,14 +591,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
               {/* Action Buttons: Sozlamalar & Ulashish */}
               <div className="flex items-center gap-2 w-full sm:w-auto shrink-0 z-10 pt-2 sm:pt-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('boshqaruv')}
-                  className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-400/40 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <Settings className="w-3.5 h-3.5 text-indigo-300" />
-                  <span>Sozlamalar</span>
-                </button>
+                {isOwnProfile && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('boshqaruv')}
+                    className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-400/40 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-indigo-300" />
+                    <span>Sozlamalar</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -702,7 +719,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   { id: 'profil', label: 'Profil', icon: UserIcon },
                   { id: 'ijtimoiy', label: 'Ijtimoiy', icon: Globe },
                   { id: 'faollik', label: 'Faollik', icon: Activity },
-                  { id: 'boshqaruv', label: 'Boshqaruv & Tahrirlash', icon: Edit3 },
+                  ...(isOwnProfile
+                    ? [{ id: 'boshqaruv' as const, label: 'Boshqaruv & Tahrirlash', icon: Edit3 }]
+                    : []),
                   { id: 'sertifikatlar', label: 'Sertifikatlar', icon: Award },
                 ] as const
               ).map((tab, tIdx) => {
@@ -973,7 +992,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       <ChevronRight className="w-4 h-4 text-slate-500 group-hover:translate-x-1 transition-transform" />
                     </a>
 
-                    {(serverProfile?.isSelfOrAdmin ?? true) && activeUser?.email && (
+                    {canSeePrivateEmail && (serverProfile?.isSelfOrAdmin ?? isOwnProfile) && activeUser?.email && (
                       <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center gap-3">
                         <Mail className="w-4 h-4 text-emerald-400" />
                         <div>
@@ -1052,7 +1071,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             {/* ============================================================== */}
             {/* TAB 4: BOSHQARUV & TAHRIRLASH (Settings & Profile Edit)         */}
             {/* ============================================================== */}
-            {activeTab === 'boshqaruv' && (
+            {activeTab === 'boshqaruv' && isOwnProfile && (
               <form onSubmit={handleSaveProfile} className="space-y-5">
                 {message && (
                   <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2">

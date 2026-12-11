@@ -42,6 +42,7 @@ export interface KitestLiteRouterDeps {
   getAppUsers: () => any[];
   getAppTests: () => any[];
   saveCustomTestToDb: (test: any) => any;
+  deleteCustomTestFromDb?: (quizKey: string) => void;
   awardUserQuizBonus?: (userId: string, bonusPoints: number, reasonTitle: string) => any;
   createNotification?: (item: any) => any;
   getActiveSessions: () => Map<string, { sessionToken: string; loggedInAt: string }>;
@@ -116,20 +117,37 @@ export function normalizeQuestion(q: any, idx: number): KitestLiteQuestion | nul
     };
   }
 
-  const options = Array.isArray(q.options)
-    ? q.options.slice(0, 4).map((o: any) => String(o || '').trim()).filter(Boolean)
-    : [];
+  const rawOptions = Array.isArray(q.options) ? q.options.slice(0, 4) : [];
+  const indexMap = new Map<number, number>();
+  const options: string[] = [];
+  rawOptions.forEach((rawOpt: any, origIdx: number) => {
+    const trimmed = String(rawOpt || '').trim();
+    if (trimmed) {
+      indexMap.set(origIdx, options.length);
+      options.push(trimmed);
+    }
+  });
   if (options.length < 2) return null;
 
-  const correctIdx = Math.min(
-    Math.max(0, Number(q.correctOptionIndex ?? q.correctAnswerIndex ?? 0)),
-    options.length - 1
-  );
+  const rawCorrectIdx = Number(q.correctOptionIndex ?? q.correctAnswerIndex ?? 0);
+  const mappedCorrect = indexMap.get(rawCorrectIdx);
+  const correctIdx =
+    mappedCorrect !== undefined
+      ? mappedCorrect
+      : Math.min(Math.max(0, rawCorrectIdx), options.length - 1);
 
-  const multiIndices = Array.isArray(q.correctOptionIndices)
-    ? q.correctOptionIndices
-        .map((n: any) => Number(n))
-        .filter((n: number) => !Number.isNaN(n) && n >= 0 && n < options.length)
+  const multiIndices: number[] = Array.isArray(q.correctOptionIndices)
+    ? Array.from(
+        new Set<number>(
+          q.correctOptionIndices
+            .map((n: any) => {
+              const num = Number(n);
+              if (indexMap.has(num)) return indexMap.get(num)!;
+              return num;
+            })
+            .filter((n: number) => !Number.isNaN(n) && n >= 0 && n < options.length)
+        )
+      )
     : [correctIdx];
 
   return {
@@ -601,7 +619,11 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
   const awardedRoomPins = new Set<string>();
   const claimedBonusKeys = new Set<string>();
 
-  async function awardRoomParticipantsOnce(pin: string, roomTitle: string) {
+  async function awardRoomParticipantsOnce(
+    pin: string,
+    roomTitle: string,
+    totalQuestions = 1
+  ) {
     if (awardedRoomPins.has(pin)) return;
     awardedRoomPins.add(pin);
     if (awardedRoomPins.size > 1000) {
@@ -613,14 +635,27 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         .select()
         .from(kitestLiteParticipants)
         .where(eq(kitestLiteParticipants.roomPin, pin));
+      const sortedParts = [...parts].sort(
+        (a, b) => b.score - a.score || b.correctCount - a.correctCount
+      );
       const seenUsers = new Set<string>();
-      for (const p of parts) {
+      for (let rankIdx = 0; rankIdx < sortedParts.length; rankIdx++) {
+        const p = sortedParts[rankIdx];
         if (p.participantKey.startsWith('bot_')) continue;
         const avatar = safeJsonParse<Record<string, any>>(p.avatarJson, {});
         const appUserId = String(avatar.appUserId || '').trim();
         if (appUserId && !seenUsers.has(appUserId)) {
           seenUsers.add(appUserId);
           deps.awardUserQuizBonus?.(appUserId, 10, `${roomTitle} (Jonli O'yin)`);
+          await recordQuizUserPlay({
+            appUserId,
+            quizTitle: roomTitle,
+            score: p.score || 0,
+            correctCount: p.correctCount || 0,
+            totalQuestions: Math.max(1, totalQuestions),
+            won: rankIdx === 0 || (p.correctCount || 0) >= Math.ceil(totalQuestions * 0.6),
+            mode: 'live',
+          });
         }
       }
     } catch {}
@@ -1063,11 +1098,12 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         .where(eq(quizGames.quizKey, targetKey))
         .limit(1);
 
+      let savedRecord: any = null;
       if (existing[0]) {
         if (existing[0].creatorAppUserId !== caller.id && caller.role !== 'admin') {
           return res.status(403).json({ error: "Faqat muallif tahrirlay oladi!" });
         }
-        await sqlDb
+        const [updated] = await sqlDb
           .update(quizGames)
           .set({
             title: cleanTitle,
@@ -1080,21 +1116,27 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
             deletedAt: null,
             updatedAt: new Date(),
           })
-          .where(eq(quizGames.quizKey, targetKey));
+          .where(eq(quizGames.quizKey, targetKey))
+          .returning();
+        savedRecord = updated;
       } else {
-        await sqlDb.insert(quizGames).values({
-          quizKey: targetKey,
-          creatorAppUserId: caller.id,
-          creatorName: caller.name,
-          title: cleanTitle,
-          description: String(description || '').trim(),
-          subject: String(subject || 'Umumiy').trim(),
-          topic: String(topic || '').trim(),
-          coverImageUrl: String(coverImageUrl || '').trim(),
-          isPublic: isPublic !== false,
-          questionsJson: JSON.stringify(normalizedQuestions),
-          playsCount: 0,
-        });
+        const [inserted] = await sqlDb
+          .insert(quizGames)
+          .values({
+            quizKey: targetKey,
+            creatorAppUserId: caller.id,
+            creatorName: caller.name,
+            title: cleanTitle,
+            description: String(description || '').trim(),
+            subject: String(subject || 'Umumiy').trim(),
+            topic: String(topic || '').trim(),
+            coverImageUrl: String(coverImageUrl || '').trim(),
+            isPublic: isPublic !== false,
+            questionsJson: JSON.stringify(normalizedQuestions),
+            playsCount: 0,
+          })
+          .returning();
+        savedRecord = inserted;
       }
 
       const savedTest = deps.saveCustomTestToDb?.({
@@ -1119,6 +1161,25 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       return res.status(201).json({
         success: true,
         quizKey: targetKey,
+        quiz: savedRecord
+          ? {
+              id: savedRecord.id,
+              quizKey: savedRecord.quizKey,
+              creatorAppUserId: savedRecord.creatorAppUserId,
+              creatorName: savedRecord.creatorName,
+              title: savedRecord.title,
+              description: savedRecord.description,
+              subject: savedRecord.subject,
+              topic: savedRecord.topic,
+              coverImageUrl: savedRecord.coverImageUrl,
+              isPublic: savedRecord.isPublic,
+              playsCount: savedRecord.playsCount,
+              questionsCount: normalizedQuestions.length,
+              questions: normalizedQuestions,
+              createdAt: savedRecord.createdAt,
+              updatedAt: savedRecord.updatedAt,
+            }
+          : undefined,
         savedTest,
         questionsCount: normalizedQuestions.length,
         message: "Viktorina hamda Testlar bo'limiga muvaffaqiyatli saqlandi!",
@@ -1204,6 +1265,14 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       .update(quizGames)
       .set({ deletedAt: new Date() })
       .where(eq(quizGames.quizKey, quizKey));
+    deps.deleteCustomTestFromDb?.(quizKey);
+    await logPlatformActivity({
+      actorAppUserId: caller.id,
+      actorEmail: caller.email,
+      category: 'quiz',
+      action: 'quiz_deleted',
+      message: `Viktorina o'chirildi: ${rows[0].title}`,
+    });
     return res.json({ success: true });
   });
 
@@ -1649,7 +1718,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
           .update(kitestLiteRooms)
           .set({ status: 'finished', updatedAt: new Date() })
           .where(eq(kitestLiteRooms.pin, pin));
-        await awardRoomParticipantsOnce(pin, room.title);
+        await awardRoomParticipantsOnce(pin, room.title, questions.length);
       } else {
         await sqlDb
           .update(kitestLiteRooms)
@@ -1667,7 +1736,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         .update(kitestLiteRooms)
         .set({ status: 'finished', updatedAt: new Date() })
         .where(eq(kitestLiteRooms.pin, pin));
-      await awardRoomParticipantsOnce(pin, room.title);
+      await awardRoomParticipantsOnce(pin, room.title, questions.length);
     } else if (action === 'restart') {
       await sqlDb
         .update(kitestLiteRooms)

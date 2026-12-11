@@ -138,7 +138,7 @@
       "role": "user",
       "rating": 0,
       "ratingTitle": "Yangi a'zo",
-      "rank": 4,
+      "rank": 5,
       "solvedCount": 0,
       "submissionsCount": 0,
       "totalScore": 0,
@@ -168,7 +168,7 @@
       "role": "user",
       "rating": 0,
       "ratingTitle": "Yangi a'zo",
-      "rank": 5,
+      "rank": 6,
       "solvedCount": 0,
       "submissionsCount": 0,
       "totalScore": 0,
@@ -201,7 +201,7 @@
       "role": "user",
       "rating": 0,
       "ratingTitle": "Yangi a'zo",
-      "rank": 6,
+      "rank": 7,
       "solvedCount": 0,
       "submissionsCount": 0,
       "totalScore": 0,
@@ -235,7 +235,7 @@
       "role": "user",
       "rating": 20,
       "ratingTitle": "O'quvchi",
-      "rank": 3,
+      "rank": 4,
       "solvedCount": 2,
       "submissionsCount": 0,
       "totalScore": 20,
@@ -269,7 +269,7 @@
       "role": "user",
       "rating": 0,
       "ratingTitle": "Yangi a'zo",
-      "rank": 7,
+      "rank": 8,
       "solvedCount": 0,
       "submissionsCount": 0,
       "totalScore": 0,
@@ -303,7 +303,7 @@
       "role": "user",
       "rating": 26,
       "ratingTitle": "O'quvchi",
-      "rank": 2,
+      "rank": 3,
       "solvedCount": 0,
       "submissionsCount": 0,
       "totalScore": 26,
@@ -932,27 +932,6 @@
       ]
     },
     {
-      "id": "notif_1796824687365_6ukc",
-      "title": "🏆 +10 Ball Qo'shildi!",
-      "text": "Temp Verify Quiz (KITEST QUIZ) muvaffaqiyatli yakunlandi — hisobingizga +10 ball qo'shildi (Jami: 20 ball)!",
-      "icon": "🏆",
-      "tab": "kitest_lite",
-      "userId": "usr_1796563717767_p8zk",
-      "createdAt": "2026-12-09T13:58:07.365Z",
-      "readBy": []
-    },
-    {
-      "id": "notif_1796824687219_ve05",
-      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
-      "text": "\"Temp Verify Quiz\" (Matematika · 2 savol) endi Testlar va KITEST QUIZ da mavjud.",
-      "icon": "🎮",
-      "tab": "tests_list",
-      "createdAt": "2026-12-09T13:58:07.219Z",
-      "readBy": [
-        "usr_1796563751591_38ea"
-      ]
-    },
-    {
       "id": "notif_1796824626372_8drg",
       "title": "✅ Test Tekshiruvchi chaqiruvni qabul qildi!",
       "text": "Test Tekshiruvchi (@verify_1796563751466) \"Kahoot Bellashuvi\" bo'yicha javob berdi.",
@@ -971,17 +950,6 @@
       "userId": "usr_1796563717767_p8zk",
       "createdAt": "2026-12-09T13:57:06.339Z",
       "readBy": []
-    },
-    {
-      "id": "notif_1796824626216_s9oe",
-      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
-      "text": "\"Temp Verify Quiz\" (Matematika · 2 savol) endi Testlar va KITEST QUIZ da mavjud.",
-      "icon": "🎮",
-      "tab": "tests_list",
-      "createdAt": "2026-12-09T13:57:06.216Z",
-      "readBy": [
-        "usr_1796563751591_38ea"
-      ]
     },
     {
       "id": "notif_1796743124457_6qc8",
@@ -1149,7 +1117,7 @@
       "requestingAmount": 4,
       "note": "Tezkor ayirboshlash: 200 Tanga bera olaman!",
       "status": "active",
-      "createdAt": "2026-12-09T13:56:43.222Z"
+      "createdAt": "2026-12-11T12:26:08.183Z"
     },
     {
       "id": "trade_init_2",
@@ -1163,7 +1131,7 @@
       "requestingAmount": 250,
       "note": "Reyting balimdan 300 ball taqdim etaman!",
       "status": "active",
-      "createdAt": "2026-12-09T13:56:43.222Z"
+      "createdAt": "2026-12-11T12:26:08.183Z"
     }
   ]
 }

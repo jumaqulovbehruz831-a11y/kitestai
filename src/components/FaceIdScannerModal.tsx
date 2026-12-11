@@ -4,6 +4,7 @@ import confetti from 'canvas-confetti';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
 import {
+  getKitestAuthHeaders,
   setInMemoryAdminSessionToken,
   setInMemoryUserSessionToken,
 } from '../utils/authHeaders';
@@ -424,9 +425,10 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
       if (mode === 'enroll') {
         const effectiveUser = targetUser || verifiedAccount;
         if (effectiveUser) {
+          const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
           const res = await fetch('/api/auth/enroll-face', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: hdrs,
             body: JSON.stringify({
               userId: effectiveUser.id,
               email: effectiveUser.email,

@@ -62,22 +62,23 @@ const STORAGE_KEY = 'kitest_side_ai_history_v2';
 
 const DEFAULT_PROMPTS = [
   {
-    label: 'Quiz yaratib ber',
+    label: 'Testlar bo‘limiga kirib test yarat',
     prompt:
-      "Matematika fanidan 4 ta qiziqarli KITEST QUIZ savoli yaratib ber va KITEST QUIZni och.",
+      "Test Yaratish bo'limiga kirib, Matematika fanidan 5 ta savolli testni ko'z oldimda yaratib saqlab ber!",
   },
   {
-    label: 'KITEST qanday ishlaydi?',
+    label: 'KITEST QUIZ yaratib ber',
     prompt:
-      "KITEST platformasidagi barcha asosiy bo'limlar (KITEST QUIZ, 3D Kitoblar, Video Kurslar, KitestGram, Testlar, AI Studio) qanday ishlashini tushuntirib ber.",
+      "Informatika fanidan 4 ta qiziqarli KITEST QUIZ savoli yaratib ber va KITEST QUIZni och.",
+  },
+  {
+    label: '3D Kitob yarat',
+    prompt:
+      "3D Kitoblar bo'limiga kirib Fizika asoslari haqida 3 sahifali 3D kitob yaratib ber.",
   },
   {
     label: 'Seni kim yaratgan?',
     prompt: 'Seni kim yaratgan?',
-  },
-  {
-    label: 'Meni eslab qol',
-    prompt: 'Men dasturlash va matematikani chuqur o‘rganmoqchiman, shuni xotirangga saqlab qol.',
   },
 ];
 
@@ -370,7 +371,13 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
       }
 
       const streamController = new AbortController();
-      const streamTimeoutId = window.setTimeout(() => streamController.abort(), 45000);
+      let streamTimeoutId = 0;
+      const armDrawerWatchdog = () => {
+        window.clearTimeout(streamTimeoutId);
+        streamTimeoutId = window.setTimeout(() => streamController.abort(), 65000);
+      };
+      const maxDrawerTimeoutId = window.setTimeout(() => streamController.abort(), 240000);
+      armDrawerWatchdog();
       try {
         const res = await fetch('/api/ai/chat-stream', {
           method: 'POST',
@@ -383,6 +390,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             history: historyPayload,
             useRag: true,
             allowAutoMemory,
+            preferredModel: 'gemini-4-hydrogen',
             clientMutationId,
           }),
         });
@@ -395,6 +403,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            armDrawerWatchdog();
             buffer += decoder.decode(value, { stream: true });
             const blocks = buffer.split('\n\n');
             buffer = blocks.pop() || '';
@@ -407,7 +416,9 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
               for (const raw of dataLines) {
                 try {
                   const evt = JSON.parse(raw);
-                  if (evt.type === 'status') {
+                  if (evt.type === 'workflow_step' && evt.step?.label) {
+                    setStreamingStatus(String(evt.step.label));
+                  } else if (evt.type === 'status') {
                     setStreamingStatus(String(evt.text || 'KITESTAI ishlamoqda...'));
                   } else if (evt.type === 'meta') {
                     if (evt.conversationId) setConversationId(evt.conversationId);
@@ -454,6 +465,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         // Fallback smoothly to REST endpoint below
       } finally {
         window.clearTimeout(streamTimeoutId);
+        window.clearTimeout(maxDrawerTimeoutId);
       }
 
       if (!streamSucceeded) {
@@ -845,8 +857,39 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                       )}
                     </button>
 
-                    <div className="space-y-2 whitespace-pre-wrap break-words pr-6">
-                      {msg.text}
+                    <div className="space-y-2 break-words pr-6">
+                      {msg.text.split(/(```[\s\S]*?```)/g).map((seg, sIdx) => {
+                        if (seg.startsWith('```') && seg.endsWith('```')) {
+                          const codeLines = seg.slice(3, -3).split('\n');
+                          const lang = (codeLines[0] || '').trim() || 'code';
+                          const body = codeLines.slice(1).join('\n');
+                          return (
+                            <div
+                              key={sIdx}
+                              className="rounded-lg overflow-hidden border border-slate-700/70 bg-slate-950 text-slate-100 text-[11px]"
+                            >
+                              <div className="px-2.5 py-1 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+                                <span className="font-mono text-sky-300">{lang}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => navigator.clipboard?.writeText(body)}
+                                  className="text-slate-300 hover:text-white cursor-pointer"
+                                >
+                                  Nusxalash
+                                </button>
+                              </div>
+                              <pre className="p-2.5 overflow-x-auto font-mono whitespace-pre leading-relaxed">
+                                {body}
+                              </pre>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={sIdx} className="whitespace-pre-wrap">
+                            {seg}
+                          </div>
+                        );
+                      })}
                     </div>
 
                     {(metaParts.length > 0 || (msg.executedActions && msg.executedActions.length > 0)) && (

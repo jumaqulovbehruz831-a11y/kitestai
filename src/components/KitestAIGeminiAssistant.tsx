@@ -50,8 +50,15 @@ import {
   CheckSquare,
   PanelLeft,
   ChevronDown,
+  ChevronRight,
   Play,
   Sparkles,
+  Loader2,
+  Cpu,
+  Home,
+  Image as ImageIcon,
+  Video,
+  Music,
 } from 'lucide-react';
 import { User, PublishedAiApp } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
@@ -129,6 +136,22 @@ interface ChatQuizArtifactData {
   rawAction?: any;
 }
 
+export interface WorkflowStepItem {
+  id: string;
+  label: string;
+  status: 'in_progress' | 'done' | 'error';
+  detail?: string;
+}
+
+export interface MediaArtifactItem {
+  mediaType: 'image' | 'video' | 'music';
+  url: string;
+  mimeType: string;
+  title: string;
+  prompt?: string;
+  lyrics?: string;
+}
+
 interface ChatMessageItem {
   id: string;
   serverId?: number;
@@ -140,6 +163,8 @@ interface ChatMessageItem {
   attachmentPreviewUrl?: string;
   artifact?: ChatArtifactData;
   quizArtifact?: ChatQuizArtifactData;
+  mediaArtifacts?: MediaArtifactItem[];
+  workflowSteps?: WorkflowStepItem[];
   executedActions?: Array<{ type: string; label?: string; raw?: any }>;
   autoSavedMemoryCount?: number;
   confirmedSaved?: boolean;
@@ -243,8 +268,8 @@ function buildSandboxedDocument(files: ProjectFileItem[], title: string): string
   if (htmlFile) {
     let html = htmlFile.content || '';
     html = html
-      .replace(/<link[^>]+href=["']\.?\/?styles\.css["'][^>]*>/gi, '')
-      .replace(/<script[^>]+src=["']\.?\/?app\.js["'][^>]*><\/script>/gi, '');
+      .replace(/<link[^>]+href=["'][^"']*\.css["'][^>]*>/gi, '')
+      .replace(/<script[^>]+src=["'][^"']*\.js["'][^>]*><\/script>/gi, '');
 
     if (html.includes('<head>')) {
       html = html.replace('<head>', `<head>\n${bridgeScript}`);
@@ -270,7 +295,7 @@ function buildSandboxedDocument(files: ProjectFileItem[], title: string): string
     .map(
       (f) => `<div style="background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-bottom:14px;">
         <div style="font-family:monospace;font-size:12px;color:#38bdf8;margin-bottom:8px;">${f.path.replace(/</g, '&lt;')} · ${f.language}</div>
-        <pre style="margin:0;overflow:auto;font-size:12px;color:#e2e8f0;white-space:pre-wrap;">${f.content
+        <pre style="margin:0;overflow:auto;font-size:12px;color:#e2e8f0;white-space:pre;">${f.content
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')}</pre>
       </div>`
@@ -284,14 +309,60 @@ function buildSandboxedDocument(files: ProjectFileItem[], title: string): string
   </body></html>`;
 }
 
+function getLangFileExtension(lang: string): string {
+  const l = lang.toLowerCase().trim();
+  const map: Record<string, string> = {
+    python: 'py',
+    py: 'py',
+    'c++': 'cpp',
+    cpp: 'cpp',
+    c: 'c',
+    java: 'java',
+    kotlin: 'kt',
+    kt: 'kt',
+    csharp: 'cs',
+    'c#': 'cs',
+    cs: 'cs',
+    typescript: 'ts',
+    ts: 'ts',
+    tsx: 'tsx',
+    javascript: 'js',
+    js: 'js',
+    jsx: 'jsx',
+    go: 'go',
+    golang: 'go',
+    rust: 'rs',
+    rs: 'rs',
+    php: 'php',
+    sql: 'sql',
+    html: 'html',
+    css: 'css',
+    json: 'json',
+    bash: 'sh',
+    sh: 'sh',
+    shell: 'sh',
+    yaml: 'yml',
+    yml: 'yml',
+    dart: 'dart',
+    swift: 'swift',
+  };
+  return map[l] || 'txt';
+}
+
 function extractRunnableHtmlFromMarkdown(text: string): ProjectFileItem[] | null {
   const htmlMatch = text.match(/```html\s*([\s\S]*?)```/i);
-  if (htmlMatch && htmlMatch[1] && htmlMatch[1].trim().length > 40) {
+  if (!htmlMatch || !htmlMatch[1]) return null;
+  const code = htmlMatch[1].trim();
+  const looksFullApp =
+    code.length > 260 &&
+    (/<!doctype\s+html/i.test(code) ||
+      (/<html[\s>]/i.test(code) && (/<script[\s>]/i.test(code) || /<style[\s>]/i.test(code))));
+  if (looksFullApp) {
     return [
       {
         path: 'index.html',
         language: 'html',
-        content: htmlMatch[1].trim(),
+        content: code,
         isEntry: true,
       },
     ];
@@ -433,12 +504,35 @@ const InlineChatArtifactCard: React.FC<{
   onDownloadZip: () => void;
   onPublish: () => void;
 }> = ({ artifact, isDark, onOpenInCanvas, onDownloadZip, onPublish }) => {
-  const [viewMode, setViewMode] = useState<'preview' | 'code'>('preview');
+  const hasWebEntry = useMemo(
+    () =>
+      artifact.files.some(
+        (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
+      ),
+    [artifact.files]
+  );
+  const [viewMode, setViewMode] = useState<'preview' | 'code'>(hasWebEntry ? 'preview' : 'code');
+  const [selectedArtifactFile, setSelectedArtifactFile] = useState<string>(
+    artifact.files[0]?.path || ''
+  );
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [runNonce, setRunNonce] = useState(0);
   const srcDoc = useMemo(
-    () => buildSandboxedDocument(artifact.files, artifact.title),
-    [artifact.files, artifact.title]
+    () => (hasWebEntry ? buildSandboxedDocument(artifact.files, artifact.title) : ''),
+    [artifact.files, artifact.title, hasWebEntry]
   );
+  const currentCodeFile =
+    artifact.files.find((f) => f.path === selectedArtifactFile) || artifact.files[0];
+
+  const handleDownloadSingleFile = (f: ProjectFileItem) => {
+    const blob = new Blob([f.content || ''], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = f.path.split('/').pop() || 'code.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div
@@ -463,50 +557,54 @@ const InlineChatArtifactCard: React.FC<{
             <div className="text-xs font-extrabold truncate text-slate-900 dark:text-white">
               {artifact.title}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
               {artifact.projectType} · {artifact.files.length} fayl
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div
-            className={`flex items-center p-0.5 rounded-lg border text-[11px] font-semibold ${
-              isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => setViewMode('preview')}
-              className={`px-2 py-1 rounded-md cursor-pointer ${
-                viewMode === 'preview'
-                  ? 'bg-[#4f5bff] text-white'
-                  : 'text-slate-600 dark:text-slate-300'
+          {hasWebEntry && (
+            <div
+              className={`flex items-center p-0.5 rounded-lg border text-[11px] font-semibold ${
+                isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
               }`}
             >
-              Jonli
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('code')}
-              className={`px-2 py-1 rounded-md cursor-pointer ${
-                viewMode === 'code'
-                  ? 'bg-[#4f5bff] text-white'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              Kod
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setViewMode('preview')}
+                className={`px-2 py-1 rounded-md cursor-pointer ${
+                  viewMode === 'preview'
+                    ? 'bg-[#4f5bff] text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Jonli
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('code')}
+                className={`px-2 py-1 rounded-md cursor-pointer ${
+                  viewMode === 'code'
+                    ? 'bg-[#4f5bff] text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Kod
+              </button>
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => setRunNonce((n) => n + 1)}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            title="Qayta ishga tushirish"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
+          {hasWebEntry && (
+            <button
+              type="button"
+              onClick={() => setRunNonce((n) => n + 1)}
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="Qayta ishga tushirish"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -517,14 +615,16 @@ const InlineChatArtifactCard: React.FC<{
             <span>ZIP</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onPublish}
-            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Rocket className="w-3 h-3" />
-            <span>Nashr</span>
-          </button>
+          {hasWebEntry && (
+            <button
+              type="button"
+              onClick={onPublish}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Rocket className="w-3 h-3" />
+              <span>Nashr</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -537,33 +637,81 @@ const InlineChatArtifactCard: React.FC<{
         </div>
       </div>
 
-      {viewMode === 'preview' ? (
+      {viewMode === 'preview' && hasWebEntry ? (
         <iframe
           key={runNonce}
           title={artifact.title}
           srcDoc={srcDoc}
           sandbox="allow-scripts allow-forms allow-modals"
-          className="w-full h-[360px] bg-white border-0 block"
+          className="w-full h-[380px] bg-white border-0 block"
         />
       ) : (
-        <div className="max-h-[360px] overflow-y-auto p-3 space-y-3 bg-slate-950 text-slate-200 text-xs font-mono">
-          {artifact.files.map((f) => (
-            <div key={f.path} className="rounded-xl border border-slate-800 overflow-hidden">
-              <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-[11px] text-sky-300">
-                <span>{f.path}</span>
-                <button
-                  type="button"
-                  onClick={() => navigator.clipboard?.writeText(f.content)}
-                  className="text-slate-300 hover:text-white cursor-pointer"
-                >
-                  Nusxalash
-                </button>
+        <div className="bg-slate-950 text-slate-200 text-xs font-mono">
+          {artifact.files.length > 1 && (
+            <div className="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center gap-1.5 overflow-x-auto">
+              {artifact.files.map((f) => {
+                const isSel = currentCodeFile?.path === f.path;
+                return (
+                  <button
+                    key={f.path}
+                    type="button"
+                    onClick={() => setSelectedArtifactFile(f.path)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono whitespace-nowrap cursor-pointer transition-colors ${
+                      isSel
+                        ? 'bg-[#4f5bff] text-white font-bold'
+                        : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {f.path}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {currentCodeFile && (
+            <div>
+              <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-sky-300 truncate">
+                  {currentCodeFile.path} · {currentCodeFile.content.split('\n').length} qator
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSingleFile(currentCodeFile)}
+                    className="text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Yuklash</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(currentCodeFile.content);
+                      setCopiedPath(currentCodeFile.path);
+                      setTimeout(() => setCopiedPath(null), 1600);
+                    }}
+                    className="text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedPath === currentCodeFile.path ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        <span className="text-emerald-400">Nusxalandi</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Nusxalash</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-              <pre className="p-3 overflow-x-auto whitespace-pre-wrap leading-relaxed">
-                {f.content}
+              <pre className="p-3.5 max-h-[420px] overflow-auto whitespace-pre leading-relaxed text-[12px]">
+                {currentCodeFile.content}
               </pre>
             </div>
-          ))}
+          )}
         </div>
       )}
     </div>
@@ -693,6 +841,11 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [streamingStatus, setStreamingStatus] = useState('');
+  const [streamingWorkflowSteps, setStreamingWorkflowSteps] = useState<WorkflowStepItem[]>([]);
+  const [reasoningMode, setReasoningMode] = useState<'pro' | 'fast'>('pro');
+  const [expandedWorkflowMsgIds, setExpandedWorkflowMsgIds] = useState<Record<string, boolean>>({});
+  const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
+  const [deletingConvId, setDeletingConvId] = useState<number | null>(null);
   const [chatAttachment, setChatAttachment] = useState<PendingAttachment | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
@@ -810,18 +963,34 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       if (res.ok && Array.isArray(d.messages)) {
         setActiveConversationId(convId);
         setMessages(
-          d.messages.map((m: any) => ({
-            id: `m_${m.id}`,
-            serverId: Number(m.id),
-            role: m.role === 'user' ? 'user' : 'model',
-            text: m.content,
-            timestamp: m.createdAt
-              ? new Date(m.createdAt).toLocaleTimeString('uz-UZ', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              : '',
-          }))
+          d.messages.map((m: any) => {
+            let parsedMeta: any = {};
+            try {
+              parsedMeta = typeof m.sourcesJson === 'string' ? JSON.parse(m.sourcesJson || '{}') : m.sourcesJson || {};
+            } catch {}
+            return {
+              id: `m_${m.id}`,
+              serverId: Number(m.id),
+              role: m.role === 'user' ? 'user' : 'model',
+              text: m.content,
+              attachmentName: m.attachmentName || undefined,
+              attachmentMime: m.attachmentMime || undefined,
+              artifact: parsedMeta?.artifact || undefined,
+              quizArtifact: parsedMeta?.quizArtifact || undefined,
+              mediaArtifacts: Array.isArray(parsedMeta?.mediaArtifacts)
+                ? parsedMeta.mediaArtifacts
+                : undefined,
+              executedActions: Array.isArray(parsedMeta?.executedActions)
+                ? parsedMeta.executedActions
+                : undefined,
+              timestamp: m.createdAt
+                ? new Date(m.createdAt).toLocaleTimeString('uz-UZ', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '',
+            };
+          })
         );
         setSidebarSection('chat');
         setHistoryDrawerOpen(false);
@@ -913,6 +1082,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     summary?: string;
     files: ProjectFileItem[];
   }) => {
+    const hasWeb = art.files.some(
+      (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
+    );
     setActiveProjectKey(art.projectKey || '');
     setProjectTitle(art.title || 'KITEST AI Loyiha');
     setProjectDesc(art.summary || '');
@@ -924,7 +1096,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     setPublishResult(null);
     setCanvasError('');
     setCanvasStatusMsg('');
-    setInspectorTab('preview');
+    setInspectorTab(hasWeb ? 'preview' : 'code');
     setCanvasOpen(true);
     setSidebarSection('chat');
   };
@@ -940,13 +1112,17 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
         setProjectDesc(data.project.description || '');
         setProjectType(data.project.projectType || 'website');
         setCustomSlugInput(data.project.slug || '');
-        if (Array.isArray(data.files) && data.files.length > 0) {
-          setProjectFiles(data.files);
-          setSelectedFilePath(data.files[0].path);
+        const loadedFiles: ProjectFileItem[] = Array.isArray(data.files) ? data.files : [];
+        if (loadedFiles.length > 0) {
+          setProjectFiles(loadedFiles);
+          setSelectedFilePath(loadedFiles[0].path);
         }
+        const hasWeb = loadedFiles.some(
+          (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
+        );
         setProjectVersions(Array.isArray(data.versions) ? data.versions : []);
         setSidebarSection('chat');
-        setInspectorTab('preview');
+        setInspectorTab(hasWeb ? 'preview' : 'code');
         setCanvasOpen(true);
         setCanvasStatusMsg(`Ochildi: ${data.project.title}`);
       }
@@ -1150,7 +1326,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           body: JSON.stringify({
             fileName: file.name,
             mimeType: file.type || 'application/octet-stream',
-            dataUrl: String(reader.result || ''),
+            category: 'studio',
+            dataBase64: String(reader.result || ''),
           }),
         });
         if (res.ok) void loadUploadedFiles();
@@ -1183,14 +1360,26 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     setIsStreaming(true);
     setStreamingText('');
     setStreamingStatus('KITESTAI ulanmoqda...');
+    setStreamingWorkflowSteps([
+      { id: 'connect', label: "So'rov yuborilmoqda", status: 'in_progress' },
+    ]);
 
     const controller = new AbortController();
     chatAbortRef.current = controller;
     let timedOut = false;
-    const timeoutId = window.setTimeout(() => {
+    let idleTimeoutId = 0;
+    const armIdleWatchdog = () => {
+      window.clearTimeout(idleTimeoutId);
+      idleTimeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 180000);
+    };
+    const maxTotalTimeoutId = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 45000);
+    }, 360000);
+    armIdleWatchdog();
 
     try {
       const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
@@ -1204,6 +1393,14 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       const executedActions: Array<{ type: string; label?: string; raw?: any }> = [];
       let chatArtifact: ChatArtifactData | undefined = undefined;
       let quizArtifact: ChatQuizArtifactData | undefined = undefined;
+      const mediaArtifactsAcc: MediaArtifactItem[] = [];
+      const workflowStepsAcc: WorkflowStepItem[] = [];
+      const upsertWorkflowStep = (step: WorkflowStepItem) => {
+        const idx = workflowStepsAcc.findIndex((s) => s.id === step.id);
+        if (idx >= 0) workflowStepsAcc[idx] = step;
+        else workflowStepsAcc.push(step);
+        setStreamingWorkflowSteps([...workflowStepsAcc]);
+      };
       let autoSavedMemCount = 0;
       let confirmedSaved = false;
       let retrievedCount = 0;
@@ -1249,9 +1446,21 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             message: q,
             useRag: true,
             allowAutoMemory,
+            deepReasoning: reasoningMode === 'pro',
+            preferredModel:
+              reasoningMode === 'fast' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen',
             history: historyPayload,
             userName: currentUser?.name || "Foydalanuvchi",
             clientMutationId,
+            activeWorkspace:
+              canvasOpen && projectFiles.length > 0
+                ? {
+                    projectKey: activeProjectKey || undefined,
+                    title: projectTitle,
+                    projectType,
+                    files: projectFiles,
+                  }
+                : undefined,
             attachment: attachCopy
               ? { name: attachCopy.name, mimeType: attachCopy.mimeType, base64Data: attachCopy.base64Data }
               : undefined,
@@ -1265,6 +1474,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            armIdleWatchdog();
             buf += decoder.decode(value, { stream: true });
             const blocks = buf.split('\n\n');
             buf = blocks.pop() || '';
@@ -1286,7 +1496,14 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     (Number(rc.fileCount) || 0) +
                     (Number(rc.projectCount) || 0);
                 }
-                if (evt.type === 'status') {
+                if (evt.type === 'workflow_step' && evt.step) {
+                  upsertWorkflowStep({
+                    id: String(evt.step.id || 'step'),
+                    label: String(evt.step.label || 'Ishlanmoqda...'),
+                    status: evt.step.status || 'in_progress',
+                    detail: evt.step.detail ? String(evt.step.detail) : undefined,
+                  });
+                } else if (evt.type === 'status') {
                   setStreamingStatus(String(evt.text || 'KITESTAI ishlamoqda...'));
                 } else if (evt.type === 'delta') {
                   acc += evt.text || '';
@@ -1306,23 +1523,55 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       summary: String(act.summary || ''),
                       files: act.files,
                     };
+                    openArtifactInCanvas(chatArtifact);
                     void loadStudioProjects();
-                  } else if (act.type === 'open_kitest_quiz' && Array.isArray(act.questions)) {
-                    quizArtifact = {
-                      quizKey: act.quizKey,
-                      title: String(act.title || 'KITEST QUIZ'),
-                      subject: String(act.subject || 'Umumiy'),
-                      topic: act.topic,
-                      launchPin: act.launchPin,
-                      questions: act.questions,
-                      rawAction: act,
-                    };
-                  } else if (act.type === 'navigate') {
+                  } else if (act.type === 'media_artifact' && act.url && act.mediaType) {
+                    mediaArtifactsAcc.push({
+                      mediaType: act.mediaType,
+                      url: String(act.url),
+                      mimeType: String(act.mimeType || 'application/octet-stream'),
+                      title: String(act.title || 'AI Media'),
+                      prompt: act.prompt ? String(act.prompt) : undefined,
+                      lyrics: act.lyrics ? String(act.lyrics) : undefined,
+                    });
+                  } else if (act.type === 'open_platform_test' && act.test) {
                     executedActions.push({
-                      type: 'navigate',
+                      type: 'open_platform_test',
                       label: act.label,
                       raw: act,
                     });
+                    window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: act }));
+                  } else if (act.type === 'open_kitest_quiz') {
+                    if (Array.isArray(act.questions)) {
+                      quizArtifact = {
+                        quizKey: act.quizKey,
+                        title: String(act.title || 'KITEST QUIZ'),
+                        subject: String(act.subject || 'Umumiy'),
+                        topic: act.topic,
+                        launchPin: act.launchPin,
+                        questions: act.questions,
+                        rawAction: act,
+                      };
+                    }
+                    executedActions.push({
+                      type: 'open_kitest_quiz',
+                      label: act.label || 'KITEST QUIZ ochildi',
+                      raw: act,
+                    });
+                    window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: act }));
+                  } else if (
+                    act.type === 'navigate' ||
+                    act.type === 'open_blog_post' ||
+                    act.type === 'open_3d_book' ||
+                    act.type === 'open_chat_room' ||
+                    act.type === 'control_ui'
+                  ) {
+                    executedActions.push({
+                      type: String(act.type),
+                      label: act.label,
+                      raw: act,
+                    });
+                    window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: act }));
                   } else {
                     executedActions.push({
                       type: String(act.type || 'action'),
@@ -1339,14 +1588,14 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
               }
             }
           }
-          if (acc.trim() || chatArtifact || quizArtifact) streamOk = true;
+          if (acc.trim() || chatArtifact || quizArtifact || mediaArtifactsAcc.length > 0) streamOk = true;
         }
       } catch (streamErr: any) {
         if (streamErr?.name === 'AbortError' && !timedOut) throw streamErr;
       }
 
       if (!streamOk) {
-        setStreamingStatus('Tezkor zaxira kanal orqali javob olinmoqda...');
+        setStreamingStatus('Zaxira kanal orqali javob tayyorlanmoqda...');
         const fallbackRes = await fetch('/api/ai/ask-gemini', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1366,7 +1615,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
       const finalAnswerText = acc.trim() || 'Tayyorlandi!';
 
-      // Auto-extract runnable HTML preview if model returned fenced HTML directly without calling tool
+      // Auto-extract runnable HTML preview only when the response contains a full standalone HTML document
       if (!chatArtifact) {
         const extractedFiles = extractRunnableHtmlFromMarkdown(finalAnswerText);
         if (extractedFiles) {
@@ -1376,6 +1625,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             summary: 'Chat javobidan jonli ishga tushirildi',
             files: extractedFiles,
           };
+          openArtifactInCanvas(chatArtifact);
         }
       }
 
@@ -1388,6 +1638,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           text: finalAnswerText,
           artifact: chatArtifact,
           quizArtifact,
+          mediaArtifacts: mediaArtifactsAcc.length > 0 ? mediaArtifactsAcc : undefined,
+          workflowSteps: workflowStepsAcc.length > 0 ? workflowStepsAcc : undefined,
           executedActions: executedActions.length > 0 ? executedActions : undefined,
           autoSavedMemoryCount: autoSavedMemCount > 0 ? autoSavedMemCount : undefined,
           confirmedSaved,
@@ -1430,10 +1682,12 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
         ]);
       }
     } finally {
-      window.clearTimeout(timeoutId);
+      window.clearTimeout(idleTimeoutId);
+      window.clearTimeout(maxTotalTimeoutId);
       setIsStreaming(false);
       setStreamingText('');
       setStreamingStatus('');
+      setStreamingWorkflowSteps([]);
     }
   };
 
@@ -1541,26 +1795,55 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     setChatAttachment(null);
     setSidebarSection('chat');
     setHistoryDrawerOpen(false);
+    setMobileMenuOpen(false);
     setTimeout(() => composerInputRef.current?.focus(), 80);
   };
 
-  // Clean inline markdown + code block renderer for ChatGPT / Gemini readability
-  const renderMessageMarkdown = (raw: string) => {
+  const handleDeleteConversation = async (convId: number, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!currentUser || currentUser.isIncognito) return;
+    setDeletingConvId(convId);
+    try {
+      const headers = await getKitestAuthHeaders();
+      const res = await fetch(`/api/ai/conversations/${convId}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (res.ok) {
+        setConversations((prev) => prev.filter((c) => c.id !== convId));
+        if (activeConversationId === convId) {
+          setActiveConversationId(null);
+          setMessages([]);
+        }
+      }
+    } catch {}
+    setDeletingConvId(null);
+  };
+
+  // Clean inline markdown + multi-language code block renderer
+  const renderMessageMarkdown = (raw: string, msgKey = 'msg') => {
     const parts = raw.split(/(```[\s\S]*?```)/g);
     return parts.map((part, idx) => {
       if (part.startsWith('```') && part.endsWith('```')) {
         const lines = part.slice(3, -3).split('\n');
         const lang = (lines[0] || '').trim() || 'code';
         const codeBody = lines.slice(1).join('\n');
-        const canRunHtml = lang.toLowerCase() === 'html' && codeBody.trim().length > 20;
+        const lineCount = codeBody ? codeBody.split('\n').length : 0;
+        const codeKey = `${msgKey}_code_${idx}`;
+        const canRunHtml =
+          lang.toLowerCase() === 'html' &&
+          codeBody.trim().length > 180 &&
+          (/<!doctype\s+html/i.test(codeBody) || /<html[\s>]/i.test(codeBody));
         return (
           <div
             key={idx}
-            className="my-2.5 rounded-xl overflow-hidden border border-slate-700/60 bg-slate-950 text-slate-100 text-xs"
+            className="my-2.5 rounded-xl overflow-hidden border border-slate-700/70 bg-slate-950 text-slate-100 text-xs"
           >
             <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
-              <span className="font-mono text-sky-300">{lang}</span>
-              <div className="flex items-center gap-2">
+              <span className="font-mono text-sky-300 text-[11px] tabular-nums">
+                {lang} · {lineCount} qator
+              </span>
+              <div className="flex items-center gap-2.5 shrink-0">
                 {canRunHtml && (
                   <button
                     type="button"
@@ -1578,28 +1861,65 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                 )}
                 <button
                   type="button"
-                  onClick={() => navigator.clipboard?.writeText(codeBody)}
-                  className="text-slate-300 hover:text-white cursor-pointer"
+                  onClick={() => {
+                    const ext = getLangFileExtension(lang);
+                    const blob = new Blob([codeBody], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `kitest_code.${ext}`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                  title="Fayl sifatida yuklab olish"
                 >
-                  Nusxalash
+                  <Download className="w-3 h-3" />
+                  <span className="hidden sm:inline">Yuklash</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(codeBody);
+                    setCopiedCodeKey(codeKey);
+                    setTimeout(() => setCopiedCodeKey(null), 1600);
+                  }}
+                  className="text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedCodeKey === codeKey ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      <span className="text-emerald-400">Nusxalandi</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Nusxalash</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
-            <pre className="p-3 overflow-x-auto font-mono leading-relaxed whitespace-pre-wrap">
+            <pre className="p-3.5 overflow-x-auto font-mono text-[12px] leading-relaxed whitespace-pre">
               {codeBody}
             </pre>
           </div>
         );
       }
 
-      // Render formatted lines with bold & bullet items
+      // Render formatted lines with headings, numbered lists, bold & inline code
       const lines = part.split('\n');
       return (
         <div key={idx} className="space-y-1.5 leading-relaxed">
           {lines.map((line, lIdx) => {
             if (!line.trim()) return <div key={lIdx} className="h-1" />;
             const isBullet = /^\s*[-*•]\s+/.test(line);
-            const cleanLine = isBullet ? line.replace(/^\s*[-*•]\s+/, '') : line;
+            const numMatch = /^\s*(\d+)\.\s+(.*)$/.exec(line);
+            const cleanLine = isBullet
+              ? line.replace(/^\s*[-*•]\s+/, '')
+              : numMatch
+              ? numMatch[2]
+              : line;
             const formattedTokens = cleanLine.split(/(\*\*.*?\*\*|`[^`]+`)/g).map((tok, tIdx) => {
               if (tok.startsWith('**') && tok.endsWith('**')) {
                 return (
@@ -1623,11 +1943,22 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
               return <React.Fragment key={tIdx}>{tok}</React.Fragment>;
             });
 
-            if (line.startsWith('### ')) {
+            if (line.startsWith('#### ') || line.startsWith('### ') || line.startsWith('## ')) {
+              const titleText = line.replace(/^#{2,4}\s+/, '');
               return (
-                <h4 key={lIdx} className="font-extrabold text-sm pt-1">
-                  {line.slice(4)}
+                <h4 key={lIdx} className="font-extrabold text-sm pt-1.5">
+                  {titleText}
                 </h4>
+              );
+            }
+            if (numMatch) {
+              return (
+                <div key={lIdx} className="flex items-start gap-2 pl-1">
+                  <span className="text-[#4f5bff] dark:text-indigo-400 font-bold tabular-nums shrink-0">
+                    {numMatch[1]}.
+                  </span>
+                  <span>{formattedTokens}</span>
+                </div>
               );
             }
             if (isBullet) {
@@ -1775,13 +2106,24 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
       {/* Main Body */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
-        {/* LEFT SIDEBAR (matching screenshot navigation + KITEST Pro + Online users) */}
+        {/* LEFT SIDEBAR: Yangi suhbat + Navigation + Persistent Conversation List */}
         <aside
           className={`${
             mobileMenuOpen ? 'flex absolute inset-y-0 left-0 z-40 shadow-2xl' : 'hidden lg:flex'
-          } w-60 flex-col justify-between border-r p-3.5 gap-4 shrink-0 overflow-y-auto ${sidebarBg}`}
+          } w-64 flex-col border-r p-3 gap-3 shrink-0 min-h-0 ${sidebarBg}`}
         >
-          <nav className="space-y-1">
+          {/* Prominent New Chat CTA */}
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[#4f5bff] hover:bg-[#3f4ae8] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>Yangi suhbat</span>
+          </button>
+
+          {/* Compact Primary Navigation */}
+          <nav className="space-y-0.5 shrink-0">
             {sidebarItems.map((item) => {
               const Icon = item.icon;
               const active = sidebarSection === item.id;
@@ -1793,7 +2135,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     setSidebarSection(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-[13px] flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`w-full px-3 py-2 rounded-xl text-[12.5px] flex items-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-[#e9ecff] dark:bg-indigo-950/70 text-[#434ce6] dark:text-indigo-300 font-bold'
                       : isDark
@@ -1806,61 +2148,99 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       active ? 'text-[#434ce6] dark:text-indigo-300' : 'opacity-75'
                     }`}
                   />
-                  <span>{item.label}</span>
+                  <span className="truncate">{item.label}</span>
                 </button>
               );
             })}
           </nav>
 
-          {/* Bottom Cards: KITEST Pro + Online Users */}
-          <div className="space-y-3 pt-2">
-            <div
-              className={`rounded-2xl p-4 text-center space-y-2.5 border ${
-                isDark
-                  ? 'bg-gradient-to-br from-indigo-950/80 to-slate-900 border-indigo-800/50'
-                  : 'bg-gradient-to-br from-[#eff1ff] to-[#e4e8ff] border-indigo-200/70'
-              }`}
-            >
-              <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-500 flex items-center justify-center mx-auto">
-                <Crown className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  KITEST Pro
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                  Yana ko&apos;proq imkoniyatlar!
+          {/* Persistent Scrollable Conversation History right in the Sidebar */}
+          <div className="flex-1 min-h-0 flex flex-col border-t border-slate-200/80 dark:border-slate-800 pt-2.5">
+            <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 shrink-0">
+              <span>Suhbatlar</span>
+              <span className="tabular-nums">{conversations.length}</span>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
+              {!currentUser || currentUser.isIncognito ? (
+                <p className="px-2 py-3 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Suhbatlar tarixini saqlash uchun tizimga kiring.
                 </p>
+              ) : conversations.length === 0 ? (
+                <p className="px-2 py-3 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Hali suhbatlar yo&apos;q. Savol yozing — bu yerda saqlanadi.
+                </p>
+              ) : (
+                conversations.map((c) => {
+                  const isActiveConv = activeConversationId === c.id && sidebarSection === 'chat';
+                  return (
+                    <div
+                      key={c.id}
+                      className={`group flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs transition-colors ${
+                        isActiveConv
+                          ? 'bg-[#e9ecff] dark:bg-indigo-950/80 text-[#434ce6] dark:text-indigo-200 font-bold'
+                          : isDark
+                          ? 'text-slate-300 hover:bg-slate-800/70'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void loadConversationMessages(c.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className="flex-1 min-w-0 text-left truncate cursor-pointer py-0.5"
+                        title={c.title}
+                      >
+                        {c.title}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingConvId === c.id}
+                        onClick={(e) => void handleDeleteConversation(c.id, e)}
+                        title="Suhbatni o'chirish"
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer shrink-0 transition-opacity"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Compact Sidebar Footer */}
+          <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 shrink-0">
+            <div
+              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 ${cardBg}`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+                <span className="text-xs font-bold truncate text-slate-800 dark:text-slate-100">
+                  KITEST Pro
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => onOpenPremium?.()}
-                className="w-full py-2 rounded-xl bg-[#545bff] hover:bg-[#434ae8] text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-[#545bff] hover:bg-[#434ae8] text-white text-[11px] font-bold cursor-pointer shrink-0"
               >
                 Yangilash
               </button>
             </div>
 
-            <div
-              className={`rounded-2xl border p-3.5 flex items-center gap-3 ${cardBg}`}
-            >
-              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                <BarChart3 className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                  Onlayn foydalanuvchilar
-                </div>
-                <div className="flex items-center gap-1.5 text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
-                  <span>{Math.max(1, onlineUsersCount).toLocaleString()}</span>
-                </div>
-              </div>
+            <div className="px-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>Onlayn foydalanuvchilar</span>
+              <span className="font-bold tabular-nums text-slate-700 dark:text-slate-200">
+                {Math.max(1, onlineUsersCount).toLocaleString()}
+              </span>
             </div>
           </div>
         </aside>
 
-        {/* SLIDE-IN CONVERSATION HISTORY OVERLAY */}
+        {/* SLIDE-IN CONVERSATION HISTORY OVERLAY (for quick mobile/tablet toggle) */}
         {historyDrawerOpen && (
           <div
             className={`w-64 border-r p-3.5 flex flex-col gap-2 shrink-0 overflow-y-auto z-30 ${sidebarBg}`}
@@ -1881,18 +2261,29 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
               </p>
             ) : (
               conversations.map((c) => (
-                <button
+                <div
                   key={c.id}
-                  type="button"
-                  onClick={() => void loadConversationMessages(c.id)}
-                  className={`w-full text-left px-3 py-2 rounded-xl text-xs truncate cursor-pointer ${
+                  className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs ${
                     activeConversationId === c.id
                       ? 'bg-[#4f5bff] text-white font-bold'
                       : 'hover:bg-slate-200/60 dark:hover:bg-slate-800'
                   }`}
                 >
-                  {c.title}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadConversationMessages(c.id)}
+                    className="flex-1 min-w-0 text-left truncate cursor-pointer"
+                  >
+                    {c.title}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => void handleDeleteConversation(c.id, e)}
+                    className="p-1 rounded hover:bg-rose-500/20 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
               ))
             )}
           </div>
@@ -1903,117 +2294,154 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           {/* 1. PRIMARY CHATGPT / GEMINI STYLE CONVERSATIONAL VIEW */}
           {sidebarSection === 'chat' && (
             <section className="flex-1 flex flex-col min-w-0 min-h-0 relative overflow-hidden">
-              {/* Soft curved wave ambient header backdrop (matching screenshot) */}
+              {/* Soft ambient backdrop */}
               <div
                 aria-hidden="true"
-                className={`pointer-events-none absolute inset-x-0 top-0 h-72 ${
+                className={`pointer-events-none absolute inset-x-0 top-0 h-56 ${
                   isDark
-                    ? 'bg-gradient-to-b from-indigo-950/35 via-transparent to-transparent'
-                    : 'bg-gradient-to-b from-[#f1f3ff] via-[#f8f9ff]/60 to-transparent'
+                    ? 'bg-gradient-to-b from-indigo-950/30 via-transparent to-transparent'
+                    : 'bg-gradient-to-b from-[#f1f3ff] via-[#f8f9ff]/50 to-transparent'
                 }`}
               />
+
+              {/* Compact active chat subbar when messages exist */}
+              {(messages.length > 0 || isStreaming) && (
+                <div
+                  className={`px-4 sm:px-6 py-2 border-b flex items-center justify-between gap-3 shrink-0 relative z-10 ${
+                    isDark ? 'border-slate-800/80 bg-[#0b1020]/70' : 'border-slate-200/70 bg-white/75'
+                  }`}
+                >
+                  <div className="min-w-0 flex items-center gap-2 text-xs">
+                    <MessageSquare className="w-3.5 h-3.5 text-[#4f5bff] shrink-0" />
+                    <span className="font-bold truncate text-slate-800 dark:text-slate-100">
+                      {conversations.find((c) => c.id === activeConversationId)?.title ||
+                        messages.find((m) => m.role === 'user')?.text.slice(0, 48) ||
+                        'Yangi suhbat'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                    {reasoningMode === 'pro' ? 'Chuqur Kodlash · Hydrogen' : 'Tezkor rejim'}
+                  </div>
+                </div>
+              )}
 
               {/* Scrollable Feed */}
               <div
                 ref={chatMessagesBoxRef}
                 className="flex-1 min-h-0 overflow-y-auto relative z-10"
               >
-                <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 pb-8 space-y-6">
-                  {/* Welcome Hero (compact & prominent at top when chat starts or fresh session) */}
-                  <div className="text-center space-y-3 pt-2">
-                    <div className="inline-flex items-center justify-center gap-2.5">
-                      <KitestAnimatedRibbonEmblem size={44} loop={false} />
-                      <span className="text-xl font-black tracking-tight text-slate-900 dark:text-white">
-                        KITEST
-                      </span>
-                    </div>
+                <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-5 pb-8 space-y-6">
+                  {/* Welcome Hero — shown when starting a fresh conversation */}
+                  {messages.length === 0 && !isStreaming && (
+                    <div className="text-center space-y-3 pt-4">
+                      <div className="inline-flex items-center justify-center gap-2.5">
+                        <KitestAnimatedRibbonEmblem size={44} loop={false} />
+                        <span className="text-xl font-black tracking-tight text-slate-900 dark:text-white">
+                          KITEST
+                        </span>
+                      </div>
 
-                    <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                      Salom, {firstName}! <span aria-hidden="true">👋</span>
-                    </h1>
+                      <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                        Salom, {firstName}!
+                      </h1>
 
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
-                      Men KITEST sun&apos;iy intellekt yordamchiman. Savollaringizni bering,
-                      loyiha yoki test yarating — barchasini shu chatda bajaraman!
-                    </p>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-lg mx-auto leading-relaxed">
+                        Men KITEST sun&apos;iy intellekt muhandisi va ta&apos;lim yordamchisiman.
+                        Python, C++, TypeScript, React, SQL yoki veb-ilovalarni shu chatda yarataman.
+                      </p>
 
-                    {/* 4 Horizontal Pastel Quick Cards (exact match to screenshot) */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 pt-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setChatInput('Menga ');
-                          composerInputRef.current?.focus();
-                        }}
-                        className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
-                          isDark
-                            ? 'bg-indigo-950/50 border-indigo-800/50 text-indigo-100'
-                            : 'bg-[#eef0ff] border-indigo-200/60 text-slate-800'
-                        }`}
-                      >
-                        <MessageSquare className="w-5 h-5 mx-auto text-[#4f5bff] dark:text-indigo-300" />
-                        <div className="text-xs font-bold">Savol berish</div>
-                      </button>
+                      {/* 4 Quick Action Cards */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChatInput('Python dasturlash tilida ');
+                            composerInputRef.current?.focus();
+                          }}
+                          className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
+                            isDark
+                              ? 'bg-indigo-950/50 border-indigo-800/50 text-indigo-100'
+                              : 'bg-[#eef0ff] border-indigo-200/60 text-slate-800'
+                          }`}
+                        >
+                          <Code2 className="w-5 h-5 mx-auto text-[#4f5bff] dark:text-indigo-300" />
+                          <div className="text-xs font-bold">Kod yozish</div>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleSendChat(
-                            "Matematika va mantiqdan 5 ta qiziqarli KITEST QUIZ savoli tuzib ber, shu chatning o'zida yechib ko'ray!"
-                          )
-                        }
-                        className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
-                          isDark
-                            ? 'bg-emerald-950/45 border-emerald-800/50 text-emerald-100'
-                            : 'bg-[#e6faf2] border-emerald-200/70 text-slate-800'
-                        }`}
-                      >
-                        <CheckSquare className="w-5 h-5 mx-auto text-emerald-600 dark:text-emerald-400" />
-                        <div className="text-xs font-bold">Test yechish</div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleSendChat(
-                            "Menga yangi mavzuni sodda misollar va interaktiv mini veb-sayt orqali tushuntirib ber!"
-                          )
-                        }
-                        className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
-                          isDark
-                            ? 'bg-amber-950/45 border-amber-800/50 text-amber-100'
-                            : 'bg-[#fdf5e0] border-amber-200/70 text-slate-800'
-                        }`}
-                      >
-                        <GraduationCap className="w-5 h-5 mx-auto text-amber-600 dark:text-amber-400" />
-                        <div className="text-xs font-bold">O&apos;rganish</div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onOpenCertificatesStore) {
-                            onOpenCertificatesStore();
-                          } else {
+                        <button
+                          type="button"
+                          onClick={() =>
                             void handleSendChat(
-                              "KITEST platformasida qanday qilib sertifikat olish mumkin?"
-                            );
+                              "Matematika va mantiqdan 5 ta qiziqarli KITEST QUIZ savoli tuzib ber, shu chatning o'zida yechib ko'ray!"
+                            )
                           }
-                        }}
-                        className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
-                          isDark
-                            ? 'bg-sky-950/45 border-sky-800/50 text-sky-100'
-                            : 'bg-[#ebf3ff] border-sky-200/70 text-slate-800'
-                        }`}
-                      >
-                        <Award className="w-5 h-5 mx-auto text-blue-600 dark:text-sky-400" />
-                        <div className="text-xs font-bold">Sertifikat olish</div>
-                      </button>
-                    </div>
+                          className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
+                            isDark
+                              ? 'bg-emerald-950/45 border-emerald-800/50 text-emerald-100'
+                              : 'bg-[#e6faf2] border-emerald-200/70 text-slate-800'
+                          }`}
+                        >
+                          <CheckSquare className="w-5 h-5 mx-auto text-emerald-600 dark:text-emerald-400" />
+                          <div className="text-xs font-bold">Test yechish</div>
+                        </button>
 
-                    {/* Subtle builder prompt quick triggers right below when chat is empty */}
-                    {messages.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendChat(
+                              "Python tilida to'liq FastAPI yoki CLI vazifalar menejeri loyihasini ko'p faylli qilib yozib ber (main.py, models.py, storage.py)."
+                            )
+                          }
+                          className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
+                            isDark
+                              ? 'bg-amber-950/45 border-amber-800/50 text-amber-100'
+                              : 'bg-[#fdf5e0] border-amber-200/70 text-slate-800'
+                          }`}
+                        >
+                          <GraduationCap className="w-5 h-5 mx-auto text-amber-600 dark:text-amber-400" />
+                          <div className="text-xs font-bold">Python loyiha</div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onOpenCertificatesStore) {
+                              onOpenCertificatesStore();
+                            } else {
+                              void handleSendChat(
+                                "KITEST platformasida qanday qilib sertifikat olish mumkin?"
+                              );
+                            }
+                          }}
+                          className={`p-3.5 rounded-2xl border text-center space-y-2 transition-transform hover:-translate-y-0.5 cursor-pointer ${
+                            isDark
+                              ? 'bg-sky-950/45 border-sky-800/50 text-sky-100'
+                              : 'bg-[#ebf3ff] border-sky-200/70 text-slate-800'
+                          }`}
+                        >
+                          <Award className="w-5 h-5 mx-auto text-blue-600 dark:text-sky-400" />
+                          <div className="text-xs font-bold">Sertifikat olish</div>
+                        </button>
+                      </div>
+
+                      {/* Multi-language & interactive builder quick prompts */}
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendChat(
+                              "C++ tilida A* yo'l topish algoritmini sinflar, izohlar va to'liq test misollari bilan uzun va mukammal kod qilib yozib ber!"
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            isDark
+                              ? 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-indigo-500'
+                              : 'border-slate-200 bg-white/80 text-slate-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          <Cpu className="w-3.5 h-3.5 text-sky-500" />
+                          <span>C++ algoritm</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -2034,7 +2462,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                           type="button"
                           onClick={() =>
                             void handleSendChat(
-                              "Menga HTML5 Canvasda qiziqarli Kosmik Matematika o'yini yaratib chatda ishga tushir!"
+                              "Menga HTML5 + Three.js yordamida qiziqarli 3D Kosmik Poyga o'yini yaratib yon oynada ishga tushir!"
                             )
                           }
                           className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
@@ -2044,11 +2472,59 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                           }`}
                         >
                           <Gamepad2 className="w-3.5 h-3.5 text-indigo-500" />
-                          <span>O&apos;yin yaratish</span>
+                          <span>3D O&apos;yin yaratish</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendChat(
+                              "Futuristik Toshkent shahridagi aqlli universitet kampusi rasmini chizib ber!"
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            isDark
+                              ? 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-indigo-500'
+                              : 'border-slate-200 bg-white/80 text-slate-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>Rasm chizish</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendChat(
+                              "Koinotda sayohat qilayotgan astronavt haqida 8 soniyalik kinematografik video yarat!"
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            isDark
+                              ? 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-indigo-500'
+                              : 'border-slate-200 bg-white/80 text-slate-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          <Video className="w-3.5 h-3.5 text-rose-500" />
+                          <span>Video yaratish</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendChat(
+                              "O'quvchilar uchun ilhomlantiruvchi zamonaviy orkestr va elektron musiqa yarat!"
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            isDark
+                              ? 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-indigo-500'
+                              : 'border-slate-200 bg-white/80 text-slate-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          <Music className="w-3.5 h-3.5 text-violet-500" />
+                          <span>Musiqa yaratish</span>
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
 
                   {/* Conversation Messages */}
                   <div className="space-y-5">
@@ -2098,7 +2574,62 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                             surface={isDark ? 'dark' : 'light'}
                             className="mt-0.5"
                           />
-                          <div className="flex-1 min-w-0 max-w-[90%] space-y-3">
+                          <div className="flex-1 min-w-0 max-w-[92%] space-y-3">
+                            {/* Collapsible Workflow Process Summary */}
+                            {m.workflowSteps && m.workflowSteps.length > 0 && (
+                              <div
+                                className={`rounded-xl border text-xs overflow-hidden ${
+                                  isDark
+                                    ? 'bg-slate-900/70 border-slate-800 text-slate-300'
+                                    : 'bg-slate-50 border-slate-200/80 text-slate-700'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedWorkflowMsgIds((prev) => ({
+                                      ...prev,
+                                      [m.id]: !prev[m.id],
+                                    }))
+                                  }
+                                  className="w-full px-3 py-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-100/60 dark:hover:bg-slate-800/40"
+                                >
+                                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                                    <span>Ishlash jarayoni · {m.workflowSteps.length} bosqich</span>
+                                  </span>
+                                  {expandedWorkflowMsgIds[m.id] ? (
+                                    <ChevronDown className="w-3.5 h-3.5 opacity-60" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                                  )}
+                                </button>
+                                {expandedWorkflowMsgIds[m.id] && (
+                                  <div className="px-3 pb-2.5 pt-1 border-t border-slate-200/60 dark:border-slate-800 space-y-1.5">
+                                    {m.workflowSteps.map((st) => (
+                                      <div key={st.id} className="flex items-start gap-2 text-[11px]">
+                                        <CheckCircle2
+                                          className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                                            st.status === 'error'
+                                              ? 'text-rose-500'
+                                              : 'text-emerald-500'
+                                          }`}
+                                        />
+                                        <div className="min-w-0">
+                                          <div className="font-medium">{st.label}</div>
+                                          {st.detail && (
+                                            <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                              {st.detail}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
                             <div
                               className={`rounded-2xl rounded-tl-sm px-4 sm:px-5 py-3.5 border text-sm ${
                                 m.isError
@@ -2108,7 +2639,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                                   : 'bg-[#f4f5f8] border-slate-200/80 text-slate-800'
                               }`}
                             >
-                              {renderMessageMarkdown(m.text)}
+                              {renderMessageMarkdown(m.text, m.id)}
 
                               <div className="flex items-center justify-between gap-3 mt-2.5 pt-2 border-t border-slate-300/40 dark:border-slate-700/50 text-[11px] text-slate-500 dark:text-slate-400">
                                 <div className="flex flex-wrap items-center gap-3">
@@ -2181,7 +2712,139 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                               </div>
                             </div>
 
-                            {/* IN-CHAT LIVE EXECUTABLE WEBSITE / GAME / APP CARD */}
+                            {/* IN-CHAT GENERATED MEDIA ARTIFACTS (IMAGE / VIDEO / MUSIC) */}
+                            {m.mediaArtifacts && m.mediaArtifacts.length > 0 && (
+                              <div className="space-y-3">
+                                {m.mediaArtifacts.map((med, medIdx) => (
+                                  <div
+                                    key={`${m.id}_med_${medIdx}`}
+                                    className={`rounded-2xl border overflow-hidden ${cardBg}`}
+                                  >
+                                    <div className="px-3.5 py-2 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                      <span className="font-bold inline-flex items-center gap-1.5 truncate">
+                                        {med.mediaType === 'image' ? (
+                                          <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                        ) : med.mediaType === 'video' ? (
+                                          <Video className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                        ) : (
+                                          <Music className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                                        )}
+                                        <span className="truncate">{med.title}</span>
+                                      </span>
+                                      <a
+                                        href={med.url}
+                                        download={`${med.title.replace(/[^a-z0-9-_]+/gi, '_')}.${
+                                          med.mediaType === 'image'
+                                            ? 'png'
+                                            : med.mediaType === 'video'
+                                            ? 'mp4'
+                                            : 'wav'
+                                        }`}
+                                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                                      >
+                                        <Download className="w-3 h-3" />
+                                        <span>Yuklab olish</span>
+                                      </a>
+                                    </div>
+                                    <div className="p-3 bg-black/5 dark:bg-black/25 flex flex-col items-center justify-center gap-2">
+                                      {med.mediaType === 'image' && (
+                                        <img
+                                          src={med.url}
+                                          alt={med.title}
+                                          className="max-h-96 w-auto rounded-xl object-contain shadow-sm"
+                                        />
+                                      )}
+                                      {med.mediaType === 'video' && (
+                                        <video
+                                          src={med.url}
+                                          controls
+                                          playsInline
+                                          className="w-full max-h-96 rounded-xl bg-black"
+                                        />
+                                      )}
+                                      {med.mediaType === 'music' && (
+                                        <div className="w-full space-y-2">
+                                          <audio src={med.url} controls className="w-full" />
+                                          {med.lyrics && (
+                                            <div className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-wrap p-2.5 rounded-xl bg-white/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                                              {med.lyrics}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* IN-CHAT GENERATED MEDIA ARTIFACTS (IMAGE / VIDEO / MUSIC) */}
+                            {m.mediaArtifacts && m.mediaArtifacts.length > 0 && (
+                              <div className="space-y-3">
+                                {m.mediaArtifacts.map((med, medIdx) => (
+                                  <div
+                                    key={`${m.id}_med_${medIdx}`}
+                                    className={`rounded-2xl border overflow-hidden ${cardBg}`}
+                                  >
+                                    <div className="px-3.5 py-2 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                      <span className="font-bold inline-flex items-center gap-1.5 truncate">
+                                        {med.mediaType === 'image' ? (
+                                          <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                        ) : med.mediaType === 'video' ? (
+                                          <Video className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                        ) : (
+                                          <Music className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                                        )}
+                                        <span className="truncate">{med.title}</span>
+                                      </span>
+                                      <a
+                                        href={med.url}
+                                        download={`${med.title.replace(/[^a-z0-9-_]+/gi, '_')}.${
+                                          med.mediaType === 'image'
+                                            ? 'png'
+                                            : med.mediaType === 'video'
+                                            ? 'mp4'
+                                            : 'wav'
+                                        }`}
+                                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                                      >
+                                        <Download className="w-3 h-3" />
+                                        <span>Yuklab olish</span>
+                                      </a>
+                                    </div>
+                                    <div className="p-3 bg-black/5 dark:bg-black/25 flex flex-col items-center justify-center gap-2">
+                                      {med.mediaType === 'image' && (
+                                        <img
+                                          src={med.url}
+                                          alt={med.title}
+                                          className="max-h-96 w-auto rounded-xl object-contain shadow-sm"
+                                        />
+                                      )}
+                                      {med.mediaType === 'video' && (
+                                        <video
+                                          src={med.url}
+                                          controls
+                                          playsInline
+                                          className="w-full max-h-96 rounded-xl bg-black"
+                                        />
+                                      )}
+                                      {med.mediaType === 'music' && (
+                                        <div className="w-full space-y-2">
+                                          <audio src={med.url} controls className="w-full" />
+                                          {med.lyrics && (
+                                            <div className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-wrap p-2.5 rounded-xl bg-white/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                                              {med.lyrics}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* IN-CHAT MULTI-FILE CODE / LIVE PREVIEW ARTIFACT CARD */}
                             {m.artifact && (
                               <InlineChatArtifactCard
                                 artifact={m.artifact}
@@ -2247,20 +2910,60 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       )
                     )}
 
-                    {/* Live Streaming AI Response */}
+                    {/* Live Workflow Steps + Streaming AI Response */}
                     {(isStreaming || streamingText) && (
                       <div className="flex items-start gap-3">
                         <KitestAnimatedRibbonEmblem size={34} loop className="mt-1 shrink-0" />
-                        <div
-                          className={`flex-1 rounded-2xl rounded-tl-sm px-4 sm:px-5 py-3.5 border text-sm max-w-[90%] ${
-                            isDark
-                              ? 'bg-slate-800/85 border-slate-700 text-slate-100'
-                              : 'bg-[#f4f5f8] border-slate-200/80 text-slate-800'
-                          }`}
-                        >
-                          {streamingText
-                            ? renderMessageMarkdown(streamingText)
-                            : streamingStatus || 'KITESTAI tayyorlamoqda...'}
+                        <div className="flex-1 min-w-0 max-w-[92%] space-y-2.5">
+                          {(streamingWorkflowSteps.length > 0 || streamingStatus) && (
+                            <div
+                              className={`rounded-xl border px-3.5 py-2.5 space-y-1.5 text-xs ${
+                                isDark
+                                  ? 'bg-slate-900/80 border-slate-700/80 text-slate-200'
+                                  : 'bg-[#f6f7ff] border-indigo-200/80 text-slate-800'
+                              }`}
+                            >
+                              <div className="font-bold text-[11px] uppercase tracking-wider text-[#4f5bff] dark:text-indigo-300 flex items-center gap-1.5">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>{streamingStatus || 'Ishlash jarayoni'}</span>
+                              </div>
+                              {streamingWorkflowSteps.length > 0 && (
+                                <div className="space-y-1 pt-0.5">
+                                  {streamingWorkflowSteps.map((st) => (
+                                    <div key={st.id} className="flex items-start gap-2 text-[11.5px]">
+                                      {st.status === 'done' ? (
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                                      ) : st.status === 'error' ? (
+                                        <AlertTriangle className="w-3.5 h-3.5 text-rose-500 mt-0.5 shrink-0" />
+                                      ) : (
+                                        <Loader2 className="w-3.5 h-3.5 text-[#4f5bff] animate-spin mt-0.5 shrink-0" />
+                                      )}
+                                      <div className="min-w-0">
+                                        <span>{st.label}</span>
+                                        {st.detail && (
+                                          <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                            {st.detail}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {streamingText && (
+                            <div
+                              className={`rounded-2xl rounded-tl-sm px-4 sm:px-5 py-3.5 border text-sm ${
+                                isDark
+                                  ? 'bg-slate-800/85 border-slate-700 text-slate-100'
+                                  : 'bg-[#f4f5f8] border-slate-200/80 text-slate-800'
+                              }`}
+                            >
+                              {renderMessageMarkdown(streamingText, 'streaming')}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -2268,26 +2971,62 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                 </div>
               </div>
 
-              {/* Sticky Bottom Composer (exact match to screenshot) */}
+              {/* Sticky Bottom Composer */}
               <div
                 className={`shrink-0 px-4 sm:px-6 pb-4 pt-2 relative z-10 ${
                   isDark ? 'bg-[#0b1020]/95' : 'bg-white/95'
                 }`}
               >
                 <div className="max-w-3xl mx-auto space-y-2">
-                  {chatAttachment && (
-                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#eef0ff] dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-[#434ce6] dark:text-indigo-200">
-                      <Paperclip className="w-3.5 h-3.5" />
-                      <span className="truncate max-w-[240px]">{chatAttachment.name}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {chatAttachment ? (
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-[#eef0ff] dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-[#434ce6] dark:text-indigo-200">
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span className="truncate max-w-[220px]">{chatAttachment.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setChatAttachment(null)}
+                          className="hover:text-rose-500 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        Python, C++, Java, TypeScript, React, SQL, HTML/CSS/JS qo&apos;llab-quvvatlanadi
+                      </span>
+                    )}
+
+                    {/* Reasoning & Coding Depth Switcher */}
+                    <div
+                      className={`inline-flex items-center p-0.5 rounded-xl border text-[11px] font-semibold ${
+                        isDark ? 'bg-slate-900 border-slate-700' : 'bg-slate-100/80 border-slate-200'
+                      }`}
+                    >
                       <button
                         type="button"
-                        onClick={() => setChatAttachment(null)}
-                        className="hover:text-rose-500 cursor-pointer"
+                        onClick={() => setReasoningMode('pro')}
+                        className={`px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
+                          reasoningMode === 'pro'
+                            ? 'bg-[#4f5bff] text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
                       >
-                        <X className="w-3.5 h-3.5" />
+                        Chuqur Pro
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReasoningMode('fast')}
+                        className={`px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
+                          reasoningMode === 'fast'
+                            ? 'bg-[#4f5bff] text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Tezkor
                       </button>
                     </div>
-                  )}
+                  </div>
 
                   <div
                     className={`rounded-2xl border px-3 py-2 flex items-end gap-2 shadow-[0_4px_20px_rgba(15,23,42,0.06)] ${inputCls}`}
@@ -2326,7 +3065,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       onChange={(e) => {
                         setChatInput(e.target.value);
                         e.target.style.height = 'auto';
-                        e.target.style.height = `${Math.min(130, e.target.scrollHeight)}px`;
+                        e.target.style.height = `${Math.min(140, e.target.scrollHeight)}px`;
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {
@@ -2334,8 +3073,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                           void handleSendChat();
                         }
                       }}
-                      placeholder="Xabar yozing..."
-                      className="flex-1 py-2 bg-transparent text-sm focus:outline-none resize-none max-h-[130px] leading-relaxed"
+                      placeholder="Istalgan til (Python, C++, TS, Web) yoki savol yozing..."
+                      className="flex-1 py-2 bg-transparent text-sm focus:outline-none resize-none max-h-[140px] leading-relaxed"
                     />
 
                     {isStreaming ? (
@@ -2371,9 +3110,24 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
               }`}
             >
               <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-xs font-extrabold truncate">{projectTitle}</span>
-                  <div className="flex items-center gap-1">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab?.('home')}
+                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                    title="Bosh sahifa (Home)"
+                  >
+                    <Home className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="text"
+                    value={projectTitle}
+                    onChange={(e) => setProjectTitle(e.target.value)}
+                    aria-label="Loyiha nomi"
+                    placeholder="Loyiha nomi..."
+                    className={`min-w-0 flex-1 max-w-[200px] px-2.5 py-1 rounded-lg border text-xs font-extrabold ${inputCls}`}
+                  />
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={handleUndo}
@@ -2395,7 +3149,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => void handleSaveProjectToCloud()}
@@ -2416,8 +3170,10 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     type="button"
                     onClick={() => setGithubModalOpen(true)}
                     className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    title="GitHubga yuklash"
                   >
                     <Github className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">GitHub</span>
                   </button>
                   <button
                     type="button"
@@ -2791,20 +3547,20 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
-                    <h3 className="text-sm font-extrabold">AI Chatda Interaktiv Test</h3>
+                    <h3 className="text-sm font-extrabold">KITESTAI Orqali Test Yaratish</h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Istalgan fandan hoziroq AI yordamida savollar tuzdirib chatning o&apos;zida yeching.
+                      KITESTAI yordamchisi Test Yaratish bo&apos;limiga kirib ko&apos;z oldingizda savollarni tuzib Testlar bo&apos;limiga saqlaydi.
                     </p>
                     <button
                       type="button"
                       onClick={() =>
                         void handleSendChat(
-                          "Informatika va Matematika fanidan 5 ta interaktiv test savoli yaratib ber!"
+                          "Testlar bo'limiga kirib Informatika va Matematika fanidan 5 ta savolli test yaratib ber!"
                         )
                       }
                       className="px-4 py-2 rounded-xl bg-[#4f5bff] text-white text-xs font-bold cursor-pointer"
                     >
-                      Chatda Test Yaratish
+                      Testlar Bo&apos;limida Test Yaratish
                     </button>
                   </div>
                   <div className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>

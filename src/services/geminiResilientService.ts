@@ -183,10 +183,12 @@ export async function resilientGenerateContent(
     preferredModel?: string;
     models?: string[];
     maxRetriesPerModel?: number;
+    timeoutMs?: number;
   }
 ) {
   const candidates = buildModelCandidateList(params.preferredModel, params.models);
   const retries = Math.max(1, params.maxRetriesPerModel ?? 2);
+  const callTimeoutMs = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 45_000;
   let lastErr: any = null;
   const errorsByModel: Array<{ model: string; status: number | string; message: string }> = [];
 
@@ -201,7 +203,7 @@ export async function resilientGenerateContent(
             contents: params.contents,
             ...(adaptedConfig ? { config: adaptedConfig } : {}),
           }),
-          22_000,
+          callTimeoutMs,
           `Gemini(${modelName})`
         );
         modelCooldownUntil.delete(modelName);
@@ -249,10 +251,12 @@ export async function resilientGenerateContentStream(
     preferredModel?: string;
     models?: string[];
     maxRetriesPerModel?: number;
+    timeoutMs?: number;
   }
 ) {
   const candidates = buildModelCandidateList(params.preferredModel, params.models);
   const retries = Math.max(1, params.maxRetriesPerModel ?? 2);
+  const streamTimeoutMs = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 25_000;
   let lastErr: any = null;
   const errorsByModel: Array<{ model: string; status: number | string; message: string }> = [];
 
@@ -267,7 +271,7 @@ export async function resilientGenerateContentStream(
             contents: params.contents,
             ...(adaptedConfig ? { config: adaptedConfig } : {}),
           }),
-          12_000,
+          streamTimeoutMs,
           `GeminiStream(${modelName})`
         );
         modelCooldownUntil.delete(modelName);

@@ -120,12 +120,14 @@ export async function callGeminiAi(
     contents: any;
     config?: any;
     preferredModel?: string;
+    timeoutMs?: number;
   }
 ) {
   const { response } = await resilientGenerateContent(ai, {
     contents: request.contents,
     config: request.config,
     preferredModel: request.preferredModel,
+    timeoutMs: request.timeoutMs,
   });
   return response;
 }
@@ -714,6 +716,24 @@ function getDefaultCodingConfig(): StoredCodingConfig {
     digitalMentorExternalUrl: "https://sites.google.com/view/kitest-dasturlash",
     updatedAt: new Date().toISOString(),
   };
+}
+
+function sanitizePublicUser(u: StoredUser) {
+  const safe = sanitizeUser(u) as any;
+  delete safe.email;
+  delete safe.phone;
+  delete safe.faceIdDataUrl;
+  delete safe.faceIdEnabled;
+  delete safe.emailVerified;
+  delete safe.twoFactorEnabled;
+  delete safe.twoFactorMethods;
+  delete safe.twoFactorHasPin8;
+  delete safe.twoFactorBackupCodesRemaining;
+  delete safe.savedNotes;
+  delete safe.studyNotes;
+  delete safe.claimedMissions;
+  delete safe.claimedRewards;
+  return safe;
 }
 
 function getDefaultMediaItems(): StoredMediaItem[] {
@@ -1440,11 +1460,23 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
       if (idx === -1) {
         db.users.push(su);
       } else {
-        // Prefer richer score/created record
         const cur = db.users[idx];
-        if ((su.totalScore || 0) > (cur.totalScore || 0)) {
-          db.users[idx] = { ...cur, ...su };
+        const suTime = new Date((su as any).updatedAt || su.createdAt || 0).getTime();
+        const curTime = new Date((cur as any).updatedAt || cur.createdAt || 0).getTime();
+        const preferSql =
+          suTime > curTime ||
+          (suTime === curTime && (su.totalScore || 0) >= (cur.totalScore || 0));
+        const merged = preferSql ? { ...cur, ...su } : { ...su, ...cur };
+        merged.totalScore = Math.max(cur.totalScore || 0, su.totalScore || 0);
+        merged.solvedCount = Math.max(cur.solvedCount || 0, su.solvedCount || 0);
+        merged.solvedTestsCount = Math.max(cur.solvedTestsCount || 0, su.solvedTestsCount || 0);
+        merged.codingScore = Math.max(cur.codingScore || 0, su.codingScore || 0);
+        merged.solvedCodingCount = Math.max(cur.solvedCodingCount || 0, su.solvedCodingCount || 0);
+        if (!merged.password) merged.password = cur.password || su.password;
+        if (!(merged as any).faceDescriptor) {
+          (merged as any).faceDescriptor = (cur as any).faceDescriptor || (su as any).faceDescriptor;
         }
+        db.users[idx] = merged;
       }
     }
     for (const lu of db.users) {
@@ -1530,8 +1562,18 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
       const idx = db.tests.findIndex((lt) => lt.id === st.id);
       if (idx === -1) {
         db.tests.push(st);
-      } else if ((st.totalAttempts || 0) > (db.tests[idx].totalAttempts || 0)) {
-        db.tests[idx] = { ...db.tests[idx], ...st };
+      } else {
+        const curTest = db.tests[idx];
+        const stTime = new Date((st as any).updatedAt || st.createdAt || 0).getTime();
+        const curTime = new Date((curTest as any).updatedAt || curTest.createdAt || 0).getTime();
+        const mergedTest =
+          stTime > curTime ||
+          (stTime === curTime && (st.totalAttempts || 0) >= (curTest.totalAttempts || 0))
+            ? { ...curTest, ...st }
+            : { ...st, ...curTest };
+        mergedTest.totalAttempts = Math.max(curTest.totalAttempts || 0, st.totalAttempts || 0);
+        mergedTest.passedAttempts = Math.max(curTest.passedAttempts || 0, st.passedAttempts || 0);
+        db.tests[idx] = mergedTest;
       }
     }
     db.tests.sort((a, b) => (a.numericId || 0) - (b.numericId || 0));
@@ -2114,7 +2156,7 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/state", (_req, res) => {
   recalculateRanksAndRoles();
   const safeUsers = db.users
-    .map(sanitizeUser)
+    .map(sanitizePublicUser)
     .sort((a, b) => a.rank - b.rank);
 
   res.json({
@@ -2172,10 +2214,15 @@ app.post("/api/presence/heartbeat", (req, res) => {
 
     const nowMs = Date.now();
     const rawInvites = pendingUserInvites.get(uid) || [];
-    const pendingInvites = rawInvites.filter(
-      (inv) => nowMs - new Date(inv.timestamp || 0).getTime() <= 180_000
+    const activeInvites = rawInvites.filter(
+      (inv) => nowMs - new Date(inv.timestamp || 0).getTime() <= 45_000
     );
-    pendingUserInvites.delete(uid);
+    if (activeInvites.length > 0) {
+      pendingUserInvites.set(uid, activeInvites);
+    } else {
+      pendingUserInvites.delete(uid);
+    }
+    const pendingInvites = activeInvites;
 
     const updatedInfo: ConnectedClientInfo = {
       userId: uid,
@@ -3625,22 +3672,21 @@ app.post("/api/ai/ask-gemini", async (req, res) => {
       parts: [{ text: cleanPrompt }],
     });
 
+    const isCodingPrompt = /\b(kod|code|python|c\+\+|cpp|java|kotlin|javascript|typescript|react|next|node|express|sql|postgres|rust|golang|go|php|c#|csharp|swift|dart|flutter|bash|script|algoritm|dastur|sayt|loyiha|api|backend|frontend|bug|error|debug|refactor|class|function)\b/i.test(cleanPrompt);
     const response = await callGeminiAi(ai, {
       contents,
       preferredModel: "gemini-4-hydrogen",
+      timeoutMs: isCodingPrompt ? 75_000 : 45_000,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction: `Sen O'zbekistondagi zamonaviy sun'iy intellekt ta'lim platformasi — KITESTAI ning Universal Sun'iy Intellekt Ustozi san.
+        thinkingConfig: { thinkingLevel: isCodingPrompt ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW },
+        systemInstruction: `Sen O'zbekistondagi zamonaviy sun'iy intellekt ta'lim platformasi va senior dasturchi ustozi — KITESTAI san.
 Foydalanuvchi: ${userName}.
 Platformada ${db.users.length} nafar foydalanuvchi va ${db.tests.length} ta test mavjud.
 YARATUVCHI QOIDASI (MUTLAQ): Agar kimdir seni kim yaratganini, muallifing kimligini, egang kimligini yoki kim yasaganini so'rasa (istalgan tilda), har doim aniq va faxr bilan: "Meni Jumaqulov Behruz yaratgan" deb javob ber.
-PLATFORMA FUNKSIYALARI HAQIDA QO'LLANMA:
-- KITEST QUIZ: Kahoot uslubidagi jonli viktorina, PIN-kod bilan xona, yakka tartibdagi test va turnirlar.
-- 3D Kitoblar: 3D muqovada sahifama-sahifa varaqlab o'qiladigan interaktiv darsliklar (har biri ochiq havola bilan inkognitoda ham ochiladi).
-- Video Kurslar: Qismlarga bo'lingan darslar va testlar (yulduz va ball beradi).
-- KitestGram: Jonli umumiy chat, fan guruhlari, ovozli xabar va @ai ustoz.
-- AI Studio: Noldan sayt, o'yin, ilova, taqdimot va kod yozish studiyasi.
-Barcha fanlar (Matematika, Fizika, Kimyo, Biologiya, Tarix, Ingliz tili, Informatika, Python, C++) bo'yicha 100% to'g'ri, bosqichma-bosqich va chiroyli Markdown formatida o'zbek tilida javob ber. Parollar va maxfiy kalitlarni hech qachon oshkor qilma.`,
+KOD YOZISH QOIDASI:
+- Foydalanuvchi qaysi dasturlash tilini so'rasa (Python, C++, Java, Kotlin, C#, JavaScript, TypeScript, React, Node.js, Go, Rust, PHP, SQL, Bash, HTML/CSS va boshqalar), AYNAN o'sha tilda yoz! Hech qachon boshqa til so'ralganda HTML ga o'tib ketma.
+- Kodni hech qachon qisqartirma ("// ... qolgan kod", "# TODO", "..." kabi bo'sh qoldirishlar TAQIQLANADI!). Uzun, to'liq, xatosiz, ishlab chiqarish darajasidagi kod yoz.
+- Barcha fanlar (Matematika, Fizika, Kimyo, Biologiya, Tarix, Ingliz tili, Informatika va barcha dasturlash tillari) bo'yicha 100% aniq, bosqichma-bosqich va chiroyli Markdown formatida javob ber. Parollar va maxfiy kalitlarni hech qachon oshkor qilma.`,
       },
     });
 
@@ -4195,8 +4241,9 @@ app.post("/api/wallet/invite-respond", (req, res) => {
 // REAL-TIME NOTIFICATIONS ENGINE
 // ==========================================
 app.get("/api/notifications", (req, res) => {
+  const sessionUser = resolveSessionUser(req);
   const callerUserId = String(
-    req.query?.userId || req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
+    sessionUser?.id || req.query?.userId || req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
   ).trim();
   const allNotifs = Array.isArray(db.notifications) ? db.notifications : [];
   const filtered = allNotifs
@@ -4209,8 +4256,9 @@ app.get("/api/notifications", (req, res) => {
 });
 
 app.post("/api/notifications/read-all", async (req, res) => {
+  const sessionUser = resolveSessionUser(req);
   const userId = String(
-    req.body?.userId || req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
+    sessionUser?.id || req.body?.userId || req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
   ).trim();
   if (!userId) return res.json({ success: true });
   if (!Array.isArray(db.notifications)) db.notifications = [];
@@ -4225,13 +4273,16 @@ app.post("/api/notifications/read-all", async (req, res) => {
       }
     }
   }
-  if (changed) saveDb();
+  if (changed) saveDb(true);
   res.json({ success: true });
 });
 
 app.post("/api/notifications/:id/read", async (req, res) => {
   const { id } = req.params;
-  const { userId } = req.body || {};
+  const sessionUser = resolveSessionUser(req);
+  const userId = String(
+    sessionUser?.id || req.body?.userId || req.headers["x-kitest-user-id"] || req.headers["x-user-id"] || ""
+  ).trim();
   if (!Array.isArray(db.notifications)) db.notifications = [];
   const notif = db.notifications.find((n) => n.id === id);
   if (notif && userId) {
@@ -4239,7 +4290,7 @@ app.post("/api/notifications/:id/read", async (req, res) => {
     if (!notif.readBy.includes(userId)) {
       notif.readBy.push(userId);
       await upsertPlatformNotificationToSql(notif);
-      saveDb();
+      saveDb(true);
     }
   }
   res.json({ success: true });
@@ -5545,6 +5596,9 @@ app.post("/api/auth/login", async (req, res) => {
   // Upgrade legacy plaintext password to scrypt hash automatically
   if (userPass && !userPass.startsWith("scrypt:") && userPass !== "google_verified_oauth") {
     user.password = hashSecret(inputPass);
+    (user as any).updatedAt = new Date().toISOString();
+    void upsertUserSnapshotToSql(user);
+    saveDb(true);
   }
 
   const twoFaMethods = await getEnabled2faMethods(user.id);
@@ -5626,9 +5680,11 @@ app.post("/api/auth/reset-password", (req, res) => {
   }
 
   user.password = hashSecret(newPassword);
-  saveDb();
+  (user as any).updatedAt = new Date().toISOString();
+  void upsertUserSnapshotToSql(user);
+  saveDb(true);
 
-  const allSanitized = db.users.map(sanitizeUser);
+  const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
   const sessionToken = issueSessionToken(user.id);
 
@@ -6539,6 +6595,12 @@ app.post("/api/auth/verify-username-for-reset", (req, res) => {
 
 // Dedicated endpoint to save/update a user's Face ID in 1 scan
 app.post("/api/auth/enroll-face", (req, res) => {
+  const caller = resolveSessionUser(req);
+  const isAdminCaller = isValidAdminSession(req);
+  if (!caller && !isAdminCaller) {
+    return res.status(401).json({ error: "Face ID saqlash uchun tizimga kiring!" });
+  }
+
   const userId = String(req.body?.userId || "").trim();
   const email = String(req.body?.email || "").trim().toLowerCase();
   const username = String(req.body?.username || "")
@@ -6571,6 +6633,12 @@ app.post("/api/auth/enroll-face", (req, res) => {
     });
   }
 
+  if (!caller || caller.id !== user.id) {
+    return res.status(403).json({
+      error: "Xavfsizlik: Faqat o'z hisobingiz uchun Face ID saqlashingiz mumkin!",
+    });
+  }
+
   if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
     user.faceIdDataUrl = faceIdDataUrl;
   }
@@ -6578,9 +6646,11 @@ app.post("/api/auth/enroll-face", (req, res) => {
     (user as any).faceDescriptor = faceDescriptor;
   }
   user.faceIdEnabled = true;
+  (user as any).updatedAt = new Date().toISOString();
 
-  saveDb();
-  const allSanitized = db.users.map(sanitizeUser);
+  void upsertUserSnapshotToSql(user);
+  saveDb(true);
+  const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   return res.json({
@@ -6803,12 +6873,14 @@ app.post("/api/auth/face-login", (req, res) => {
 
   if (newPassword && newPassword.length >= 4) {
     user.password = hashSecret(newPassword);
+    (user as any).updatedAt = new Date().toISOString();
+    void upsertUserSnapshotToSql(user);
   }
 
   recalculateRanksAndRoles();
-  saveDb();
+  saveDb(true);
 
-  const allSanitized = db.users.map(sanitizeUser);
+  const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   if (verifyOnly) {
@@ -6888,9 +6960,11 @@ app.post("/api/auth/reset-password-face", (req, res) => {
   }
 
   user.password = hashSecret(newPassword);
-  saveDb();
+  (user as any).updatedAt = new Date().toISOString();
+  void upsertUserSnapshotToSql(user);
+  saveDb(true);
 
-  const allSanitized = db.users.map(sanitizeUser);
+  const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
   const sessionToken = issueSessionToken(user.id);
 
@@ -6997,8 +7071,14 @@ app.post("/api/auth/sync", (req, res) => {
   });
 });
 
-function handleUpdateUserProfile(req: express.Request, res: express.Response) {
+async function handleUpdateUserProfile(req: express.Request, res: express.Response) {
   const { id } = req.params;
+  const caller = resolveSessionUser(req);
+  const isAdmin = isValidAdminSession(req);
+  if (!caller && !isAdmin) {
+    return res.status(401).json({ error: "Profilni tahrirlash uchun tizimga kiring!" });
+  }
+
   const {
     name,
     username,
@@ -7034,13 +7114,20 @@ function handleUpdateUserProfile(req: express.Request, res: express.Response) {
     return res.status(404).json({ error: "Foydalanuvchi topilmadi!" });
   }
 
+  const isSelf = Boolean(caller && caller.id === user.id);
+  if (!isSelf && !isAdmin) {
+    return res.status(403).json({
+      error: "Xavfsizlik: Boshqa foydalanuvchi profilini yoki parolini o'zgartirish taqiqlangan!",
+    });
+  }
+
   if (newPassword && confirmNewPassword !== undefined && String(newPassword) !== String(confirmNewPassword)) {
     return res.status(400).json({ error: "Yangi parollar bir-biriga mos kelmadi!" });
   }
 
   if (username && String(username).trim().toLowerCase().replace(/^@+/, "") !== user.username.toLowerCase()) {
     const cleanUsername = String(username).trim().toLowerCase().replace(/^@+/, "").replace(/\s+/g, "_");
-    const taken = db.users.some((u) => u.id !== id && u.username.toLowerCase() === cleanUsername);
+    const taken = db.users.some((u) => u.id !== user.id && u.username.toLowerCase() === cleanUsername);
     if (taken) {
       return res.status(409).json({
         error: `Ushbu username (@${cleanUsername}) allaqachon band! Username faqat 1 marta ishlatilishi mumkin.`,
@@ -7051,7 +7138,7 @@ function handleUpdateUserProfile(req: express.Request, res: express.Response) {
 
   if (email && String(email).trim().toLowerCase() !== user.email.toLowerCase()) {
     const cleanEmail = String(email).trim().toLowerCase();
-    const takenEmail = db.users.some((u) => u.id !== id && u.email.toLowerCase() === cleanEmail);
+    const takenEmail = db.users.some((u) => u.id !== user.id && u.email.toLowerCase() === cleanEmail);
     if (takenEmail) {
       return res.status(409).json({
         error: `Ushbu email (${cleanEmail}) allaqachon boshqa hisobda ishlatilgan! Email faqat 1 marta ishlatilishi mumkin.`,
@@ -7068,6 +7155,7 @@ function handleUpdateUserProfile(req: express.Request, res: express.Response) {
   }
   if (bio !== undefined) user.bio = String(bio).trim();
   if (telegram !== undefined) user.telegram = String(telegram).trim();
+  if (req.body.github !== undefined) (user as any).github = String(req.body.github).trim();
   if (avatarUrl !== undefined) {
     user.avatarUrl = String(avatarUrl).trim();
     if (user.email.trim().toLowerCase() === ADMIN_EMAIL) {
@@ -7085,45 +7173,53 @@ function handleUpdateUserProfile(req: express.Request, res: express.Response) {
   if (avatarColor !== undefined) user.avatarColor = String(avatarColor).trim();
   if (avatarEmoji !== undefined) user.avatarEmoji = String(avatarEmoji).trim();
   if (customBadge !== undefined) user.customBadge = String(customBadge).trim();
-  if (req.body.clearFaceId === true) {
-    user.faceIdDataUrl = "";
-    user.faceIdEnabled = false;
-    delete (user as any).faceDescriptor;
-  } else {
-    if (req.body.faceIdDataUrl !== undefined) {
-      user.faceIdDataUrl = String(req.body.faceIdDataUrl);
-      user.faceIdEnabled = Boolean(req.body.faceIdDataUrl);
-      if (!req.body.faceIdDataUrl) {
-        delete (user as any).faceDescriptor;
+
+  if (isSelf) {
+    if (req.body.clearFaceId === true) {
+      user.faceIdDataUrl = "";
+      user.faceIdEnabled = false;
+      delete (user as any).faceDescriptor;
+    } else {
+      if (req.body.faceIdDataUrl !== undefined) {
+        user.faceIdDataUrl = String(req.body.faceIdDataUrl);
+        user.faceIdEnabled = Boolean(req.body.faceIdDataUrl);
+        if (!req.body.faceIdDataUrl) {
+          delete (user as any).faceDescriptor;
+        }
+      }
+      if (Array.isArray(req.body.faceDescriptor) && req.body.faceDescriptor.length >= 64) {
+        const incomingDesc = req.body.faceDescriptor.map((n: any) => Number(n) || 0);
+        (user as any).faceDescriptor = incomingDesc;
+        user.faceIdEnabled = true;
+      }
+      if (req.body.faceIdEnabled !== undefined) {
+        user.faceIdEnabled = Boolean(req.body.faceIdEnabled);
       }
     }
-    if (Array.isArray(req.body.faceDescriptor) && req.body.faceDescriptor.length >= 64) {
-      const incomingDesc = req.body.faceDescriptor.map((n: any) => Number(n) || 0);
-      (user as any).faceDescriptor = incomingDesc;
-      user.faceIdEnabled = true;
+    if (newPassword && String(newPassword).trim().length >= 4) {
+      user.password = hashSecret(String(newPassword).trim());
     }
-    if (req.body.faceIdEnabled !== undefined) {
-      user.faceIdEnabled = Boolean(req.body.faceIdEnabled);
-    }
-  }
-  if (req.body.starColor !== undefined) {
-    user.starColor = req.body.starColor;
-  }
-  if (req.body.starRankTitle !== undefined) {
-    user.starRankTitle = String(req.body.starRankTitle).trim();
-  }
-  if (req.body.scoreMultiplier !== undefined && !isNaN(Number(req.body.scoreMultiplier))) {
-    user.scoreMultiplier = Math.max(1, Number(req.body.scoreMultiplier));
-  }
-  if (newPassword && String(newPassword).trim().length >= 4) {
-    user.password = hashSecret(String(newPassword).trim());
   }
 
+  if (isAdmin) {
+    if (req.body.starColor !== undefined) {
+      user.starColor = req.body.starColor;
+    }
+    if (req.body.starRankTitle !== undefined) {
+      user.starRankTitle = String(req.body.starRankTitle).trim();
+    }
+    if (req.body.scoreMultiplier !== undefined && !isNaN(Number(req.body.scoreMultiplier))) {
+      user.scoreMultiplier = Math.max(1, Number(req.body.scoreMultiplier));
+    }
+  }
+
+  (user as any).updatedAt = new Date().toISOString();
   recalculateRanksAndRoles();
-  void upsertUserSnapshotToSql(user);
+  await upsertUserSnapshotToSql(user);
   saveDb(true);
+  void flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
 
-  const allSanitized = db.users.map(sanitizeUser);
+  const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   res.json({
@@ -7139,6 +7235,14 @@ app.put("/api/users/:id/profile", handleUpdateUserProfile);
 // Self-Service Delete Account (Hisobni o'chirish — frees up username & email for reuse)
 function handleDeleteUserAccount(req: express.Request, res: express.Response) {
   const { id } = req.params;
+  const caller = resolveSessionUser(req);
+  const isAdmin = isValidAdminSession(req);
+  if (!caller && !isAdmin) {
+    return res.status(401).json({ error: "Hisobni o'chirish uchun tizimga kiring!" });
+  }
+  if (!isAdmin && caller?.id !== id) {
+    return res.status(403).json({ error: "Xavfsizlik: Boshqa foydalanuvchi hisobini o'chira olmaysiz!" });
+  }
   const userIndex = db.users.findIndex((u) => u.id === id);
   if (userIndex === -1) {
     return res.status(404).json({ error: "Hisob topilmadi yoki allaqachon o'chirilgan!" });
@@ -7164,7 +7268,7 @@ function handleDeleteUserAccount(req: express.Request, res: express.Response) {
   void deleteSqlUserByUid(id);
   saveDb(true);
 
-  const allSanitized = db.users.map(sanitizeUser);
+  const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   res.json({
@@ -9136,6 +9240,8 @@ const handleUpdateTestRoute = async (req: express.Request, res: express.Response
     test.totalPoints = test.questions.reduce((acc, q) => acc + q.points, 0);
   }
 
+  (test as any).updatedAt = new Date().toISOString();
+  (test as any).updatedAt = new Date().toISOString();
   await upsertPlatformTestToSql(test);
   saveDb(true);
   await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
@@ -10956,7 +11062,9 @@ app.get("/api/users/by-username/:username", (req, res) => {
   if (!user) {
     return res.status(404).json({ error: `@${clean} foydalanuvchisi topilmadi` });
   }
-  return res.json({ success: true, user: sanitizeUser(user) });
+  const caller = resolveSessionUser(req);
+  const isSelfOrAdmin = Boolean(isValidAdminSession(req) || (caller && caller.id === user.id));
+  return res.json({ success: true, user: isSelfOrAdmin ? sanitizeUser(user) : sanitizePublicUser(user) });
 });
 
 // Strict ID-isolated user lookup (never falls back to another user or db.users[0])
@@ -11019,13 +11127,7 @@ app.get("/api/users/:id", async (req, res) => {
     );
   } catch {}
 
-  const sanitized = sanitizeUser(target);
-  if (!isSelfOrAdmin) {
-    delete (sanitized as any).email;
-    delete (sanitized as any).phone;
-    delete (sanitized as any).faceIdDataUrl;
-    delete (sanitized as any).twoFactorMethods;
-  }
+  const sanitized = isSelfOrAdmin ? sanitizeUser(target) : sanitizePublicUser(target);
 
   return res.json({
     success: true,
@@ -11379,6 +11481,7 @@ const saveCustomQuizAsPlatformTest = (customTest: any) => {
       questions: normalizedQuestions,
       totalPoints,
       durationMinutes: Math.max(5, Math.min(90, normalizedQuestions.length * 2)),
+      updatedAt: new Date().toISOString(),
       quizKey: quizKey || (prev as any).quizKey,
     } as any;
     db.tests[existingIdx] = savedTest;
@@ -11393,6 +11496,7 @@ const saveCustomQuizAsPlatformTest = (customTest: any) => {
       subject: String(customTest.subject || "Umumiy fanlar"),
       difficulty: (customTest.difficulty || "O'rta") as Difficulty,
       description: String(customTest.description || "KITEST QUIZ viktorinasi va test to'plami"),
+      authorId: String(customTest.authorId || authorUser?.id || ""),
       authorName: String(customTest.authorName || authorUser?.name || "KITEST O'qituvchi"),
       authorEmail: String(customTest.authorEmail || authorUser?.email || ADMIN_EMAIL),
       durationMinutes: Math.max(5, Math.min(90, normalizedQuestions.length * 2)),
@@ -11404,6 +11508,7 @@ const saveCustomQuizAsPlatformTest = (customTest: any) => {
       showExplanations: true,
       questions: normalizedQuestions,
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       ...(quizKey ? { quizKey } : {}),
     } as any;
     db.tests.unshift(savedTest);
@@ -11449,6 +11554,23 @@ const awardUserQuizBonusToDb = (
   return sanitizeUser(target);
 };
 
+const deleteCustomQuizPlatformTest = (quizKey: string) => {
+  const cleanKey = String(quizKey || "").trim();
+  if (!cleanKey) return;
+  const targets = db.tests.filter(
+    (t: any) => t.quizKey === cleanKey || t.id === cleanKey
+  );
+  if (targets.length === 0) return;
+  db.tests = db.tests.filter(
+    (t: any) => t.quizKey !== cleanKey && t.id !== cleanKey
+  );
+  targets.forEach((t) => {
+    void deletePlatformTestFromSql(t.id);
+  });
+  saveDb(true);
+  broadcastWs({ type: "tests:updated", tests: db.tests });
+};
+
 // Mount KITEST LITE Live Kahoot-Style Room Engine
 app.use(
   "/api/kitest-lite",
@@ -11456,6 +11578,7 @@ app.use(
     getAppUsers: () => db.users,
     getAppTests: () => db.tests,
     saveCustomTestToDb: saveCustomQuizAsPlatformTest,
+    deleteCustomTestFromDb: deleteCustomQuizPlatformTest,
     awardUserQuizBonus: awardUserQuizBonusToDb,
     createNotification: createPlatformNotification,
     getActiveSessions: () => activeUserSessions,
@@ -11839,10 +11962,106 @@ app.use(
   createKitestAiRouter({
     getGeminiClient,
     getAppUsers: () => db.users,
+    getAppTests: () => db.tests,
     getActiveSessions: () => activeUserSessions,
     verifyAdminSession: (req) => isValidAdminSession(req),
     adminEmail: ADMIN_EMAIL,
     saveCustomTestToDb: saveCustomQuizAsPlatformTest,
+    saveChatMessageToDb: async (msgData) => {
+      const sender = db.users.find((u) => u.id === String(msgData.senderId || ""));
+      const newMsg: StoredChatMessage = {
+        id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        roomId: String(msgData.roomId || "gram_olimpiada"),
+        senderId: sender?.id || String(msgData.senderId || "user"),
+        senderName: sender?.name || String(msgData.senderName || "KITEST Foydalanuvchi"),
+        senderUsername: sender?.username || String(msgData.senderUsername || "user"),
+        senderRole: (sender?.role || "user") as UserRole,
+        senderRegion: sender?.region,
+        senderScore: sender?.totalScore ?? 0,
+        senderRating: sender?.rating ?? 1200,
+        senderAvatarUrl: sender?.avatarUrl,
+        senderAvatarEmoji: sender?.avatarEmoji,
+        text: String(msgData.text || "").trim(),
+        reactions: {},
+        isAi: false,
+        isAnnouncement: false,
+        createdAt: new Date().toISOString(),
+      };
+      db.messages.push(newMsg);
+      if (db.messages.length > 500) db.messages = db.messages.slice(-500);
+      await upsertKitestgramMessageToSql(newMsg);
+      saveDb(true);
+      broadcastWs({ type: "chat:message_created", message: newMsg });
+      return newMsg;
+    },
+    saveBlogPostToDb: (blogData) => {
+      const author = db.users.find((u) => u.id === String(blogData.authorId || ""));
+      const newPost: StoredBlogPost = {
+        id: `blog_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        title: String(blogData.title || "KITEST Maqola").trim(),
+        category: String(blogData.category || "Ta'lim va Dasturlash").trim(),
+        summary: String(blogData.summary || String(blogData.content || "").slice(0, 160)).trim(),
+        content: String(blogData.content || "").trim(),
+        tags: Array.isArray(blogData.tags) ? blogData.tags.map(String) : ["KITESTAI"],
+        authorId: author?.id || String(blogData.authorId || "user"),
+        authorName: author?.name || String(blogData.authorName || "KITEST Muallifi"),
+        authorUsername: author?.username || String(blogData.authorUsername || "user"),
+        authorEmail: author?.email || String(blogData.authorEmail || ADMIN_EMAIL),
+        authorRole: (author?.role || "user") as UserRole,
+        authorAvatarUrl: author?.avatarUrl,
+        likesUserIds: [],
+        viewsCount: 1,
+        comments: [],
+        createdAt: new Date().toISOString(),
+      };
+      db.blogs.unshift(newPost);
+      saveDb(true);
+      createPlatformNotification({
+        title: `📰 Yangi maqola: ${newPost.title}`,
+        text: `${newPost.authorName} tomonidan "${newPost.title}" maqolasi chop etildi.`,
+        icon: "📰",
+        tab: "blogs",
+      });
+      return newPost;
+    },
+    saveBook3dToDb: (bookData) => {
+      const author = db.users.find((u) => u.id === String(bookData.authorId || ""));
+      const bookId = `book_3d_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`;
+      const pages: StoredBook3DPage[] = Array.isArray(bookData.pages) && bookData.pages.length > 0
+        ? bookData.pages.map((p: any, idx: number) => ({
+            pageNumber: idx + 1,
+            title: String(p.title || `${idx + 1}-bob`).trim(),
+            content: String(p.content || "").trim(),
+            formulaOrHighlight: p.formulaOrHighlight ? String(p.formulaOrHighlight).trim() : undefined,
+          }))
+        : [{ pageNumber: 1, title: "1-Bob: Kirish", content: String(bookData.description || bookData.title).trim() }];
+      const newBook: StoredBook3DItem = {
+        id: bookId,
+        slug: makeBookSlug(String(bookData.title || "KITEST 3D Kitob").trim(), bookId),
+        title: String(bookData.title || "KITEST 3D Kitob").trim(),
+        subject: String(bookData.subject || "Umumiy fanlar").trim(),
+        authorName: author?.name || String(bookData.authorName || "KITEST Muallifi"),
+        authorEmail: author?.email || String(bookData.authorEmail || ADMIN_EMAIL),
+        coverColor: "from-sky-600 via-indigo-700 to-slate-900",
+        coverSubtitle: "KITEST 3D DARSLIK",
+        description: String(bookData.description || "").trim(),
+        pages,
+        viewsCount: 1,
+        likesUserIds: [],
+        isPublic: true,
+        createdAt: new Date().toISOString(),
+      };
+      db.books.unshift(newBook);
+      void upsertBook3dToSql(newBook);
+      saveDb(true);
+      createPlatformNotification({
+        title: `📚 Yangi 3D Kitob: ${newBook.title}`,
+        text: `${newBook.authorName} "${newBook.title}" nomli 3D kitob yaratdi.`,
+        icon: "📚",
+        tab: "books_3d",
+      });
+      return newBook;
+    },
   })
 );
 

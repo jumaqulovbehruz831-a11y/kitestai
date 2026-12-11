@@ -2,7 +2,6 @@ import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User, QuizQuestion, TestItem, Difficulty, ADMIN_EMAIL } from '../types';
 import { KitestEmblem, playKitestSound } from './KitestEmblem';
-import { KitestAiAvatar, KitestAiEmblemMark } from './KitestAiEmblem';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
 import aiWorkspaceImg from '../assets/images/mohirdev_ai_workspace_1795275930710.jpg';
 import {
@@ -16,10 +15,7 @@ import {
   ArrowDown,
   AlertCircle,
   FileText,
-  Sparkles,
   Copy,
-  Loader2,
-  Wand2,
   Layers,
   Eye,
   Image as ImageIcon,
@@ -33,6 +29,8 @@ interface TelegramQuizBuilderProps {
   isAdminUnlocked?: boolean;
   adminPasscode?: string;
   soundEnabled?: boolean;
+  aiLiveDraft?: { test: TestItem; nonce: number } | null;
+  onAiLiveDraftComplete?: (test: TestItem) => void;
   onTestCreated: (newTest: TestItem) => void;
   onCancel: () => void;
 }
@@ -79,6 +77,8 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
   isAdminUnlocked = false,
   adminPasscode = '',
   soundEnabled = true,
+  aiLiveDraft = null,
+  onAiLiveDraftComplete,
   onTestCreated,
   onCancel,
 }) => {
@@ -98,12 +98,6 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
     createEmptyQuestionCard(1),
   ]);
 
-  // AI Question Generator state
-  const [aiTopic, setAiTopic] = useState('');
-  const [aiCount, setAiCount] = useState<number>(3);
-  const [isAiGeneratingBulk, setIsAiGeneratingBulk] = useState(false);
-  const [aiLoadingCardId, setAiLoadingCardId] = useState<string | null>(null);
-
   // Smart Bulk Text Parser state
   const [showBulkParser, setShowBulkParser] = useState(false);
   const [bulkText, setBulkText] = useState('');
@@ -116,18 +110,116 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [aiBuildStatus, setAiBuildStatus] = useState<{
+    active: boolean;
+    stepLabel: string;
+    progress: number;
+    total: number;
+    completed: boolean;
+  } | null>(null);
 
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Keyin hamma ham test yarata olmasin: faqat Admin, Creator, ruxsat olganlar yoki VIP Premium
+  // Live step-by-step AI demonstration when KITESTAI enters Test Yaratish
+  React.useEffect(() => {
+    if (!aiLiveDraft?.test) return;
+    let cancelled = false;
+    const t = aiLiveDraft.test;
+    const rawQs = Array.isArray(t.questions) ? t.questions : [];
+    const total = rawQs.length;
+
+    setError('');
+    setSuccessNotice('');
+    setTitle(t.title || '');
+    setSubject(t.subject || SUBJECT_LIST[0]);
+    setDifficulty(t.difficulty || "O'rta");
+    setDescription(t.description || '');
+    setDurationMinutes(t.durationMinutes || 20);
+    setDefaultQuestionPoints(rawQs[0]?.points || 10);
+    setQuestionCards([]);
+    setAiBuildStatus({
+      active: true,
+      stepLabel: `KITESTAI Test Yaratish bo'limiga kirdi — "${t.title}" tuzilmoqda...`,
+      progress: 0,
+      total,
+      completed: false,
+    });
+
+    const timers: number[] = [];
+    rawQs.forEach((q, idx) => {
+      const tid = window.setTimeout(() => {
+        if (cancelled) return;
+        const card: DraftQuestionCard = {
+          id: q.id || `q_ai_live_${idx}_${Date.now()}`,
+          text: q.text || '',
+          showCodeField: Boolean(q.codeSnippet),
+          codeSnippet: q.codeSnippet || '',
+          imageUrl: q.imageUrl,
+          options:
+            Array.isArray(q.options) && q.options.length >= 2
+              ? [...q.options]
+              : ['Variant A', 'Variant B', 'Variant C', 'Variant D'],
+          correctOptionIndex: Math.max(0, Number(q.correctOptionIndex) || 0),
+          explanation: q.explanation || '',
+          points: q.points || 10,
+        };
+        setQuestionCards((prev) => [...prev, card]);
+        setActivePreviewIdx(idx);
+        setPreviewSelectedOption(card.correctOptionIndex);
+        setAiBuildStatus({
+          active: true,
+          stepLabel: `KITESTAI ${idx + 1}-savolni yozmoqda (${idx + 1} / ${total})...`,
+          progress: idx + 1,
+          total,
+          completed: false,
+        });
+        playKitestSound('click', soundEnabled);
+        window.setTimeout(() => {
+          const el = cardRefs.current[card.id];
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 50);
+      }, 360 * (idx + 1));
+      timers.push(tid);
+    });
+
+    const doneTid = window.setTimeout(() => {
+      if (cancelled) return;
+      playKitestSound('finish', soundEnabled);
+      setAiBuildStatus({
+        active: true,
+        stepLabel: `Tayyor! "${t.title}" (${total} ta savol) bazaga saqlandi va Testlar bo'limiga joylandi.`,
+        progress: total,
+        total,
+        completed: true,
+      });
+      setSuccessNotice(
+        `KITESTAI "${t.title}" testini yaratib Testlar bo'limiga saqladi (${total} ta savol).`
+      );
+      const navTid = window.setTimeout(() => {
+        if (!cancelled) {
+          onAiLiveDraftComplete?.(t);
+        }
+      }, 900);
+      timers.push(navTid);
+    }, 360 * (total + 1) + 200);
+    timers.push(doneTid);
+
+    return () => {
+      cancelled = true;
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [aiLiveDraft?.nonce]);
+
+  // Keyin hamma ham test yarata olmasin: faqat Admin, Creator, ruxsat olganlar yoki VIP Premium (yoki AI live demonstration)
   const isAuthorized = Boolean(
-    currentUser &&
-      (currentUser.role === 'admin' ||
-        currentUser.role === 'creator' ||
-        currentUser.permissions?.canCreateTests ||
-        currentUser.isPremium ||
-        isAdminUnlocked ||
-        currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase())
+    aiLiveDraft?.test ||
+      (currentUser &&
+        (currentUser.role === 'admin' ||
+          currentUser.role === 'creator' ||
+          currentUser.permissions?.canCreateTests ||
+          currentUser.isPremium ||
+          isAdminUnlocked ||
+          currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()))
   );
 
   const handleDefaultPointsChange = (newPts: number) => {
@@ -207,171 +299,6 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
 
   const updateCard = (idx: number, updater: (card: DraftQuestionCard) => DraftQuestionCard) => {
     setQuestionCards((prev) => prev.map((c, i) => (i === idx ? updater(c) : c)));
-  };
-
-  // AI: Enhance or generate a single question card
-  const handleAiFillSingleCard = async (idx: number) => {
-    const card = questionCards[idx];
-    setError('');
-    setSuccessNotice('');
-    setAiLoadingCardId(card.id);
-
-    try {
-      const res = await fetch('/api/ai/enhance-question', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          questionText: card.text.trim() || aiTopic.trim() || title.trim(),
-          subject,
-          difficulty,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.question) {
-        setError(data.error || "AI savol tuzishda xatolik yuz berdi.");
-        return;
-      }
-
-      const q = data.question;
-      updateCard(idx, (prev) => ({
-        ...prev,
-        text: q.text || prev.text,
-        showCodeField: Boolean(q.codeSnippet),
-        codeSnippet: q.codeSnippet || '',
-        options: Array.isArray(q.options) && q.options.length >= 2 ? q.options : prev.options,
-        correctOptionIndex:
-          typeof q.correctOptionIndex === 'number' ? q.correctOptionIndex : 0,
-        explanation: q.explanation || prev.explanation,
-      }));
-
-      playKitestSound('success', soundEnabled);
-      setActivePreviewIdx(idx);
-      setPreviewSelectedOption(null);
-      setSuccessNotice(
-        `✨ ${idx + 1}-savol Sun'iy Intellekt (AI) yordamida muvaffaqiyatli to'ldirildi!`
-      );
-    } catch {
-      setError("AI serveri bilan bog'lanishda xatolik yuz berdi.");
-    } finally {
-      setAiLoadingCardId(null);
-    }
-  };
-
-  // AI: Read and analyze an attached question image using Multimodal Gemini ("rasmlarni hammasini oʻqi va qur")
-  const handleAiAnalyzeImage = async (cardIdx: number) => {
-    const card = questionCards[cardIdx];
-    if (!card || !card.imageUrl) {
-      setError("Iltimos, avval rasm yuklang yoki rasm URL manzilini kiriting!");
-      return;
-    }
-
-    setAiLoadingCardId(card.id);
-    playKitestSound('click', soundEnabled);
-    try {
-      const res = await fetch('/api/ai/analyze-image-question', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageData: card.imageUrl,
-          subject,
-          difficulty,
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.question) {
-        setError(data.error || "Rasmni o'qishda xatolik yuz berdi.");
-        return;
-      }
-
-      const q = data.question;
-      updateCard(cardIdx, (c) => ({
-        ...c,
-        text: q.text || c.text,
-        codeSnippet: q.codeSnippet || c.codeSnippet,
-        showCodeField: Boolean(q.codeSnippet),
-        options: Array.isArray(q.options) && q.options.length >= 2 ? q.options : c.options,
-        correctOptionIndex:
-          typeof q.correctOptionIndex === 'number' ? q.correctOptionIndex : c.correctOptionIndex,
-        explanation: q.explanation || c.explanation,
-      }));
-
-      playKitestSound('success', soundEnabled);
-      setActivePreviewIdx(cardIdx);
-      setPreviewSelectedOption(null);
-      setSuccessNotice(
-        `📸 Rasmdagi savol, variantlar va yechim AI orqali muvaffaqiyatli o'qildi va joylandi!`
-      );
-    } catch {
-      setError("Rasmni tahlil qilishda server xatoligi yuz berdi.");
-    } finally {
-      setAiLoadingCardId(null);
-    }
-  };
-
-  // AI: Generate multiple questions by topic and append them as sequential cards (1, 2, 3...)
-  const handleAiGenerateBulkQuestions = async () => {
-    setError('');
-    setSuccessNotice('');
-    const topicToUse = aiTopic.trim() || title.trim() || subject;
-
-    setIsAiGeneratingBulk(true);
-    try {
-      const res = await fetch('/api/ai/generate-questions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          subject,
-          topic: topicToUse,
-          difficulty,
-          count: aiCount,
-          defaultPoints: defaultQuestionPoints,
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok || !Array.isArray(data.questions)) {
-        setError(data.error || "AI orqali savollar yaratishda xatolik yuz berdi");
-        return;
-      }
-
-      const newAiCards: DraftQuestionCard[] = data.questions.map((q: QuizQuestion, qIdx: number) => ({
-        id: `q_ai_${Date.now()}_${qIdx}_${Math.random().toString(36).substring(2, 7)}`,
-        text: q.text || '',
-        showCodeField: Boolean(q.codeSnippet),
-        codeSnippet: q.codeSnippet || '',
-        options:
-          Array.isArray(q.options) && q.options.length >= 2
-            ? q.options
-            : ['', '', '', ''],
-        correctOptionIndex:
-          typeof q.correctOptionIndex === 'number' ? q.correctOptionIndex : 0,
-        explanation: q.explanation || '',
-        points: q.points || defaultQuestionPoints,
-      }));
-
-      setQuestionCards((prev) => {
-        // If the first card is completely empty, replace it; otherwise append!
-        const isFirstCardEmpty =
-          prev.length === 1 &&
-          !prev[0].text.trim() &&
-          prev[0].options.every((o) => !o.trim());
-        return isFirstCardEmpty ? newAiCards : [...prev, ...newAiCards];
-      });
-
-      if (!title.trim() && aiTopic.trim()) {
-        setTitle(`${subject}: ${aiTopic.trim()}`);
-      }
-
-      playKitestSound('success', soundEnabled);
-      setSuccessNotice(
-        `✨ Sun'iy Intellekt "${topicToUse}" mavzusida ${newAiCards.length} ta yangi savol tuzib ro'yxatga qo'shdi!`
-      );
-    } catch {
-      setError("AI xizmati bilan bog'lanishda xatolik yuz berdi.");
-    } finally {
-      setIsAiGeneratingBulk(false);
-    }
   };
 
   // Smart Bulk Text Parser
@@ -454,9 +381,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
     setError('');
     setSuccessNotice('');
 
-    const effectiveTitle =
-      title.trim() ||
-      (aiTopic.trim() ? `AI Test: ${aiTopic.trim()}` : `${subject} Testi`);
+    const effectiveTitle = title.trim() || `${subject} Testi`;
     if (!title.trim()) {
       setTitle(effectiveTitle);
     }
@@ -633,10 +558,10 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-800">
         <div className="flex items-center gap-3">
-          <KitestAiAvatar size="lg" variant="squircle" surface="dark" />
+          <KitestEmblem size="lg" />
           <div>
             <div className="text-xs text-sky-400 font-medium flex items-center gap-1.5">
-              <span>Ketma-ket Savollar Konstruktori + Sun'iy Intellekt</span>
+              <span>Ketma-ket Savollar Konstruktori · Kahoot & Test Tayyorlash</span>
               <span>·</span>
               <span>Yaratuvchi: {currentUser?.name}</span>
             </div>
@@ -679,6 +604,42 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
           </motion.button>
         </div>
       </div>
+
+      {aiBuildStatus?.active && (
+        <div
+          className={`mt-5 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            aiBuildStatus.completed
+              ? 'bg-emerald-950/70 border-emerald-500/60 text-emerald-100'
+              : 'bg-indigo-950/80 border-indigo-500/60 text-indigo-100'
+          }`}
+        >
+          <div className="space-y-1">
+            <div className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-2">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  aiBuildStatus.completed ? 'bg-emerald-400' : 'bg-sky-400 animate-ping'
+                }`}
+              />
+              <span>KITESTAI Jonli Test Tuzish Jarayoni</span>
+            </div>
+            <div className="text-sm font-bold">{aiBuildStatus.stepLabel}</div>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-black/30">
+              {aiBuildStatus.progress} / {aiBuildStatus.total} savol
+            </span>
+            {aiBuildStatus.completed && aiLiveDraft?.test && (
+              <button
+                type="button"
+                onClick={() => onAiLiveDraftComplete?.(aiLiveDraft.test)}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer"
+              >
+                Testni Ochish
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="mt-6 p-4 rounded-lg bg-rose-950/60 border border-rose-800 text-rose-200 text-sm flex items-center gap-2.5">
@@ -808,73 +769,6 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
             </div>
           </section>
 
-          {/* SUN'IY INTELLEKT (AI) SAVOL GENERATORI */}
-          <section className="p-5 rounded-xl bg-gradient-to-r from-indigo-950/60 via-slate-900 to-sky-950/60 border border-sky-500/40 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <KitestAiAvatar size="md" variant="squircle" surface="dark" />
-                <div>
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                    <span>KITEST Sun'iy Intellekt (AI) Test Generatori</span>
-                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">
-                      AI Yordamchi
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-300">
-                    Mavzuni yozing va AI sizga tayyor variantlar, to'g'ri javob va izohlar bilan savollarni ketma-ket tuzib beradi.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-7">
-                <input
-                  type="text"
-                  value={aiTopic}
-                  onChange={(e) => setAiTopic(e.target.value)}
-                  placeholder={`Mavzuni yozing (masalan: "${subject} bo'yicha olimpiada savollari" yoki "Kvadrat tenglamalar")`}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950/90 border border-slate-700 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-sky-400"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <select
-                  value={aiCount}
-                  onChange={(e) => setAiCount(Number(e.target.value))}
-                  className="w-full px-3 py-2.5 rounded-lg bg-slate-950/90 border border-slate-700 text-xs sm:text-sm text-white font-semibold focus:outline-none focus:border-sky-400"
-                >
-                  <option value={1}>+1 ta savol</option>
-                  <option value={3}>+3 ta savol</option>
-                  <option value={5}>+5 ta savol</option>
-                  <option value={10}>+10 ta savol</option>
-                  <option value={15}>+15 ta savol</option>
-                </select>
-              </div>
-
-              <div className="sm:col-span-3">
-                <button
-                  type="button"
-                  onClick={handleAiGenerateBulkQuestions}
-                  disabled={isAiGeneratingBulk}
-                  className="w-full h-full py-2.5 px-4 rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 disabled:opacity-50 text-xs font-bold text-white transition-all flex items-center justify-center gap-2 shadow-lg shadow-sky-600/20"
-                >
-                  {isAiGeneratingBulk ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>AI tuzmoqda...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Wand2 className="w-4 h-4" />
-                      <span>AI Savol Tuzish</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </section>
-
           {/* Optional Bulk Text Parser */}
           <AnimatePresence>
             {showBulkParser && (
@@ -918,7 +812,6 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
             {questionCards.map((card, cardIdx) => {
               const questionNumber = cardIdx + 1;
               const nextQuestionNumber = cardIdx + 2;
-              const isAiBusy = aiLoadingCardId === card.id;
 
               return (
                 <motion.div
@@ -940,46 +833,18 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                       : 'border-slate-800 hover:border-slate-700'
                   }`}
                 >
-                  {/* Card Top Header: Savol #1, AI Fill button, Points, Move/Duplicate/Delete */}
+                  {/* Card Top Header: Savol #1, Points, Move/Duplicate/Delete */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/90">
                     <div className="flex items-center gap-3">
                       <span className="px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-mono text-xs font-bold">
                         {questionNumber}-SAVOL
                       </span>
                       <span className="text-xs text-slate-400 hidden sm:inline">
-                        Telegram Quiz Viktorina Savoli #{questionNumber}
+                        Viktorina Savoli #{questionNumber}
                       </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {/* AI Auto-Fill / Generate for this specific card */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleAiFillSingleCard(cardIdx);
-                        }}
-                        disabled={isAiBusy}
-                        className="py-1.5 px-3 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-xs font-semibold text-sky-300 transition-colors flex items-center gap-1.5"
-                        title="Sun'iy intellekt yordamida shu savolni va variantlarini avtomatik tuzish"
-                      >
-                        {isAiBusy ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>AI tuzmoqda...</span>
-                          </>
-                        ) : (
-                          <>
-                            <KitestAiEmblemMark size={16} />
-                            <span>
-                              {card.text.trim()
-                                ? 'AI bilan variantlarni to‘ldirish'
-                                : 'AI savol tuzib bersin'}
-                            </span>
-                          </>
-                        )}
-                      </button>
-
                       {/* Points for this question */}
                       <div className="flex items-center gap-1.5 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
                         <span className="text-[11px] text-slate-400">Ball:</span>
@@ -1082,7 +947,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                       onChange={(e) =>
                         updateCard(cardIdx, (c) => ({ ...c, text: e.target.value }))
                       }
-                      placeholder={`${questionNumber}-savol matnini kiriting (yoki mavzu yozib tepasidagi "AI bilan to'ldirish" tugmasini bosing)...`}
+                      placeholder={`${questionNumber}-savol matnini kiriting...`}
                       className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
                     />
                   </div>
@@ -1140,19 +1005,6 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
                             }}
                           />
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleAiAnalyzeImage(cardIdx)}
-                          disabled={aiLoadingCardId === card.id}
-                          className="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer shadow-md transition-all"
-                        >
-                          <KitestAiEmblemMark size={16} />
-                          <span>
-                            {aiLoadingCardId === card.id
-                              ? "AI rasmni o'qimoqda va tahlil qilmoqda..."
-                              : "AI bilan rasmni o'qish (savol va javoblarni chiqarish)"}
-                          </span>
-                        </button>
                       </div>
                     ) : (
                       <div className="flex flex-col sm:flex-row items-center gap-2">
@@ -1584,20 +1436,12 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
         </div>
       </div>
 
-      {/* Rotating Action Loader during Test Creation & AI Generation */}
+      {/* Rotating Action Loader during Test Creation */}
       <KitestRotatingActionLoader
-        isOpen={isSubmitting || isAiGeneratingBulk}
-        variant={isAiGeneratingBulk ? 'ai' : 'test'}
-        title={
-          isAiGeneratingBulk
-            ? "Gemini AI savollar tuzmoqda"
-            : "Yangi test yaratilmoqda"
-        }
-        subtitle={
-          isAiGeneratingBulk
-            ? "Sun'iy intellekt mavzu bo'yicha ilmiy savollar, javoblar va izohlarni shakllantirmoqda..."
-            : "Test bazaga kiritilmoqda, savollar tekshirilmoqda va platformaga yuklanmoqda..."
-        }
+        isOpen={isSubmitting}
+        variant="test"
+        title="Yangi test yaratilmoqda"
+        subtitle="Test bazaga kiritilmoqda, savollar tekshirilmoqda va platformaga yuklanmoqda..."
       />
     </motion.div>
   );

@@ -219,9 +219,10 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
 
     setSaving(true);
     try {
+      const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(`/api/users/${encodeURIComponent(profileUser.id)}/profile`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: hdrs,
         body: JSON.stringify({
           name: name.trim(),
           username: cleanUsername,
@@ -230,7 +231,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
           district,
           institution: institution.trim(),
           avatarUrl,
-          ...(newPassword.trim().length >= 4
+          ...(isSelf && newPassword.trim().length >= 4
             ? { newPassword: newPassword.trim(), confirmNewPassword: confirmNewPassword.trim() }
             : {}),
         }),
@@ -298,7 +299,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
             <span>Ulashish</span>
           </button>
 
-          {isOwner && !isEditing && (
+          {isSelf && !isEditing && (
             <button
               type="button"
               onClick={() => setIsEditing(true)}
@@ -542,30 +543,32 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
-                <Lock className="w-3.5 h-3.5" /> Yangi parol (ixtiyoriy)
-              </label>
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Kamida 4 ta belgi"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
-              />
+          {isSelf && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                  <Lock className="w-3.5 h-3.5" /> Yangi parol (ixtiyoriy)
+                </label>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Kamida 4 ta belgi"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-600 dark:text-slate-300">Parolni tasdiqlash</label>
+                <input
+                  type="password"
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Yangi parolni qayta kiriting"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-600 dark:text-slate-300">Parolni tasdiqlash</label>
-              <input
-                type="password"
-                value={confirmNewPassword}
-                onChange={(e) => setConfirmNewPassword(e.target.value)}
-                placeholder="Yangi parolni qayta kiriting"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
-              />
-            </div>
-          </div>
+          )}
 
           <div className="flex items-center justify-end gap-3 pt-2">
             <button

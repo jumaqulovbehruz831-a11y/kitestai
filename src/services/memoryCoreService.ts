@@ -1406,8 +1406,9 @@ export async function saveUploadedFileWithMemoryCore(params: {
 }) {
   const cleanData = String(params.dataBase64 || '');
   const sizeBytes = Buffer.byteLength(cleanData, 'utf8');
-  if (sizeBytes > 8 * 1024 * 1024) {
-    throw new Error('Fayl hajmi 8 MB dan oshmasligi kerak!');
+  const maxBytes = params.category === 'ai_generated' ? 32 * 1024 * 1024 : 8 * 1024 * 1024;
+  if (sizeBytes > maxBytes) {
+    throw new Error(`Fayl hajmi ${Math.round(maxBytes / (1024 * 1024))} MB dan oshmasligi kerak!`);
   }
   const contentHash = sha256Hex(cleanData);
 

@@ -111,7 +111,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
     isAdminUnlocked ||
     Boolean(
       currentUser &&
-        (currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+        ((currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
           currentUser.role === 'admin')
     );
 

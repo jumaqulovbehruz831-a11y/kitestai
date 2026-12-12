@@ -977,24 +977,30 @@ export default function App() {
         const found = serverUsers.find(
           (u) =>
             u.id === prev.id ||
-            (prev.email && u.email.toLowerCase() === prev.email.toLowerCase()) ||
+            (prev.email &&
+              (u.email || '').toLowerCase() === prev.email.toLowerCase()) ||
             (prev.username &&
-              u.username.toLowerCase() === prev.username.toLowerCase())
+              (u.username || '').toLowerCase() === prev.username.toLowerCase())
         );
         if (found) {
+          const mergedFound: User = {
+            ...found,
+            email: found.email || prev.email || '',
+          };
           const isFoundAdmin =
-            found.role === 'admin' ||
-            found.email?.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+            mergedFound.role === 'admin' ||
+            (mergedFound.email || '').trim().toLowerCase() ===
+              ADMIN_EMAIL.toLowerCase();
           if (isFoundAdmin) {
             localStorage.removeItem(AUTH_STORAGE_KEY);
           } else if (!prev.isIncognito) {
-            localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(found));
+            localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(mergedFound));
             const existingToken = getInMemoryUserSessionToken();
             fetch('/api/auth/sync', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                user: found,
+                user: mergedFound,
                 sessionToken: existingToken,
                 restoreOnly: true,
               }),
@@ -1008,8 +1014,8 @@ export default function App() {
               })
               .catch(() => {});
           }
-          setInMemoryUserContext(found);
-          return found;
+          setInMemoryUserContext(mergedFound);
+          return mergedFound;
         } else {
           // Automatically sync existing client session into server db.users so they are added to Foydalanuvchilar
           const existingToken = getInMemoryUserSessionToken();
@@ -1105,7 +1111,7 @@ export default function App() {
     setHasEnteredPortal(true);
     const isAdminAccount =
       user.role === 'admin' ||
-      user.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+      (user.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
       Boolean(adminTokenFromServer);
 
     if (sessionToken) {
@@ -1139,6 +1145,7 @@ export default function App() {
     }
 
     if (!user.isIncognito) {
+      const userEmailLower = (user.email || '').toLowerCase();
       setUsers((prev) => {
         if (Array.isArray(allUsers) && allUsers.length > 0) {
           return dedupeList<User>(allUsers, (u) => u?.id);
@@ -1146,11 +1153,14 @@ export default function App() {
         const exists = prev.some(
           (u) =>
             u.id === user.id ||
-            u.email.toLowerCase() === user.email.toLowerCase()
+            (Boolean(userEmailLower) &&
+              (u.email || '').toLowerCase() === userEmailLower)
         );
         if (exists) {
           return prev.map((u) =>
-            u.id === user.id || u.email.toLowerCase() === user.email.toLowerCase()
+            u.id === user.id ||
+            (Boolean(userEmailLower) &&
+              (u.email || '').toLowerCase() === userEmailLower)
               ? user
               : u
           );
@@ -1794,10 +1804,10 @@ export default function App() {
         if (uName) {
           const found = users.find(
             (u) =>
-              u.username.toLowerCase() === uName ||
-              u.id.toLowerCase() === uName ||
-              u.username.toLowerCase().includes(uName) ||
-              u.name.toLowerCase().includes(uName)
+              (u.username || '').toLowerCase() === uName ||
+              (u.id || '').toLowerCase() === uName ||
+              (u.username || '').toLowerCase().includes(uName) ||
+              (u.name || '').toLowerCase().includes(uName)
           );
           if (found) {
             setViewingUser(found);

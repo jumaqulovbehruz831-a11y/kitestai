@@ -55,7 +55,7 @@ export const ContestView: React.FC<ContestViewProps> = ({
   const isCreatorOrAdmin =
     Boolean(isAdminUnlocked) ||
     (Boolean(currentUser) &&
-      (currentUser!.email.trim().toLowerCase() === ADMIN_EMAIL ||
+      ((currentUser!.email || '').trim().toLowerCase() === ADMIN_EMAIL ||
         currentUser!.role === 'creator' ||
         currentUser!.role === 'admin'));
 

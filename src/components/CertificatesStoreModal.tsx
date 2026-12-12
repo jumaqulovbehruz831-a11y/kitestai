@@ -169,7 +169,7 @@ export const CertificatesStoreModal: React.FC<CertificatesStoreModalProps> = ({
     isAdminUnlocked ||
     Boolean(
       currentUser &&
-        (currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+        ((currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
           currentUser.role === 'admin')
     );
 

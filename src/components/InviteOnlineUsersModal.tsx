@@ -191,8 +191,8 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
     if (q) {
       items = items.filter(
         (u) =>
-          u.name.toLowerCase().includes(q) ||
-          u.username.toLowerCase().includes(q)
+          (u.name || '').toLowerCase().includes(q) ||
+          (u.username || '').toLowerCase().includes(q)
       );
     }
     return items.slice(0, 40);

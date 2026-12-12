@@ -96,7 +96,7 @@ export const StudyPlansView: React.FC<StudyPlansViewProps> = ({
       currentUser &&
         (currentUser.role === 'creator' ||
           currentUser.role === 'admin' ||
-          currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase())
+          (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase())
     );
 
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -669,7 +669,7 @@ export const AlgorithmsView: React.FC<AlgorithmsViewProps> = ({
       currentUser &&
         (currentUser.role === 'creator' ||
           currentUser.role === 'admin' ||
-          currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase())
+          (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase())
     );
 
   const [showForm, setShowForm] = useState(false);
@@ -1299,7 +1299,7 @@ export const MyClassesView: React.FC<MyClassesViewProps> = ({
       currentUser &&
         (currentUser.role === 'creator' ||
           currentUser.role === 'admin' ||
-          currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase())
+          (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase())
     );
 
   const [showCreate, setShowCreate] = useState(false);
@@ -2182,7 +2182,7 @@ export const OurTeamView: React.FC<OurTeamViewProps> = ({
       currentUser &&
         (currentUser.role === 'creator' ||
           currentUser.role === 'admin' ||
-          currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase())
+          (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase())
     );
 
   const [editingMember, setEditingMember] = useState<TeamMember | null>(null);
@@ -2207,7 +2207,7 @@ export const OurTeamView: React.FC<OurTeamViewProps> = ({
     () =>
       users.find(
         (u) =>
-          u.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+          (u.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
           u.role === 'admin'
       ) || null,
     [users]

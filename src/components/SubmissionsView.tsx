@@ -57,10 +57,10 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const matchUser =
-        s.userName.toLowerCase().includes(q) ||
-        s.username.toLowerCase().includes(q);
+        (s.userName || '').toLowerCase().includes(q) ||
+        (s.username || '').toLowerCase().includes(q);
       const matchTest =
-        s.testTitle.toLowerCase().includes(q) ||
+        (s.testTitle || '').toLowerCase().includes(q) ||
         String(s.testId).includes(q);
       if (!matchUser && !matchTest) return false;
     }

@@ -219,7 +219,7 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
           currentUser.permissions?.canCreateTests ||
           currentUser.isPremium ||
           isAdminUnlocked ||
-          currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()))
+          (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase()))
   );
 
   const handleDefaultPointsChange = (newPts: number) => {

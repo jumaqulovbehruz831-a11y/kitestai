@@ -177,7 +177,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
   const isCurrentUserAdmin = Boolean(
     isAdminUnlocked ||
       (currentUser &&
-        (currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+        ((currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
           currentUser.role === 'admin'))
   );
 
@@ -404,8 +404,8 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
       .filter(
         (u) =>
           !q ||
-          u.name.toLowerCase().includes(q) ||
-          u.username.toLowerCase().includes(q) ||
+          (u.name || '').toLowerCase().includes(q) ||
+          (u.username || '').toLowerCase().includes(q) ||
           (u.region && u.region.toLowerCase().includes(q))
       )
       .sort((a, b) => {
@@ -935,7 +935,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                             >
                               {pRank}
                             </span>
-                            {person.email.toLowerCase() === ADMIN_EMAIL && (
+                            {(person.email || '').toLowerCase() === ADMIN_EMAIL && (
                               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             )}
                           </div>
@@ -1202,7 +1202,7 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                   isOwn ||
                   isCurrentUserAdmin ||
                   (currentUser &&
-                    currentUser.email.toLowerCase() === ADMIN_EMAIL);
+                    (currentUser.email || '').toLowerCase() === ADMIN_EMAIL);
 
                 const matchedSender = users.find((u) => u.id === msg.senderId);
                 const senderScore =

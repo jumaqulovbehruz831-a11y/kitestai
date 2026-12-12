@@ -195,15 +195,16 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       if (regionFilter !== 'Barchasi' && u.region !== regionFilter) return false;
       if (roleFilter !== 'all') {
         const isMainAdmin =
-          u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() || u.role === 'admin';
+          (u.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+          u.role === 'admin';
         if (roleFilter === 'admin' && !isMainAdmin) return false;
         if (roleFilter === 'creator' && u.role !== 'creator') return false;
         if (roleFilter === 'user' && u.role !== 'user') return false;
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const matchName = u.name.toLowerCase().includes(q);
-        const matchUser = u.username.toLowerCase().includes(q);
+        const matchName = (u.name || '').toLowerCase().includes(q);
+        const matchUser = (u.username || '').toLowerCase().includes(q);
         const matchRegion = (u.region || '').toLowerCase().includes(q);
         const matchInst = (u.institution || '').toLowerCase().includes(q);
         if (!matchName && !matchUser && !matchRegion && !matchInst) return false;
@@ -854,7 +855,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       const rank = sortedUsers.findIndex((u) => u.id === user.id) + 1;
                       const isCurrentUser = currentUser?.id === user.id;
                       const isMainAdmin =
-                        user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+                        (user.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
                         user.role === 'admin';
                       const followersCount = user.followersUserIds?.length || 0;
                       const subscribed = isSubscribedTo(user);
@@ -1225,7 +1226,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       <h3 className="text-base font-extrabold text-white">
                         {inspectedUser.name}
                       </h3>
-                      {(inspectedUser.email.toLowerCase() ===
+                      {((inspectedUser.email || '').toLowerCase() ===
                         ADMIN_EMAIL.toLowerCase() ||
                         inspectedUser.role === 'admin') && (
                         <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold uppercase flex items-center gap-1">

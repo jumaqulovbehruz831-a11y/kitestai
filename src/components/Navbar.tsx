@@ -132,9 +132,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   const canPromptAdminUnlock =
     !isMainAdmin &&
     Boolean(currentUser) &&
-    (currentUser!.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+    ((currentUser!.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
       currentUser!.role === 'admin' ||
-      currentUser!.username?.toLowerCase() === 'behruz_admin');
+      (currentUser!.username || '').toLowerCase() === 'behruz_admin');
 
   const [realNotifications, setRealNotifications] = useState<any[]>([]);
 

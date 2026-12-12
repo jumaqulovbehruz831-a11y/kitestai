@@ -126,7 +126,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
 
   useEffect(() => {
     if (!isEditing) return;
-    if (!cleanUsername || cleanUsername === profileUser.username.toLowerCase()) {
+    if (!cleanUsername || cleanUsername === (profileUser.username || '').toLowerCase()) {
       setUsernameStatus({ checking: false, available: true });
       return;
     }
@@ -250,7 +250,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
         }
         if (
           data.user.username &&
-          data.user.username.toLowerCase() !== profileUser.username.toLowerCase()
+          data.user.username.toLowerCase() !== (profileUser.username || '').toLowerCase()
         ) {
           onUsernameChanged?.(data.user.username);
         }
@@ -481,7 +481,7 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
               )}
               {!usernameStatus.checking &&
                 usernameStatus.available === true &&
-                cleanUsername !== profileUser.username.toLowerCase() && (
+                cleanUsername !== (profileUser.username || '').toLowerCase() && (
                   <p className="text-[11px] text-emerald-400 font-bold">@{cleanUsername} bo‘sh!</p>
                 )}
             </div>

@@ -75,7 +75,7 @@ export const Books3DView: React.FC<Books3DViewProps> = ({
       currentUser &&
         (currentUser.role === 'creator' ||
           currentUser.role === 'admin' ||
-          currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase())
+          (currentUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase())
     );
 
   const [selectedBookId, setSelectedBookId] = useState<string>(

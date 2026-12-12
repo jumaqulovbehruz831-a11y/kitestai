@@ -869,9 +869,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const q = userSearch.toLowerCase();
     return sortedUsers.filter(
       (u) =>
-        u.name.toLowerCase().includes(q) ||
-        u.username.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
+        (u.name || '').toLowerCase().includes(q) ||
+        (u.username || '').toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
         (u.region || '').toLowerCase().includes(q)
     );
   }, [sortedUsers, userSearch]);
@@ -1299,7 +1299,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       if (
         editRole !== editingUser.role &&
-        editingUser.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase()
+        (editingUser.email || '').toLowerCase() !== ADMIN_EMAIL.toLowerCase()
       ) {
         await fetch(`/api/admin/users/${editingUser.id}/role`, {
           method: 'PATCH',
@@ -1741,7 +1741,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     (u) =>
       u.role === 'creator' ||
       u.role === 'admin' ||
-      u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+      (u.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase()
   );
 
   const pendingCreatorRequests = users.filter(
@@ -2500,7 +2500,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <tbody className="divide-y divide-slate-800/70 text-sm">
                   {filteredUsers.map((u, uIdx) => {
                     const isMainAdmin =
-                      u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+                      (u.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
                       u.role === 'admin';
                     const rankCls = computeRankClass(u.totalScore, u.rankClass);
                     return (
@@ -3178,8 +3178,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       if (!codingStudentSearch.trim()) return true;
                       const q = codingStudentSearch.toLowerCase();
                       return (
-                        u.name.toLowerCase().includes(q) ||
-                        u.username.toLowerCase().includes(q) ||
+                        (u.name || '').toLowerCase().includes(q) ||
+                        (u.username || '').toLowerCase().includes(q) ||
                         (u.region || '').toLowerCase().includes(q)
                       );
                     })
@@ -4710,7 +4710,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="space-y-3">
                 {creatorsList.map((creator, idx) => {
                   const isMainAdmin =
-                    creator.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                    (creator.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
                   return (
                     <div
                       key={`adm_creator_${creator.id || 'cr'}_${idx}`}
@@ -4888,7 +4888,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <tbody className="divide-y divide-slate-800/70 text-sm">
                   {filteredUsers.map((u, uIdx) => {
                     const isMainAdmin =
-                      u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                      (u.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase();
                     return (
                       <tr key={`full_u_${u.id}_${uIdx}`} className="hover:bg-slate-800/40">
                         <td className="py-3.5 px-4">
@@ -5874,7 +5874,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Owner Rollari &amp; Admin Huquqlari
                 </h3>
                 {users
-                  .filter((u) => u.email.toLowerCase() !== ADMIN_EMAIL.toLowerCase())
+                  .filter((u) => (u.email || '').toLowerCase() !== ADMIN_EMAIL.toLowerCase())
                   .slice(0, 25)
                   .map((u) => (
                     <div

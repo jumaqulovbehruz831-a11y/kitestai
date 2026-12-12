@@ -113,7 +113,7 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
     (Boolean(currentUser) &&
       (currentUser!.role === 'creator' ||
         currentUser!.role === 'admin' ||
-        currentUser!.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()));
+        (currentUser!.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()));
 
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(
     courses[0]?.id || null
@@ -1151,8 +1151,10 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
                 const isSelected = activeCourse?.id === course.id;
                 const canDelete =
                   isAdminUnlocked ||
-                  currentUser?.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
-                  currentUser?.email.toLowerCase() === course.authorEmail.toLowerCase();
+                  (currentUser?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+                  (Boolean(currentUser?.email) &&
+                    (currentUser?.email || '').toLowerCase() ===
+                      (course.authorEmail || '').toLowerCase());
 
                 return (
                   <div
@@ -1254,8 +1256,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
               {/* Pending Enrollment Requests Panel for Course Author / Admin */}
               {(isAdminUnlocked ||
                 currentUser?.role === 'admin' ||
-                currentUser?.email.toLowerCase() ===
-                  activeCourse.authorEmail.toLowerCase()) &&
+                (Boolean(currentUser?.email) &&
+                  (currentUser?.email || '').toLowerCase() ===
+                    (activeCourse.authorEmail || '').toLowerCase())) &&
                 (activeCourse.pendingUserIds || []).length > 0 && (
                   <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/50 space-y-3">
                     <div className="text-xs font-extrabold text-amber-300 flex items-center gap-2">
@@ -1302,8 +1305,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
               {activeCourse.requiresApproval &&
               !isAdminUnlocked &&
               currentUser?.role !== 'admin' &&
-              currentUser?.email.toLowerCase() !==
-                activeCourse.authorEmail.toLowerCase() &&
+              (!currentUser?.email ||
+                (currentUser?.email || '').toLowerCase() !==
+                  (activeCourse.authorEmail || '').toLowerCase()) &&
               !(activeCourse.enrolledUserIds || []).includes(
                 currentUser?.id || ''
               ) ? (

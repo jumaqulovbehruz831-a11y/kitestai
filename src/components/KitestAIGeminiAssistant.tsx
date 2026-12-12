@@ -899,7 +899,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   }, []);
 
   const loadStudioProjects = useCallback(async () => {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.isIncognito) return;
     setLoadingProjects(true);
     try {
       const headers = await getKitestAuthHeaders();
@@ -914,7 +914,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   }, [currentUser]);
 
   const loadUploadedFiles = useCallback(async () => {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.isIncognito) return;
     try {
       const headers = await getKitestAuthHeaders();
       const res = await fetch('/api/ai/studio/files', { headers });

@@ -56,6 +56,29 @@ interface OnlineChatViewProps {
   onSelectTest: (test: TestItem) => void;
   onRequireLogin: () => void;
   onOpenMajlis?: () => void;
+  onStartCall?: (
+    targetUser: {
+      id: string;
+      name: string;
+      username: string;
+      avatarUrl?: string;
+      role?: string;
+    },
+    callType: 'voice' | 'video'
+  ) => void;
+  onOpenInviteModal?: (opts?: {
+    defaultType?:
+      | 'quiz'
+      | 'duel'
+      | 'majlis'
+      | 'kitestgram'
+      | 'test'
+      | 'trade'
+      | 'voice_call'
+      | 'video_call'
+      | 'custom';
+    targetUserId?: string;
+  }) => void;
 }
 
 interface ChatChannel {
@@ -126,6 +149,8 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
   onSelectTest,
   onRequireLogin,
   onOpenMajlis,
+  onStartCall,
+  onOpenInviteModal,
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [chatGroups, setChatGroups] = useState<ChatGroup[]>(initialChatGroups);
@@ -185,71 +210,34 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const lastTypingSentRef = useRef<number>(0);
 
-  // Telegram Call State
-  const [activeCall, setActiveCall] = useState<{
-    isOpen: boolean;
-    type: 'voice' | 'video';
-    calleeName: string;
-    calleeAvatar?: string;
-    calleeRole?: string;
-    status: 'calling' | 'connected';
-    durationSeconds: number;
-    micMuted: boolean;
-    videoMuted: boolean;
-    speakerOn: boolean;
-  } | null>(null);
-
-  // Call timer and connection simulation
-  useEffect(() => {
-    if (!activeCall || !activeCall.isOpen) return;
-
-    if (activeCall.status === 'calling') {
-      playKitestSound('tick', soundEnabled);
-      const ringTimer = setTimeout(() => {
-        setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : null));
-        playKitestSound('fanfare', soundEnabled);
-      }, 2500);
-      return () => clearTimeout(ringTimer);
-    }
-
-    if (activeCall.status === 'connected') {
-      const callInterval = setInterval(() => {
-        setActiveCall((prev) =>
-          prev ? { ...prev, durationSeconds: prev.durationSeconds + 1 } : null
-        );
-      }, 1000);
-      return () => clearInterval(callInterval);
-    }
-  }, [activeCall?.isOpen, activeCall?.status, soundEnabled]);
-
   const handleStartCall = (type: 'voice' | 'video') => {
-    const currentGroup = chatGroups.find((g) => g.id === activeRoomId);
-    const callee = selectedDmUser
-      ? selectedDmUser.name
-      : activeRoomId === 'ai_tutor'
-      ? 'KITEST AI Ustoz'
-      : currentGroup?.name || 'KITEST Onlayn Xona';
-    const avatar = selectedDmUser?.avatarUrl;
-    const role = selectedDmUser?.role;
-
+    if (!currentUser || currentUser.isIncognito) {
+      onRequireLogin();
+      return;
+    }
     playKitestSound('click', soundEnabled);
-    setActiveCall({
-      isOpen: true,
-      type,
-      calleeName: callee,
-      calleeAvatar: avatar,
-      calleeRole: role,
-      status: 'calling',
-      durationSeconds: 0,
-      micMuted: false,
-      videoMuted: type === 'voice',
-      speakerOn: true,
-    });
-  };
-
-  const handleEndCall = () => {
-    playKitestSound('warning', soundEnabled);
-    setActiveCall(null);
+    if (selectedDmUser && onStartCall) {
+      onStartCall(
+        {
+          id: selectedDmUser.id,
+          name: selectedDmUser.name,
+          username: selectedDmUser.username,
+          avatarUrl: selectedDmUser.avatarUrl,
+          role: selectedDmUser.role,
+        },
+        type
+      );
+      return;
+    }
+    if (onOpenInviteModal) {
+      onOpenInviteModal({
+        defaultType: type === 'video' ? 'video_call' : 'voice_call',
+      });
+      return;
+    }
+    if (onOpenMajlis) {
+      onOpenMajlis();
+    }
   };
 
   useEffect(() => {
@@ -1862,123 +1850,6 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                 </button>
               </div>
             </motion.form>
-          </div>
-        )}
-
-        {/* Telegram Calling Modal (Voice & Video) */}
-        {activeCall && activeCall.isOpen && (
-          <div key="oc-active-call-modal" className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-700/80 p-6 sm:p-8 text-center text-white shadow-2xl relative overflow-hidden"
-            >
-              {/* Background Ambient Glow */}
-              <div className="absolute inset-0 bg-gradient-to-b from-sky-600/10 via-transparent to-black pointer-events-none" />
-
-              {/* Pulsing Avatar */}
-              <div className="relative w-28 h-28 mx-auto mb-5 flex items-center justify-center">
-                <div className="absolute inset-0 rounded-full bg-sky-500/20 animate-ping" style={{ animationDuration: '2.5s' }} />
-                <div className="absolute -inset-2 rounded-full border border-sky-400/30 animate-pulse" />
-                <div className="w-24 h-24 rounded-full bg-gradient-to-tr from-sky-600 to-indigo-600 border-2 border-white/40 flex items-center justify-center text-3xl font-black text-white shadow-xl overflow-hidden">
-                  {activeCall.calleeAvatar ? (
-                    <img src={activeCall.calleeAvatar} alt={activeCall.calleeName} className="w-full h-full object-cover" />
-                  ) : (
-                    activeCall.calleeName.charAt(0)
-                  )}
-                </div>
-              </div>
-
-              {/* Callee Info */}
-              <h3 className="text-xl font-black text-white leading-tight">
-                {activeCall.calleeName}
-              </h3>
-              <div className="text-xs text-sky-300 font-mono mt-1">
-                {activeCall.status === 'calling' ? (
-                  <span className="flex items-center justify-center gap-1.5 animate-pulse">
-                    <PhoneCall className="w-3.5 h-3.5" />
-                    <span>Qo‘ng‘iroq qilinmoqda...</span>
-                  </span>
-                ) : (
-                  <span className="text-emerald-400 font-bold">
-                    Muloqot davom etmoqda: {String(Math.floor(activeCall.durationSeconds / 60)).padStart(2, '0')}:
-                    {String(activeCall.durationSeconds % 60).padStart(2, '0')}
-                  </span>
-                )}
-              </div>
-
-              {/* Audio Visualizer Bars if Connected */}
-              {activeCall.status === 'connected' && (
-                <div className="flex items-center justify-center gap-1 my-6 h-6">
-                  {[12, 22, 16, 26, 18, 14, 24, 16].map((h, i) => (
-                    <motion.div
-                      key={`oc_viz_${i}`}
-                      animate={{ height: [8, h, 8] }}
-                      transition={{ repeat: Infinity, duration: 0.6 + i * 0.1, ease: 'easeInOut' }}
-                      className="w-1 bg-emerald-400 rounded-full"
-                    />
-                  ))}
-                </div>
-              )}
-
-              {/* Controls */}
-              <div className="grid grid-cols-3 gap-3 my-6">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActiveCall((prev) => (prev ? { ...prev, micMuted: !prev.micMuted } : null))
-                  }
-                  className={`p-3.5 rounded-2xl border transition-all flex flex-col items-center gap-1 text-xs font-bold ${
-                    activeCall.micMuted
-                      ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
-                      : 'bg-white/10 border-white/10 hover:bg-white/20 text-white'
-                  }`}
-                >
-                  {activeCall.micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-                  <span className="text-[10px]">{activeCall.micMuted ? 'Yoqish' : 'O‘chirish'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActiveCall((prev) => (prev ? { ...prev, speakerOn: !prev.speakerOn } : null))
-                  }
-                  className={`p-3.5 rounded-2xl border transition-all flex flex-col items-center gap-1 text-xs font-bold ${
-                    activeCall.speakerOn
-                      ? 'bg-sky-500/20 border-sky-500/40 text-sky-300'
-                      : 'bg-white/10 border-white/10 hover:bg-white/20 text-white'
-                  }`}
-                >
-                  <Volume2 className="w-5 h-5" />
-                  <span className="text-[10px]">Dinamik</span>
-                </button>
-
-                {onOpenMajlis && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleEndCall();
-                      onOpenMajlis();
-                    }}
-                    className="p-3.5 rounded-2xl bg-gradient-to-r from-rose-600/30 to-pink-600/30 border border-rose-500/40 text-rose-200 hover:text-white flex flex-col items-center gap-1 text-xs font-bold"
-                  >
-                    <Video className="w-5 h-5 text-rose-400" />
-                    <span className="text-[10px]">Majlisga</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Red End Call Button */}
-              <button
-                type="button"
-                onClick={handleEndCall}
-                className="w-full py-3.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm shadow-xl shadow-rose-600/30 flex items-center justify-center gap-2 cursor-pointer transition-transform active:scale-95"
-              >
-                <PhoneOff className="w-5 h-5" />
-                <span>Qo‘ng‘iroqni Yakunlash</span>
-              </button>
-            </motion.div>
           </div>
         )}
       </AnimatePresence>

@@ -12,7 +12,7 @@ import {
   ArrowRightLeft,
   Sparkles,
   Loader2,
-  Radio,
+  Phone,
 } from 'lucide-react';
 import { User, OnlinePresenceUser } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
@@ -25,6 +25,8 @@ export type InviteActivityType =
   | 'kitestgram'
   | 'test'
   | 'trade'
+  | 'voice_call'
+  | 'video_call'
   | 'custom';
 
 export interface InviteModalOptions {
@@ -44,6 +46,16 @@ interface InviteOnlineUsersModalProps {
   soundEnabled?: boolean;
   initialOptions?: InviteModalOptions | null;
   onRequireLogin: () => void;
+  onStartCall?: (
+    targetUser: {
+      id: string;
+      name: string;
+      username: string;
+      avatarUrl?: string;
+      role?: string;
+    },
+    callType: 'voice' | 'video'
+  ) => void;
 }
 
 const ACTIVITY_OPTIONS: Array<{
@@ -53,6 +65,20 @@ const ACTIVITY_OPTIONS: Array<{
   icon: React.FC<{ className?: string }>;
   color: string;
 }> = [
+  {
+    id: 'voice_call',
+    label: "Ovozli Qo'ng'iroq",
+    desc: 'Jonli WebRTC ovozli aloqa',
+    icon: Phone,
+    color: 'from-emerald-600 to-green-600',
+  },
+  {
+    id: 'video_call',
+    label: "Video Qo'ng'iroq",
+    desc: 'Jonli kamera va ovoz',
+    icon: Video,
+    color: 'from-sky-600 to-blue-600',
+  },
   {
     id: 'quiz',
     label: 'KITEST QUIZ',
@@ -86,7 +112,7 @@ const ACTIVITY_OPTIONS: Array<{
     label: 'Test Yechish',
     desc: 'Birgalikda test ishlash',
     icon: FileText,
-    color: 'from-emerald-600 to-teal-600',
+    color: 'from-teal-600 to-emerald-600',
   },
   {
     id: 'trade',
@@ -106,6 +132,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
   soundEnabled = true,
   initialOptions,
   onRequireLogin,
+  onStartCall,
 }) => {
   const [inviteType, setInviteType] = useState<InviteActivityType>('quiz');
   const [pinCode, setPinCode] = useState('');
@@ -133,6 +160,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
         username: string;
         avatarUrl?: string;
         avatarEmoji?: string;
+        role?: string;
         isOnline: boolean;
         activity?: string;
       }
@@ -147,6 +175,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
         username: ou.username || 'user',
         avatarUrl: ou.avatarUrl,
         avatarEmoji: ou.avatarEmoji,
+        role: (ou as any).role,
         isOnline: true,
         activity: ou.currentActivity || 'Platformada faol',
       });
@@ -162,6 +191,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
           username: u.username || existing.username,
           avatarUrl: u.avatarUrl || existing.avatarUrl,
           avatarEmoji: u.avatarEmoji || existing.avatarEmoji,
+          role: u.role || existing.role,
         });
       } else {
         map.set(u.id, {
@@ -170,6 +200,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
           username: u.username,
           avatarUrl: u.avatarUrl,
           avatarEmoji: u.avatarEmoji,
+          role: u.role,
           isOnline: false,
           activity: u.ratingTitle || 'Ishtirokchi',
         });
@@ -200,9 +231,42 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSendInvite = async (targetUser: { id: string; name: string; username: string }) => {
+  const triggerDirectCall = (
+    targetUser: {
+      id: string;
+      name: string;
+      username: string;
+      avatarUrl?: string;
+      role?: string;
+    },
+    callType: 'voice' | 'video'
+  ) => {
     if (!currentUser || currentUser.isIncognito) {
       onRequireLogin();
+      return;
+    }
+    if (onStartCall) {
+      playKitestSound('click', soundEnabled);
+      onStartCall(targetUser, callType);
+      onClose();
+      return;
+    }
+    void handleSendInvite(targetUser);
+  };
+
+  const handleSendInvite = async (targetUser: {
+    id: string;
+    name: string;
+    username: string;
+    avatarUrl?: string;
+    role?: string;
+  }) => {
+    if (!currentUser || currentUser.isIncognito) {
+      onRequireLogin();
+      return;
+    }
+    if ((inviteType === 'voice_call' || inviteType === 'video_call') && onStartCall) {
+      triggerDirectCall(targetUser, inviteType === 'video_call' ? 'video' : 'voice');
       return;
     }
     setSendingToId(targetUser.id);
@@ -269,10 +333,10 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                Onlayn Foydalanuvchilarni Chaqirish
+                Qo&apos;ng&apos;iroq va Jonli Chaqiruv
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Tanlangan foydalanuvchining ekranida darhol jonli chaqiruv oynasi chiqadi
+                To&apos;g&apos;ridan-to&apos;g&apos;ri ovozli/video qo&apos;ng&apos;iroq qiling yoki faoliyatga taklif yuboring
               </p>
             </div>
           </div>
@@ -292,7 +356,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
             <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
               Nima uchun chaqirmoqchisiz?
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {ACTIVITY_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 const active = inviteType === opt.id;
@@ -301,7 +365,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setInviteType(opt.id)}
-                    className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                    className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-2 ${
                       active
                         ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 ring-1 ring-emerald-500/40'
                         : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-slate-300 dark:hover:border-slate-700'
@@ -392,10 +456,12 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
               combinedDirectory.map((person) => {
                 const isSending = sendingToId === person.id;
                 const isSent = Boolean(sentIds[person.id]);
+                const isCallSelected =
+                  inviteType === 'voice_call' || inviteType === 'video_call';
                 return (
                   <div
                     key={person.id}
-                    className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 flex items-center justify-between gap-3"
+                    className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 flex items-center justify-between gap-2 sm:gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="relative shrink-0">
@@ -411,7 +477,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
                           </div>
                         )}
                         {person.isOnline && (
-                          <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 animate-pulse" />
+                          <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900" />
                         )}
                       </div>
 
@@ -421,8 +487,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
                             {person.name}
                           </span>
                           {person.isOnline && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold shrink-0">
-                              <Radio className="w-2.5 h-2.5" />
+                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
                               Onlayn
                             </span>
                           )}
@@ -433,30 +498,64 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={isSending}
-                      onClick={() => void handleSendInvite(person)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
-                        isSent
-                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-                          : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
-                      }`}
-                    >
-                      {isSending ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : isSent ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onStartCall && (
                         <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Yuborildi</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserPlus className="w-3.5 h-3.5" />
-                          <span>Chaqirish</span>
+                          <button
+                            type="button"
+                            onClick={() => triggerDirectCall(person, 'voice')}
+                            className="p-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-600 text-emerald-700 dark:text-emerald-300 hover:text-white transition-colors cursor-pointer"
+                            title={`${person.name}ga ovozli qo'ng'iroq qilish`}
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => triggerDirectCall(person, 'video')}
+                            className="p-2 rounded-xl border border-sky-500/30 bg-sky-500/10 hover:bg-sky-600 text-sky-700 dark:text-sky-300 hover:text-white transition-colors cursor-pointer"
+                            title={`${person.name}ga video qo'ng'iroq qilish`}
+                          >
+                            <Video className="w-3.5 h-3.5" />
+                          </button>
                         </>
                       )}
-                    </button>
+
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => void handleSendInvite(person)}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+                          isSent
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
+                            : isCallSelected
+                            ? 'bg-sky-600 hover:bg-sky-700 text-white shadow-xs'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                        }`}
+                      >
+                        {isSending ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isSent ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Yuborildi</span>
+                          </>
+                        ) : isCallSelected ? (
+                          <>
+                            {inviteType === 'video_call' ? (
+                              <Video className="w-3.5 h-3.5" />
+                            ) : (
+                              <Phone className="w-3.5 h-3.5" />
+                            )}
+                            <span>Qo&apos;ng&apos;iroq</span>
+                          </>
+                        ) : (
+                          <>
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>Chaqirish</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 );
               })

@@ -1982,6 +1982,7 @@ const connectedClients = new Map<WebSocket, ConnectedClientInfo>();
 const httpPresenceMap = new Map<string, ConnectedClientInfo>();
 const userAdminAlerts = new Map<string, string>();
 const pendingUserInvites = new Map<string, any[]>();
+const pendingCallSignals = new Map<string, any[]>();
 
 interface ServerMajlisParticipant {
   userId: string;
@@ -2131,6 +2132,40 @@ function broadcastWs(payload: unknown) {
   }
 }
 
+function dispatchCallSignalToUser(targetUserId: string, signalPayload: Record<string, any>, queueFallback = true) {
+  const cleanTargetId = String(targetUserId || "").trim();
+  if (!cleanTargetId) return;
+
+  const serialized = JSON.stringify(signalPayload);
+  let deliveredViaWs = false;
+  for (const client of wss.clients) {
+    const info = connectedClients.get(client);
+    if (client.readyState === WebSocket.OPEN && info?.userId === cleanTargetId) {
+      client.send(serialized);
+      deliveredViaWs = true;
+    }
+  }
+
+  if (queueFallback || !deliveredViaWs) {
+    const existing = pendingCallSignals.get(cleanTargetId) || [];
+    const now = Date.now();
+    const fresh = existing.filter((s) => now - Number(s._ts || 0) <= 35_000);
+    fresh.push({ ...signalPayload, _ts: now });
+    pendingCallSignals.set(cleanTargetId, fresh.slice(-40));
+  }
+}
+
+const CALL_SIGNAL_TYPES = new Set([
+  "call:ring",
+  "call:accept",
+  "call:decline",
+  "call:offer",
+  "call:answer",
+  "call:ice",
+  "call:end",
+  "call:busy",
+]);
+
 wss.on("connection", (ws) => {
   // Send initial state on connect
   ws.send(
@@ -2174,6 +2209,18 @@ wss.on("connection", (ws) => {
           roomId: String(msg.roomId || "global"),
           userId: String(msg.userId),
           userName: String(msg.userName || ""),
+        });
+      } else if (CALL_SIGNAL_TYPES.has(String(msg.type || "")) && msg.targetUserId) {
+        const senderInfo = connectedClients.get(ws);
+        const fromUserId = senderInfo?.userId || String(msg.fromUserId || "");
+        if (!fromUserId) return;
+        dispatchCallSignalToUser(String(msg.targetUserId), {
+          ...msg,
+          fromUserId,
+          fromName: senderInfo?.name || msg.fromName || "Foydalanuvchi",
+          fromUsername: senderInfo?.username || msg.fromUsername || "user",
+          fromAvatar: senderInfo?.avatarUrl || msg.fromAvatar || "",
+          timestamp: new Date().toISOString(),
         });
       }
     } catch {}
@@ -2269,6 +2316,12 @@ app.post("/api/presence/heartbeat", (req, res) => {
     }
     const pendingInvites = activeInvites;
 
+    const rawSignals = pendingCallSignals.get(uid) || [];
+    const drainedSignals = rawSignals.filter((s) => nowMs - Number(s._ts || 0) <= 35_000);
+    if (rawSignals.length > 0) {
+      pendingCallSignals.delete(uid);
+    }
+
     const updatedInfo: ConnectedClientInfo = {
       userId: uid,
       name: String(dbUser?.name || name || existing?.name || "Ishtirokchi"),
@@ -2297,6 +2350,7 @@ app.post("/api/presence/heartbeat", (req, res) => {
       majlisState: getSerializedMajlisState(),
       adminAlertMessage: pendingAlert || null,
       pendingInvites,
+      pendingCallSignals: drainedSignals,
     });
   }
 
@@ -2305,7 +2359,93 @@ app.post("/api/presence/heartbeat", (req, res) => {
     onlineUsers: getOnlineUsersList(),
     majlisState: getSerializedMajlisState(),
     pendingInvites: [],
+    pendingCallSignals: [],
   });
+});
+
+app.post("/api/call/signal", (req, res) => {
+  const {
+    type,
+    callId,
+    callType = "voice",
+    fromUserId,
+    senderSnapshot,
+    targetUserId,
+    sdp,
+    candidate,
+    reason,
+  } = req.body || {};
+
+  const sender = resolveOrSyncUser(req, fromUserId, senderSnapshot);
+  if (!sender) {
+    return res.status(401).json({ error: "Qo'ng'iroq uchun avval tizimga kiring!" });
+  }
+
+  const cleanType = String(type || "").trim();
+  if (!CALL_SIGNAL_TYPES.has(cleanType)) {
+    return res.status(400).json({ error: "Noto'g'ri qo'ng'iroq signal turi." });
+  }
+
+  const rawTarget = String(targetUserId || "").trim();
+  const normTarget = rawTarget.replace(/^@+/, "").toLowerCase();
+  const target = db.users.find(
+    (u) =>
+      u.id === rawTarget ||
+      u.username.toLowerCase() === normTarget ||
+      u.email.toLowerCase() === normTarget
+  );
+
+  if (!target) {
+    return res.status(404).json({ error: "Qabul qiluvchi foydalanuvchi topilmadi!" });
+  }
+  if (target.id === sender.id) {
+    return res.status(400).json({ error: "O'zingizga qo'ng'iroq qila olmaysiz!" });
+  }
+
+  const payload: Record<string, any> = {
+    type: cleanType,
+    callId: String(callId || `call_${Date.now()}`),
+    callType: callType === "video" ? "video" : "voice",
+    fromUserId: sender.id,
+    fromName: sender.name,
+    fromUsername: sender.username,
+    fromAvatar: sender.avatarUrl || "",
+    targetUserId: target.id,
+    sdp: sdp || undefined,
+    candidate: candidate || undefined,
+    reason: reason ? String(reason).slice(0, 120) : undefined,
+    timestamp: new Date().toISOString(),
+  };
+
+  dispatchCallSignalToUser(target.id, payload, true);
+
+  if (cleanType === "call:ring") {
+    createPlatformNotification({
+      title: `${callType === "video" ? "📹" : "📞"} ${sender.name} qo'ng'iroq qilyapti`,
+      text: `${sender.name} (@${sender.username}) sizga ${callType === "video" ? "video" : "ovozli"} qo'ng'iroq yubordi.`,
+      icon: callType === "video" ? "📹" : "📞",
+      tab: "kitestgram",
+      userId: target.id,
+    });
+  }
+
+  return res.json({ success: true, deliveredTo: target.id, callId: payload.callId });
+});
+
+app.get("/api/call/signals", (req, res) => {
+  const sessionUser = resolveSessionUser(req);
+  const uid = String(
+    sessionUser?.id || req.query?.userId || req.headers["x-kitest-user-id"] || ""
+  ).trim();
+  if (!uid) {
+    return res.json({ success: true, signals: [] });
+  }
+  const now = Date.now();
+  const list = (pendingCallSignals.get(uid) || []).filter(
+    (s) => now - Number(s._ts || 0) <= 35_000
+  );
+  pendingCallSignals.delete(uid);
+  return res.json({ success: true, signals: list });
 });
 
 app.post("/api/admin/online-monitor/action", (req, res) => {
@@ -4182,10 +4322,12 @@ const handleLiveInviteSend = (req: express.Request, res: express.Response) => {
   if (!target) return res.status(404).json({ error: "Taklif etilayotgan foydalanuvchi topilmadi!" });
   if (target.id === sender.id) return res.status(400).json({ error: "O'zingizga taklif yubora olmaysiz!" });
 
-  const allowedTypes = ["quiz", "duel", "majlis", "kitestgram", "test", "trade", "custom"];
+  const allowedTypes = ["voice_call", "video_call", "quiz", "duel", "majlis", "kitestgram", "test", "trade", "custom"];
   const normalizedType = allowedTypes.includes(String(inviteType)) ? String(inviteType) : "trade";
 
   const defaultLabels: Record<string, { label: string; icon: string; tab: string }> = {
+    voice_call: { label: "Ovozli Qo'ng'iroq (Call)", icon: "📞", tab: "kitestgram" },
+    video_call: { label: "Video Qo'ng'iroq (Video Call)", icon: "📹", tab: "kitestgram" },
     quiz: { label: pin ? `KITEST QUIZ (PIN: ${pin})` : "KITEST QUIZ Jonli O'yin", icon: "🎮", tab: "kitest_lite" },
     duel: { label: "1v1 Jonli Algoritmik Duel", icon: "⚔️", tab: "duels" },
     majlis: { label: "Jonli Video Majlis", icon: "🎥", tab: "majlis" },

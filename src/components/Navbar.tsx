@@ -23,6 +23,7 @@ import {
   Cloud,
   Database,
   UserPlus,
+  Phone,
 } from 'lucide-react';
 
 export type NavTab =
@@ -97,8 +98,18 @@ interface NavbarProps {
   kitestGramUrl?: string;
   raqamliUstozUrl?: string;
   onOpenInviteModal?: (opts?: {
-    defaultType?: 'quiz' | 'duel' | 'majlis' | 'kitestgram' | 'test' | 'trade' | 'custom';
+    defaultType?:
+      | 'quiz'
+      | 'duel'
+      | 'majlis'
+      | 'kitestgram'
+      | 'test'
+      | 'trade'
+      | 'voice_call'
+      | 'video_call'
+      | 'custom';
   }) => void;
+  onOpenCallModal?: () => void;
   onOpenQuizWithPin?: (pin: string) => void;
 }
 
@@ -123,6 +134,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   soundEnabled = true,
   onLogout,
   onOpenInviteModal,
+  onOpenCallModal,
   onOpenQuizWithPin,
 }) => {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -392,17 +404,33 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
         ) : null}
 
-        {/* Quick Invite / Chaqirish Button */}
-        {currentUser && onOpenInviteModal && (
-          <button
-            type="button"
-            onClick={() => onOpenInviteModal({ defaultType: 'quiz' })}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Onlayn foydalanuvchini chaqirish"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Chaqirish</span>
-          </button>
+        {/* Quick Call & Invite / Qo'ng'iroq va Chaqirish Buttons */}
+        {currentUser && (onOpenCallModal || onOpenInviteModal) && (
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenCallModal) onOpenCallModal();
+                else onOpenInviteModal?.({ defaultType: 'voice_call' });
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Onlayn foydalanuvchiga ovozli yoki video qo'ng'iroq qilish"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Qo&apos;ng&apos;iroq</span>
+            </button>
+            {onOpenInviteModal && (
+              <button
+                type="button"
+                onClick={() => onOpenInviteModal({ defaultType: 'quiz' })}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Onlayn foydalanuvchini chaqirish"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Chaqirish</span>
+              </button>
+            )}
+          </div>
         )}
 
         {/* Theme Toggle */}

@@ -43,9 +43,28 @@ interface KitestGramViewProps {
   onRequireLogin: () => void;
   onOpenMajlis?: () => void;
   onOpenInviteModal?: (opts?: {
-    defaultType?: 'quiz' | 'duel' | 'majlis' | 'kitestgram' | 'test' | 'trade' | 'custom';
+    defaultType?:
+      | 'quiz'
+      | 'duel'
+      | 'majlis'
+      | 'kitestgram'
+      | 'test'
+      | 'trade'
+      | 'voice_call'
+      | 'video_call'
+      | 'custom';
     targetUserId?: string;
   }) => void;
+  onStartCall?: (
+    targetUser: {
+      id: string;
+      name: string;
+      username: string;
+      avatarUrl?: string;
+      role?: string;
+    },
+    callType: 'voice' | 'video'
+  ) => void;
 }
 
 interface TelegramChat {
@@ -853,19 +872,67 @@ export const KitestGramView: React.FC<KitestGramViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (onOpenInviteModal) {
+                if (!currentUser || currentUser.isIncognito) {
+                  onRequireLogin();
+                  return;
+                }
+                if (activeChat.type === 'dm' && activeChat.recipientUser && onStartCall) {
+                  onStartCall(
+                    {
+                      id: activeChat.recipientUser.id,
+                      name: activeChat.recipientUser.name,
+                      username: activeChat.recipientUser.username,
+                      avatarUrl: activeChat.recipientUser.avatarUrl,
+                      role: activeChat.recipientUser.role,
+                    },
+                    'voice'
+                  );
+                } else if (onOpenInviteModal) {
                   onOpenInviteModal({
-                    defaultType: activeChat.type === 'dm' ? 'kitestgram' : 'majlis',
+                    defaultType: 'voice_call',
                     targetUserId: activeChat.recipientUser?.id,
                   });
                 } else {
-                  showNotice("Audio qo'ng'iroq uchun Video Majlisdan foydalaning!");
+                  showNotice("Ovozli qo'ng'iroq uchun shaxsiy chat yoki Video Majlisdan foydalaning!");
+                }
+              }}
+              className="p-2 rounded-xl bg-[#242F3D] hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-400 transition-colors cursor-pointer"
+              title="Haqiqiy ovozli qo'ng'iroq"
+            >
+              <Phone className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentUser || currentUser.isIncognito) {
+                  onRequireLogin();
+                  return;
+                }
+                if (activeChat.type === 'dm' && activeChat.recipientUser && onStartCall) {
+                  onStartCall(
+                    {
+                      id: activeChat.recipientUser.id,
+                      name: activeChat.recipientUser.name,
+                      username: activeChat.recipientUser.username,
+                      avatarUrl: activeChat.recipientUser.avatarUrl,
+                      role: activeChat.recipientUser.role,
+                    },
+                    'video'
+                  );
+                } else if (onOpenInviteModal) {
+                  onOpenInviteModal({
+                    defaultType: 'video_call',
+                    targetUserId: activeChat.recipientUser?.id,
+                  });
+                } else if (onOpenMajlis) {
+                  onOpenMajlis();
                 }
               }}
               className="p-2 rounded-xl bg-[#242F3D] hover:bg-sky-500/20 text-slate-300 hover:text-sky-400 transition-colors cursor-pointer"
-              title="Jonli chaqiruv yuborish"
+              title="Haqiqiy video qo'ng'iroq"
             >
-              <Phone className="w-4 h-4" />
+              <Video className="w-4 h-4" />
             </button>
           </div>
         </div>

@@ -54,6 +54,7 @@ import {
   Image as ImageIcon,
   Video,
   Music,
+  FlaskConical,
 } from 'lucide-react';
 import { User, PublishedAiApp } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
@@ -69,6 +70,9 @@ import {
 import {
   bundleProjectFilesToHtml,
   countDistinctFolders,
+  detectPrimaryLanguageAndCommands,
+  extractTestFiles,
+  isWebRunnableProject,
 } from '../utils/projectBundler';
 import { KitestVideoScenePlayer } from './KitestVideoScenePlayer';
 
@@ -208,7 +212,7 @@ type StudioSidebarSection =
   | 'memory'
   | 'settings';
 
-type InspectorTab = 'preview' | 'code' | 'console' | 'errors' | 'project_settings';
+type InspectorTab = 'preview' | 'code' | 'tests' | 'console' | 'errors' | 'project_settings';
 
 interface KitestAIGeminiAssistantProps {
   currentUser: User | null;
@@ -232,8 +236,8 @@ interface KitestAIGeminiAssistantProps {
 
 const CHAT_STORAGE_KEY = 'kitest_ai_chat_v2';
 
-function buildSandboxedDocument(files: ProjectFileItem[], title: string): string {
-  return bundleProjectFilesToHtml(files, title, { includeBridge: true });
+function buildSandboxedDocument(files: ProjectFileItem[], title: string, projectType?: string): string {
+  return bundleProjectFilesToHtml(files, title, { includeBridge: true, projectType });
 }
 
 interface TreeFolderNode {
@@ -275,12 +279,34 @@ function buildProjectTree(files: ProjectFileItem[]): TreeFolderNode {
 
 const ProjectFolderTree: React.FC<{
   files: ProjectFileItem[];
+  plannedPaths?: string[];
   selectedPath: string;
   onSelect: (path: string) => void;
   darkSurface?: boolean;
-}> = ({ files, selectedPath, onSelect, darkSurface = false }) => {
-  const tree = useMemo(() => buildProjectTree(files), [files]);
+  buildingPath?: string | null;
+  completedPaths?: string[];
+}> = ({
+  files,
+  plannedPaths = [],
+  selectedPath,
+  onSelect,
+  darkSurface = false,
+  buildingPath,
+  completedPaths = [],
+}) => {
+  const existingSet = useMemo(() => new Set(files.map((f) => f.path)), [files]);
+  const combinedFiles = useMemo(() => {
+    const merged = [...files];
+    for (const p of plannedPaths) {
+      if (p && !existingSet.has(p)) {
+        merged.push({ path: p, language: 'text', content: '' });
+      }
+    }
+    return merged;
+  }, [files, plannedPaths, existingSet]);
+  const tree = useMemo(() => buildProjectTree(combinedFiles), [combinedFiles]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const completedSet = useMemo(() => new Set(completedPaths), [completedPaths]);
 
   const toggleFolder = (folderPath: string) => {
     setCollapsed((prev) => ({ ...prev, [folderPath]: !prev[folderPath] }));
@@ -327,27 +353,42 @@ const ProjectFolderTree: React.FC<{
         {sortedFiles.map((f) => {
           const fileName = f.path.split('/').pop() || f.path;
           const isActive = selectedPath === f.path;
+          const isPending = !existingSet.has(f.path);
+          const isWriting = buildingPath === f.path;
           return (
             <button
               key={f.path}
               type="button"
-              onClick={() => onSelect(f.path)}
+              disabled={isPending && !isWriting}
+              onClick={() => {
+                if (!isPending) onSelect(f.path);
+              }}
               style={{ paddingLeft: `${depth * 12 + (depth > 0 ? 18 : 8)}px` }}
-              className={`w-full py-1.5 pr-2 rounded-lg text-[11px] font-mono flex items-center justify-between gap-1.5 cursor-pointer text-left transition-colors ${
+              className={`w-full py-1.5 pr-2 rounded-lg text-[11px] font-mono flex items-center justify-between gap-1.5 text-left transition-colors ${
                 isActive
-                  ? 'bg-[#4f5bff] text-white font-bold'
+                  ? 'bg-[#4f5bff] text-white font-bold cursor-pointer'
+                  : isWriting
+                  ? 'bg-[#4f5bff]/15 text-[#4f5bff] dark:text-sky-300 font-semibold'
+                  : isPending
+                  ? 'text-slate-400 dark:text-slate-500 opacity-65 cursor-default'
                   : darkSurface
-                  ? 'text-slate-300 hover:bg-slate-800/80'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'text-slate-300 hover:bg-slate-800/80 cursor-pointer'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
               }`}
               title={f.path}
             >
               <span className="truncate flex items-center gap-1.5 min-w-0">
-                <FileCode2 className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                {isWriting ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-[#4f5bff] dark:text-sky-400" />
+                ) : completedSet.has(f.path) ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                ) : (
+                  <FileCode2 className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                )}
                 <span className="truncate">{fileName}</span>
               </span>
               <span className="text-[10px] opacity-65 tabular-nums shrink-0">
-                {String(f.content || '').split('\n').length}
+                {isWriting ? '...' : isPending ? 'reja' : String(f.content || '').split('\n').length}
               </span>
             </button>
           );
@@ -554,22 +595,17 @@ const InlineChatArtifactCard: React.FC<{
   onDownloadZip: () => void;
   onPublish: () => void;
 }> = ({ artifact, isDark, onOpenInCanvas, onDownloadZip, onPublish }) => {
-  const hasWebEntry = useMemo(
-    () =>
-      artifact.files.some(
-        (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
-      ),
-    [artifact.files]
-  );
-  const [viewMode, setViewMode] = useState<'preview' | 'code'>(hasWebEntry ? 'preview' : 'code');
+  const hasWebEntry = useMemo(() => isWebRunnableProject(artifact.files), [artifact.files]);
+  const testCount = useMemo(() => extractTestFiles(artifact.files).length, [artifact.files]);
+  const [viewMode, setViewMode] = useState<'preview' | 'code'>('preview');
   const [selectedArtifactFile, setSelectedArtifactFile] = useState<string>(
     artifact.files[0]?.path || ''
   );
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [runNonce, setRunNonce] = useState(0);
   const srcDoc = useMemo(
-    () => (hasWebEntry ? buildSandboxedDocument(artifact.files, artifact.title) : ''),
-    [artifact.files, artifact.title, hasWebEntry]
+    () => buildSandboxedDocument(artifact.files, artifact.title, artifact.projectType),
+    [artifact.files, artifact.title, artifact.projectType]
   );
   const currentCodeFile =
     artifact.files.find((f) => f.path === selectedArtifactFile) || artifact.files[0];
@@ -612,52 +648,49 @@ const InlineChatArtifactCard: React.FC<{
               {countDistinctFolders(artifact.files) > 0
                 ? ` · ${countDistinctFolders(artifact.files)} papka`
                 : ''}
+              {testCount > 0 ? ` · ${testCount} test` : ''}
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {hasWebEntry && (
-            <div
-              className={`flex items-center p-0.5 rounded-lg border text-[11px] font-semibold ${
-                isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setViewMode('preview')}
-                className={`px-2 py-1 rounded-md cursor-pointer whitespace-nowrap ${
-                  viewMode === 'preview'
-                    ? 'bg-[#4f5bff] text-white'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                Jonli
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('code')}
-                className={`px-2 py-1 rounded-md cursor-pointer whitespace-nowrap ${
-                  viewMode === 'code'
-                    ? 'bg-[#4f5bff] text-white'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                Kod
-              </button>
-            </div>
-          )}
-
-          {hasWebEntry && (
+          <div
+            className={`flex items-center p-0.5 rounded-lg border text-[11px] font-semibold ${
+              isDark ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
+            }`}
+          >
             <button
               type="button"
-              onClick={() => setRunNonce((n) => n + 1)}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-              title="Qayta ishga tushirish"
+              onClick={() => setViewMode('preview')}
+              className={`px-2 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                viewMode === 'preview'
+                  ? 'bg-[#4f5bff] text-white'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              {hasWebEntry ? 'Jonli' : 'Workbench'}
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setViewMode('code')}
+              className={`px-2 py-1 rounded-md cursor-pointer whitespace-nowrap ${
+                viewMode === 'code'
+                  ? 'bg-[#4f5bff] text-white'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Kod
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setRunNonce((n) => n + 1)}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            title="Qayta ishga tushirish"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
 
           <button
             type="button"
@@ -690,7 +723,7 @@ const InlineChatArtifactCard: React.FC<{
         </div>
       </div>
 
-      {viewMode === 'preview' && hasWebEntry ? (
+      {viewMode === 'preview' ? (
         <iframe
           key={runNonce}
           title={artifact.title}
@@ -815,7 +848,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [projectDesc, setProjectDesc] = useState<string>(initialArtifact?.description || '');
   const [projectType, setProjectType] = useState<string>(initialArtifact?.mode || 'website');
   const [activeModel, setActiveModel] = useState<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'>(
-    'gemini-3.5-flash-lite'
+    'gemini-4-hydrogen'
   );
   const [projectFiles, setProjectFiles] = useState<ProjectFileItem[]>(() =>
     Array.isArray(initialArtifact?.files) && initialArtifact.files.length > 0
@@ -855,6 +888,13 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [canvasError, setCanvasError] = useState('');
   const [canvasRefinePrompt, setCanvasRefinePrompt] = useState('');
   const [isRefiningCanvas, setIsRefiningCanvas] = useState(false);
+  const [isBuildingProject, setIsBuildingProject] = useState(false);
+  const [buildingFilePath, setBuildingFilePath] = useState<string | null>(null);
+  const [completedFilePaths, setCompletedFilePaths] = useState<string[]>([]);
+  const [plannedTotalFiles, setPlannedTotalFiles] = useState<number>(0);
+  const [plannedPaths, setPlannedPaths] = useState<string[]>([]);
+  const [currentBatchLabel, setCurrentBatchLabel] = useState<string>('');
+  const [codeSearch, setCodeSearch] = useState<string>('');
 
   // GitHub Modal
   const [githubModalOpen, setGithubModalOpen] = useState(false);
@@ -1140,9 +1180,30 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     [projectFiles, selectedFilePath]
   );
 
+  const canvasHasWebEntry = useMemo(
+    () => isWebRunnableProject(projectFiles),
+    [projectFiles]
+  );
+
+  const canvasTestFiles = useMemo(
+    () => extractTestFiles(projectFiles),
+    [projectFiles]
+  );
+
+  const canvasLangMeta = useMemo(
+    () => detectPrimaryLanguageAndCommands(projectFiles, projectType),
+    [projectFiles, projectType]
+  );
+
+  const filteredCanvasFiles = useMemo(() => {
+    const q = codeSearch.trim().toLowerCase();
+    if (!q) return projectFiles;
+    return projectFiles.filter((f) => f.path.toLowerCase().includes(q));
+  }, [projectFiles, codeSearch]);
+
   const previewSrcDoc = useMemo(
-    () => buildSandboxedDocument(projectFiles, projectTitle),
-    [projectFiles, projectTitle]
+    () => buildSandboxedDocument(projectFiles, projectTitle, projectType),
+    [projectFiles, projectTitle, projectType]
   );
 
   const pushFilesWithUndo = (nextFiles: ProjectFileItem[]) => {
@@ -1177,21 +1238,21 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     summary?: string;
     files: ProjectFileItem[];
   }) => {
-    const hasWeb = art.files.some(
-      (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
-    );
     setActiveProjectKey(art.projectKey || '');
     setProjectTitle(art.title || 'KITEST AI Loyiha');
     setProjectDesc(art.summary || '');
     setProjectType(art.projectType || 'website');
-    setProjectFiles(art.files);
+    setProjectFiles(art.files.slice(0, 100));
     if (art.files[0]) setSelectedFilePath(art.files[0].path);
+    setPlannedPaths([]);
+    setPlannedTotalFiles(art.files.length);
+    setCurrentBatchLabel('');
     setConsoleLogs([]);
     setRuntimeErrors([]);
     setPublishResult(null);
     setCanvasError('');
     setCanvasStatusMsg('');
-    setInspectorTab(hasWeb ? 'preview' : 'code');
+    setInspectorTab('preview');
     setCanvasOpen(true);
     setSidebarCollapsed(true);
     setMobileSplitTab('canvas');
@@ -1211,15 +1272,15 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
         setCustomSlugInput(data.project.slug || '');
         const loadedFiles: ProjectFileItem[] = Array.isArray(data.files) ? data.files : [];
         if (loadedFiles.length > 0) {
-          setProjectFiles(loadedFiles);
+          setProjectFiles(loadedFiles.slice(0, 100));
           setSelectedFilePath(loadedFiles[0].path);
         }
-        const hasWeb = loadedFiles.some(
-          (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
-        );
+        setPlannedPaths([]);
+        setPlannedTotalFiles(loadedFiles.length);
+        setCurrentBatchLabel('');
         setProjectVersions(Array.isArray(data.versions) ? data.versions : []);
         setSidebarSection('chat');
-        setInspectorTab(hasWeb ? 'preview' : 'code');
+        setInspectorTab('preview');
         setCanvasOpen(true);
         setSidebarCollapsed(true);
         setMobileSplitTab('canvas');
@@ -1463,6 +1524,36 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       { id: 'connect', label: "So'rov yuborilmoqda", status: 'in_progress' },
     ]);
 
+    const qLower = q.toLowerCase();
+    const hasBuildVerb =
+      /\b(yarat|yasa|yasab|qur|tuzib|yozib|ishlab|build|create|make|generate)\b/i.test(qLower);
+    const hasProjectNoun =
+      /\b(platforma|sayt|veb|web|o'yin|oyin|game|ilova|app|simulyator|simulyatsiya|dastur|kalkulyator|dashboard|portal|olam|dunyo|3d|python|react|typescript|c\+\+|java|kotlin|rust|golang|sql|html|tizim)\b/i.test(
+        qLower
+      );
+    const isQuizOrMediaOnly =
+      /\b(viktorina|quiz|kahoot|rasm|surat|musiqa|qo'shiq|video\s*kurs|darslik|kitob)\b/i.test(
+        qLower
+      ) && !/\b(platforma|sayt|veb|o'yin|oyin|game|ilova|simulyator|olam|dunyo|3d)\b/i.test(qLower);
+    const optimisticBuildOpened = hasBuildVerb && hasProjectNoun && !isQuizOrMediaOnly;
+    let receivedBuildEvents = false;
+    if (optimisticBuildOpened) {
+      setIsBuildingProject(true);
+      setBuildingFilePath(null);
+      setCompletedFilePaths([]);
+      setPlannedTotalFiles(0);
+      setPlannedPaths([]);
+      setCurrentBatchLabel('');
+      if (!canvasOpen || projectFiles.length === 0) {
+        setProjectTitle(q.slice(0, 52));
+        setProjectFiles([]);
+      }
+      setInspectorTab('code');
+      setCanvasOpen(true);
+      setSidebarCollapsed(true);
+      setMobileSplitTab('canvas');
+    }
+
     const controller = new AbortController();
     chatAbortRef.current = controller;
     let timedOut = false;
@@ -1477,7 +1568,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     const maxTotalTimeoutId = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 360000);
+    }, 600000);
     armIdleWatchdog();
 
     try {
@@ -1546,8 +1637,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             useRag: true,
             allowAutoMemory,
             deepReasoning: reasoningMode === 'pro',
-            preferredModel:
-              reasoningMode === 'fast' ? 'gemini-3.5-flash-lite' : activeModel,
+            preferredModel: activeModel || 'gemini-4-hydrogen',
             history: historyPayload,
             userName: currentUser?.name || "Foydalanuvchi",
             clientMutationId,
@@ -1612,15 +1702,90 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   autoSavedMemCount += 1;
                   void loadMemories();
                   window.dispatchEvent(new Event('kitest:memories_changed'));
+                } else if (evt.type === 'project_build_start') {
+                  receivedBuildEvents = true;
+                  setIsBuildingProject(true);
+                  setBuildingFilePath(null);
+                  setCompletedFilePaths([]);
+                  setPlannedTotalFiles(0);
+                  setPlannedPaths([]);
+                  setCurrentBatchLabel('');
+                  setProjectTitle(String(evt.title || 'Yangi Loyiha'));
+                  setProjectType(String(evt.projectType || 'website'));
+                  setProjectFiles([]);
+                  setSelectedFilePath('');
+                  setInspectorTab('code');
+                  setCanvasOpen(true);
+                  setSidebarCollapsed(true);
+                  setMobileSplitTab('canvas');
+                } else if (evt.type === 'project_blueprint') {
+                  receivedBuildEvents = true;
+                  const batchPaths: string[] = Array.isArray(evt.batches)
+                    ? evt.batches.flatMap((b: any) =>
+                        Array.isArray(b.files) ? b.files.map((f: any) => String(f.path || '')) : []
+                      )
+                    : [];
+                  setPlannedTotalFiles(Number(evt.totalPlannedFiles || batchPaths.length || 0));
+                  setPlannedPaths(batchPaths.filter(Boolean).slice(0, 100));
+                  if (evt.title) setProjectTitle(String(evt.title));
+                  if (evt.language) setProjectType(String(evt.language));
+                  setInspectorTab('code');
+                  setCanvasOpen(true);
+                  setSidebarCollapsed(true);
+                  setMobileSplitTab('canvas');
+                } else if (evt.type === 'project_batch_start') {
+                  receivedBuildEvents = true;
+                  setCurrentBatchLabel(
+                    `${Number(evt.batchIndex || 1)}/${Number(evt.totalBatches || 1)}: ${String(
+                      evt.stageLabel || ''
+                    )}`
+                  );
+                } else if (evt.type === 'project_file_writing' && evt.path) {
+                  receivedBuildEvents = true;
+                  setIsBuildingProject(true);
+                  setBuildingFilePath(String(evt.path));
+                  setInspectorTab('code');
+                  setCanvasOpen(true);
+                } else if (evt.type === 'project_file_progress' && evt.path) {
+                  receivedBuildEvents = true;
+                  const nextFile: ProjectFileItem = {
+                    path: String(evt.path),
+                    language: String(evt.language || 'text'),
+                    content: String(evt.content || ''),
+                    isEntry: Boolean(evt.isEntry),
+                  };
+                  if (Number(evt.totalPlanned) > 0) {
+                    setPlannedTotalFiles(Number(evt.totalPlanned));
+                  }
+                  setIsBuildingProject(true);
+                  setBuildingFilePath(null);
+                  setCompletedFilePaths((prev) =>
+                    prev.includes(nextFile.path) ? prev : [...prev, nextFile.path]
+                  );
+                  setProjectFiles((prev) => {
+                    const idx = prev.findIndex((f) => f.path === nextFile.path);
+                    if (idx >= 0) {
+                      return prev.map((f, i) => (i === idx ? nextFile : f));
+                    }
+                    return [...prev, nextFile].slice(0, 100);
+                  });
+                  setSelectedFilePath(nextFile.path);
+                  setInspectorTab('code');
+                  setCanvasOpen(true);
+                  setMobileSplitTab('canvas');
                 } else if (evt.type === 'ui_action' && evt.action) {
                   const act = evt.action;
                   if (act.type === 'chat_artifact' && Array.isArray(act.files)) {
+                    receivedBuildEvents = true;
+                    setIsBuildingProject(false);
+                    setBuildingFilePath(null);
+                    setCurrentBatchLabel('');
                     chatArtifact = {
                       projectKey: act.projectKey,
                       title: String(act.title || 'Loyiha'),
                       projectType: String(act.projectType || 'website'),
                       summary: String(act.summary || ''),
-                      files: act.files,
+                      files: act.files.slice(0, 100),
                     };
                     openArtifactInCanvas(chatArtifact);
                     void loadStudioProjects();
@@ -1814,6 +1979,14 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       setStreamingText('');
       setStreamingStatus('');
       setStreamingWorkflowSteps([]);
+      setIsBuildingProject(false);
+      setBuildingFilePath(null);
+      if (optimisticBuildOpened && !receivedBuildEvents) {
+        setProjectFiles((prev) => {
+          if (prev.length === 0) setCanvasOpen(false);
+          return prev;
+        });
+      }
     }
   };
 
@@ -2453,7 +2626,29 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                             type="button"
                             onClick={() =>
                               void handleSendChat(
-                                "Menga zamonaviy ilmiy kalkulyator va funksiyalar grafigi veb-ilovasini ko'p faylli qilib yaratib yon oynada ko'rsat!"
+                                "Three.js bilan kunduzi-kechasi almashadigan, daraxtlari, suvi, qushlari va boshqariladigan qahramoni bor 3D Jonli Olam o'yinini yarat!"
+                              )
+                            }
+                            className={`p-4 rounded-2xl border transition-all hover:-translate-y-0.5 cursor-pointer flex items-start gap-3 ${cardBg} hover:border-sky-500`}
+                          >
+                            <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                              <Gamepad2 className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                                3D Jonli Olam Studio
+                              </div>
+                              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                Three.js PBR materiallar, yorug&apos;lik, ekotizim va WebAudio ovozli 3D dunyo
+                              </p>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSendChat(
+                                "Menga zamonaviy ta'lim platformasi va statistik panelini ko'p faylli arxitekturada testlari bilan yaratib yon oynada ko'rsat!"
                               )
                             }
                             className={`p-4 rounded-2xl border transition-all hover:-translate-y-0.5 cursor-pointer flex items-start gap-3 ${cardBg} hover:border-[#4f5bff]`}
@@ -2463,10 +2658,32 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                             </div>
                             <div className="min-w-0">
                               <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-                                Veb-ilova &amp; 3D Loyiha
+                                100 Faylgacha Platforma
                               </div>
                               <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                                Ko&apos;p faylli sayt, kalkulyator yoki 3D o&apos;yinni jonli Canvasda yasash
+                                Bosqichma-bosqich arxitektura, ko&apos;p papkali kod va jonli Preview
+                              </p>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSendChat(
+                                "Python tilida FastAPI asosidagi talabalar reytingi loyihasini Clean Architecture va pytest testlari bilan ko'p faylli qilib yozib ber."
+                              )
+                            }
+                            className={`p-4 rounded-2xl border transition-all hover:-translate-y-0.5 cursor-pointer flex items-start gap-3 ${cardBg} hover:border-amber-500`}
+                          >
+                            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                              <FileCode2 className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                                Python / C++ / Rust + Testlar
+                              </div>
+                              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                Barcha tillarda modulli arxitektura, avtomatik testlar va ZIP yuklash
                               </p>
                             </div>
                           </button>
@@ -2489,50 +2706,6 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                               </div>
                               <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                                 Test Yaratish bo&apos;limiga kirib ko&apos;z oldingizda test va viktorina tuzish
-                              </p>
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleSendChat(
-                                "Python tilida FastAPI asosidagi talabalar reytingi loyihasini ko'p faylli qilib yozib ber (main.py, models.py, storage.py)."
-                              )
-                            }
-                            className={`p-4 rounded-2xl border transition-all hover:-translate-y-0.5 cursor-pointer flex items-start gap-3 ${cardBg} hover:border-amber-500`}
-                          >
-                            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                              <FileCode2 className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-                                Python / C++ / TS Kod
-                              </div>
-                              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                                Istalgan dasturlash tilida to&apos;liq algoritm va arxitektura yozish
-                              </p>
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleSendChat(
-                                "HTML5 + Three.js yordamida qiziqarli 3D Kosmik Poyga o'yinini yaratib yon oynada ishga tushir!"
-                              )
-                            }
-                            className={`p-4 rounded-2xl border transition-all hover:-translate-y-0.5 cursor-pointer flex items-start gap-3 ${cardBg} hover:border-sky-500`}
-                          >
-                            <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
-                              <Gamepad2 className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-                                3D O&apos;yin Studio
-                              </div>
-                              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                                Three.js va HTML5 Canvas yordamida interaktiv 3D o&apos;yin yaratish
                               </p>
                             </div>
                           </button>
@@ -2966,7 +3139,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       </div>
                     ) : (
                       <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                        Python, C++, Java, TypeScript, React, SQL, HTML/CSS/JS qo&apos;llab-quvvatlanadi
+                        Python, C++, Java, Rust, Go, TypeScript, 3D Three.js · 100 faylgacha
                       </span>
                     )}
 
@@ -3076,7 +3249,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           )}
 
           {/* SLIDE-IN CANVAS EDITOR & LIVE INSPECTOR (responsive: full tab on <lg, 56% split on lg+) */}
-          {canvasOpen && sidebarSection === 'chat' && projectFiles.length > 0 && (
+          {canvasOpen && sidebarSection === 'chat' && (projectFiles.length > 0 || isBuildingProject) && (
             <motion.aside
               initial={{ opacity: 0, x: 24 }}
               animate={{ opacity: 1, x: 0 }}
@@ -3179,8 +3352,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                 <div className="flex flex-wrap items-center gap-1">
                   {(
                     [
-                      { id: 'preview', label: 'Preview', icon: Eye },
+                      { id: 'preview', label: canvasHasWebEntry ? 'Preview' : 'Workbench', icon: Eye },
                       { id: 'code', label: `Kod (${projectFiles.length})`, icon: Code2 },
+                      { id: 'tests', label: `Testlar (${canvasTestFiles.length})`, icon: FlaskConical },
                       { id: 'console', label: `Console (${consoleLogs.length})`, icon: Terminal },
                       { id: 'errors', label: `Xatolar (${runtimeErrors.length})`, icon: AlertTriangle },
                       { id: 'project_settings', label: 'Nashr & Tarix', icon: Settings },
@@ -3194,7 +3368,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                         onClick={() => setInspectorTab(t.id)}
                         className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
                           inspectorTab === t.id
-                            ? 'bg-[#4f5bff] text-white'
+                            ? t.id === 'tests'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#4f5bff] text-white'
                             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                       >
@@ -3205,7 +3381,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   })}
                 </div>
 
-                {inspectorTab === 'preview' && (
+                {inspectorTab === 'preview' && canvasHasWebEntry && (
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -3283,9 +3459,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       srcDoc={previewSrcDoc}
                       sandbox="allow-scripts allow-forms allow-modals"
                       className={`border rounded-xl bg-white transition-all ${
-                        previewViewport === 'mobile'
+                        previewViewport === 'mobile' && canvasHasWebEntry
                           ? 'w-[375px]'
-                          : previewViewport === 'tablet'
+                          : previewViewport === 'tablet' && canvasHasWebEntry
                           ? 'w-[768px]'
                           : 'w-full'
                       }`}
@@ -3294,72 +3470,187 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                 )}
 
                 {inspectorTab === 'code' && (
-                  <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3 min-h-[380px]">
-                    <div className={`md:col-span-4 rounded-xl border p-2 flex flex-col gap-1 overflow-y-auto max-h-[520px] ${cardBg}`}>
-                      <div className="flex items-center justify-between pb-1.5 mb-1 border-b border-slate-200 dark:border-slate-800">
-                        <span className="text-xs font-bold tabular-nums">
-                          Papkalar &amp; Fayllar ({projectFiles.length})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setIsAddingFile(!isAddingFile)}
-                          className="p-1 rounded hover:bg-slate-200/50 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Yangi fayl yoki papka/fayl qo'shish"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
+                  <div className="flex-1 flex flex-col gap-2.5 min-h-[380px]">
+                    {isBuildingProject && (
+                      <div className="px-3 py-2 rounded-xl bg-[#4f5bff]/10 border border-[#4f5bff]/25 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 font-bold text-[#4f5bff] dark:text-sky-300 min-w-0">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span className="truncate">
+                              {buildingFilePath
+                                ? `Yozilmoqda: ${buildingFilePath}`
+                                : currentBatchLabel
+                                ? currentBatchLabel
+                                : projectFiles.length === 0
+                                ? 'Arxitektura va modullar rejalashtirilmoqda...'
+                                : 'Keyingi modul yozilmoqda...'}
+                            </span>
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-300 shrink-0">
+                            {projectFiles.length}
+                            {plannedTotalFiles > 0 ? ` / ${plannedTotalFiles}` : ''} fayl
+                          </span>
+                        </div>
+                        {plannedTotalFiles > 0 && (
+                          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-[#4f5bff] transition-all duration-300"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round((projectFiles.length / plannedTotalFiles) * 100)
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        )}
                       </div>
-                      {isAddingFile && (
-                        <div className="flex gap-1 my-1">
+                    )}
+                    {projectFiles.length === 0 && plannedPaths.length === 0 && isBuildingProject ? (
+                      <div className={`flex-1 rounded-xl border p-6 flex flex-col items-center justify-center text-center space-y-3 ${cardBg}`}>
+                        <Loader2 className="w-8 h-8 animate-spin text-[#4f5bff]" />
+                        <div className="text-sm font-bold">
+                          Bosqichma-bosqich arxitektura tuzilmoqda
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                          Birinchi modul yozilishi bilan papkalar daraxti va kod shu oynada ko&apos;z oldingizda yig&apos;iladi.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3 min-h-[380px]">
+                        <div className={`md:col-span-4 rounded-xl border p-2 flex flex-col gap-1.5 overflow-y-auto max-h-[520px] ${cardBg}`}>
+                          <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                            <span className="text-xs font-bold tabular-nums">
+                              Papkalar ({projectFiles.length}
+                              {plannedPaths.length > projectFiles.length ? `/${plannedPaths.length}` : ''}
+                              )
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setIsAddingFile(!isAddingFile)}
+                              className="p-1 rounded hover:bg-slate-200/50 dark:hover:bg-slate-800 cursor-pointer"
+                              title="Yangi fayl yoki papka/fayl qo'shish"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                           <input
                             type="text"
-                            value={newFileName}
-                            onChange={(e) => setNewFileName(e.target.value)}
-                            placeholder="src/components/Card.js"
-                            className={`flex-1 px-2 py-1 rounded border text-xs font-mono ${inputCls}`}
+                            value={codeSearch}
+                            onChange={(e) => setCodeSearch(e.target.value)}
+                            placeholder="Fayl qidirish..."
+                            className={`w-full px-2 py-1 rounded border text-[11px] font-mono ${inputCls}`}
                           />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const clean = newFileName.trim().replace(/^\/+/, '');
-                              if (!clean) return;
-                              const ext = clean.split('.').pop() || 'text';
-                              pushFilesWithUndo([...projectFiles, { path: clean, language: ext, content: '' }]);
-                              setSelectedFilePath(clean);
-                              setNewFileName('');
-                              setIsAddingFile(false);
-                            }}
-                            className="px-2 py-1 rounded bg-[#4f5bff] text-white text-xs font-bold cursor-pointer"
-                          >
-                            +
-                          </button>
+                          {isAddingFile && (
+                            <div className="flex gap-1 my-1">
+                              <input
+                                type="text"
+                                value={newFileName}
+                                onChange={(e) => setNewFileName(e.target.value)}
+                                placeholder="src/components/Card.js"
+                                className={`flex-1 px-2 py-1 rounded border text-xs font-mono ${inputCls}`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const clean = newFileName.trim().replace(/^\/+/, '');
+                                  if (!clean) return;
+                                  const ext = clean.split('.').pop() || 'text';
+                                  pushFilesWithUndo([...projectFiles, { path: clean, language: ext, content: '' }]);
+                                  setSelectedFilePath(clean);
+                                  setNewFileName('');
+                                  setIsAddingFile(false);
+                                }}
+                                className="px-2 py-1 rounded bg-[#4f5bff] text-white text-xs font-bold cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
+                          )}
+                          <ProjectFolderTree
+                            files={filteredCanvasFiles}
+                            plannedPaths={codeSearch ? [] : plannedPaths}
+                            selectedPath={activeFile?.path || ''}
+                            onSelect={(p) => setSelectedFilePath(p)}
+                            buildingPath={buildingFilePath}
+                            completedPaths={completedFilePaths}
+                          />
                         </div>
-                      )}
-                      <ProjectFolderTree
-                        files={projectFiles}
-                        selectedPath={activeFile?.path || ''}
-                        onSelect={(p) => setSelectedFilePath(p)}
-                      />
-                    </div>
-                    <div className="md:col-span-8 flex flex-col gap-2">
-                      <div className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 text-[11px] font-mono text-slate-600 dark:text-slate-300 flex items-center justify-between">
-                        <span className="truncate">{activeFile?.path || ''}</span>
-                        <span className="tabular-nums opacity-75">
-                          {String(activeFile?.content || '').split('\n').length} qator
-                        </span>
+                        <div className="md:col-span-8 flex flex-col gap-2">
+                          <div className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 text-[11px] font-mono text-slate-600 dark:text-slate-300 flex items-center justify-between">
+                            <span className="truncate">{activeFile?.path || ''}</span>
+                            <span className="tabular-nums opacity-75">
+                              {String(activeFile?.content || '').split('\n').length} qator
+                            </span>
+                          </div>
+                          <textarea
+                            value={activeFile?.content || ''}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setProjectFiles((prev) =>
+                                prev.map((f) => (f.path === activeFile?.path ? { ...f, content: v } : f))
+                              );
+                            }}
+                            spellCheck={false}
+                            className={`flex-1 min-h-[340px] p-3 rounded-xl border font-mono text-xs resize-none ${inputCls}`}
+                          />
+                        </div>
                       </div>
-                      <textarea
-                        value={activeFile?.content || ''}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setProjectFiles((prev) =>
-                            prev.map((f) => (f.path === activeFile?.path ? { ...f, content: v } : f))
-                          );
-                        }}
-                        spellCheck={false}
-                        className={`flex-1 min-h-[340px] p-3 rounded-xl border font-mono text-xs resize-none ${inputCls}`}
-                      />
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === 'tests' && (
+                  <div className={`flex-1 rounded-xl border p-4 space-y-3 overflow-y-auto ${cardBg}`}>
+                    <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                          {canvasLangMeta.languageLabel} · {canvasTestFiles.length} ta avtomatik test fayli
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-300 mt-0.5">
+                          $ {canvasLangMeta.testCmd}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(canvasLangMeta.testCmd)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Buyruqni nusxalash
+                      </button>
                     </div>
+
+                    {canvasTestFiles.length === 0 ? (
+                      <div className="p-6 rounded-xl border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+                        Hozircha test fayli topilmadi. Pastdagi o&apos;zgartirish maydoniga &ldquo;Avtomatik testlar qo&apos;sh&rdquo; deb yozing.
+                      </div>
+                    ) : (
+                      canvasTestFiles.map((tf) => (
+                        <div
+                          key={tf.path}
+                          className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+                        >
+                          <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs font-mono">
+                            <span className="text-emerald-600 dark:text-emerald-400 font-bold truncate">
+                              {tf.path}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedFilePath(tf.path);
+                                setInspectorTab('code');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#4f5bff] text-white font-sans text-[11px] font-bold cursor-pointer"
+                            >
+                              Kodni tahrirlash
+                            </button>
+                          </div>
+                          <pre className="p-3 max-h-52 overflow-auto text-[11.5px] font-mono whitespace-pre bg-slate-950 text-slate-200">
+                            {tf.content}
+                          </pre>
+                        </div>
+                      ))
+                    )}
                   </div>
                 )}
 

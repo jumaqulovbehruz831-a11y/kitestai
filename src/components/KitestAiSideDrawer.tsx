@@ -45,6 +45,7 @@ import {
   PanelRightOpen,
   PanelRightClose,
   Gamepad2,
+  FlaskConical,
 } from 'lucide-react';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
@@ -58,6 +59,9 @@ import {
 import {
   bundleProjectFilesToHtml,
   countDistinctFolders,
+  detectPrimaryLanguageAndCommands,
+  extractTestFiles,
+  isWebRunnableProject,
   BundleableProjectFile,
 } from '../utils/projectBundler';
 
@@ -144,23 +148,24 @@ const STORAGE_KEY = 'kitest_side_ai_history_v2';
 
 const DEFAULT_PROMPTS = [
   {
+    label: "3D Jonli Olam yarat (Three.js)",
+    prompt:
+      "Three.js bilan kunduzi-kechasi almashadigan, daraxtlari, suvi, qushlari va boshqariladigan qahramoni bor 3D Jonli Olam o'yinini yarat!",
+  },
+  {
     label: "Platforma / Sayt yarat (ko'p faylli)",
     prompt:
-      "Zamonaviy o'quv platformasi web ilovasini papkalar va modullar bilan yaratib ber, ko'z oldimda jonli ishlasin!",
+      "Zamonaviy o'quv platformasi web ilovasini papkalar, modullar va testlar bilan yaratib ber, ko'z oldimda jonli ishlasin!",
   },
   {
-    label: 'KITEST QUIZ yaratib ber',
+    label: 'Python / C++ / TS + Testlar',
+    prompt:
+      "Python tilida Clean Architecture asosida kitoblar va testlar boshqaruvi loyihasini avtomatik pytest testlari bilan yaratib ber!",
+  },
+  {
+    label: 'KITEST QUIZ & Test yarat',
     prompt:
       "Informatika fanidan 5 ta qiziqarli KITEST QUIZ savoli yaratib ber va KITEST QUIZni och.",
-  },
-  {
-    label: 'Testlar bo‘limiga kirib test yarat',
-    prompt:
-      "Test Yaratish bo'limiga kirib, Matematika fanidan 5 ta savolli testni ko'z oldimda yaratib saqlab ber!",
-  },
-  {
-    label: 'Rasm va Video sahna yarat',
-    prompt: "Kosmos va quyosh tizimi haqida chiroyli HD rasm va animatsion video sahna yaratib ber!",
   },
 ];
 
@@ -256,11 +261,25 @@ function buildDrawerFileTree(files: BundleableProjectFile[]): DrawerTreeNode {
 
 const DrawerFolderTree: React.FC<{
   files: BundleableProjectFile[];
+  plannedPaths?: string[];
   selectedPath: string;
   onSelect: (path: string) => void;
-}> = ({ files, selectedPath, onSelect }) => {
-  const tree = useMemo(() => buildDrawerFileTree(files), [files]);
+  buildingPath?: string | null;
+  completedPaths?: string[];
+}> = ({ files, plannedPaths = [], selectedPath, onSelect, buildingPath, completedPaths = [] }) => {
+  const existingSet = useMemo(() => new Set(files.map((f) => f.path)), [files]);
+  const combinedFiles = useMemo(() => {
+    const merged = [...files];
+    for (const p of plannedPaths) {
+      if (p && !existingSet.has(p)) {
+        merged.push({ path: p, language: 'text', content: '' });
+      }
+    }
+    return merged;
+  }, [files, plannedPaths, existingSet]);
+  const tree = useMemo(() => buildDrawerFileTree(combinedFiles), [combinedFiles]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const completedSet = useMemo(() => new Set(completedPaths), [completedPaths]);
 
   const renderNode = (node: DrawerTreeNode, depth: number): React.ReactNode => {
     const folders = Array.from(node.folders.values()).sort((a, b) => a.name.localeCompare(b.name));
@@ -298,25 +317,41 @@ const DrawerFolderTree: React.FC<{
         {list.map((f) => {
           const name = f.path.split('/').pop() || f.path;
           const active = selectedPath === f.path;
+          const isPending = !existingSet.has(f.path);
+          const isWriting = buildingPath === f.path;
+          const isJustDone = completedSet.has(f.path);
           return (
             <button
               key={f.path}
               type="button"
-              onClick={() => onSelect(f.path)}
+              disabled={isPending && !isWriting}
+              onClick={() => {
+                if (!isPending) onSelect(f.path);
+              }}
               style={{ paddingLeft: `${depth * 10 + (depth > 0 ? 16 : 8)}px` }}
-              className={`w-full py-1 pr-2 rounded-lg text-[11px] font-mono flex items-center justify-between gap-1 text-left cursor-pointer ${
+              className={`w-full py-1 pr-2 rounded-lg text-[11px] font-mono flex items-center justify-between gap-1 text-left transition-colors ${
                 active
-                  ? 'bg-indigo-600 text-white font-bold'
-                  : 'text-slate-300 hover:bg-slate-800/80'
+                  ? 'bg-indigo-600 text-white font-bold cursor-pointer'
+                  : isWriting
+                  ? 'bg-indigo-500/20 text-sky-300 font-semibold'
+                  : isPending
+                  ? 'text-slate-500 opacity-65 cursor-default'
+                  : 'text-slate-300 hover:bg-slate-800/80 cursor-pointer'
               }`}
               title={f.path}
             >
               <span className="flex items-center gap-1.5 min-w-0 truncate">
-                <FileCode2 className="w-3 h-3 shrink-0 opacity-80" />
+                {isWriting ? (
+                  <Loader2 className="w-3 h-3 shrink-0 animate-spin text-sky-400" />
+                ) : isJustDone ? (
+                  <CheckCircle2 className="w-3 h-3 shrink-0 text-emerald-400" />
+                ) : (
+                  <FileCode2 className="w-3 h-3 shrink-0 opacity-80" />
+                )}
                 <span className="truncate">{name}</span>
               </span>
               <span className="text-[10px] opacity-65 tabular-nums shrink-0">
-                {String(f.content || '').split('\n').length}
+                {isWriting ? '...' : isPending ? 'reja' : String(f.content || '').split('\n').length}
               </span>
             </button>
           );
@@ -421,7 +456,7 @@ const DrawerInlineQuizCard: React.FC<{
 const createWelcomeMessage = (userName?: string): ChatMessage => ({
   id: 'msg_welcome',
   role: 'model',
-  text: `Assalomu alaykum, ${userName || "do'stim"}! Men **KITESTAI** yordamchingizman (yaratuvchi: **Jumaqulov Behruz**).\n\nPlatformaning istalgan joyidan **50 tagacha faylli web/o'yin loyiha**, Python/C++/Java/TS dasturlar, rasmlar, video sahnalar, video kurslar, 3D kitoblar va **KITEST QUIZ** savollarini ko'z oldingizda yaratib beraman!`,
+  text: `Assalomu alaykum, ${userName || "do'stim"}! Men **KITESTAI** yordamchingizman (yaratuvchi: **Jumaqulov Behruz**).\n\nPlatformaning istalgan joyidan **100 tagacha faylli 3D jonli olam, web platforma**, Python/C++/Java/Rust/Go/TS dasturlar, testlar, rasmlar, video sahnalar va **KITEST QUIZ** savollarini ko'z oldingizda yaratib beraman!`,
   timestamp: new Date().toLocaleTimeString('uz-UZ', {
     hour: '2-digit',
     minute: '2-digit',
@@ -469,10 +504,10 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showQuickExplorer, setShowQuickExplorer] = useState<boolean>(false);
 
-  // Sliding Split-Workspace state inside the Drawer (supports up to 50 files in any language)
+  // Sliding Split-Workspace state inside the Drawer (supports up to 100 files across all languages)
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceProject, setWorkspaceProject] = useState<DrawerArtifactData | null>(null);
-  const [workspaceTab, setWorkspaceTab] = useState<'preview' | 'code' | 'console'>('preview');
+  const [workspaceTab, setWorkspaceTab] = useState<'preview' | 'code' | 'tests' | 'console'>('preview');
   const [selectedFilePath, setSelectedFilePath] = useState('');
   const [previewViewport, setPreviewViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [previewNonce, setPreviewNonce] = useState(0);
@@ -482,6 +517,13 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishMsg, setPublishMsg] = useState<string | null>(null);
   const [mobileSplitTab, setMobileSplitTab] = useState<'chat' | 'workspace'>('chat');
+  const [isBuildingWorkspace, setIsBuildingWorkspace] = useState(false);
+  const [buildingFilePath, setBuildingFilePath] = useState<string | null>(null);
+  const [completedFilePaths, setCompletedFilePaths] = useState<string[]>([]);
+  const [plannedTotalFiles, setPlannedTotalFiles] = useState<number>(0);
+  const [plannedPaths, setPlannedPaths] = useState<string[]>([]);
+  const [currentBatchLabel, setCurrentBatchLabel] = useState<string>('');
+  const [fileSearch, setFileSearch] = useState<string>('');
 
   const drawerScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -639,16 +681,16 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   }, [messages, streamingText, isLoading]);
 
   const openProjectInSplitWorkspace = (art: DrawerArtifactData) => {
-    const files = Array.isArray(art.files) ? art.files.slice(0, 50) : [];
+    const files = Array.isArray(art.files) ? art.files.slice(0, 100) : [];
     const normalized: DrawerArtifactData = { ...art, files };
-    const hasWeb = files.some(
-      (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
-    );
     setWorkspaceProject(normalized);
     setSelectedFilePath(files[0]?.path || '');
-    setWorkspaceTab(hasWeb ? 'preview' : 'code');
+    setWorkspaceTab('preview');
     setConsoleLogs([]);
     setPublishMsg(null);
+    setPlannedPaths([]);
+    setPlannedTotalFiles(files.length);
+    setCurrentBatchLabel('');
     setWorkspaceOpen(true);
     setMobileSplitTab('workspace');
   };
@@ -707,19 +749,36 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   }, [workspaceProject, selectedFilePath]);
 
   const workspaceHasWebEntry = useMemo(
+    () => Boolean(workspaceProject?.files?.length && isWebRunnableProject(workspaceProject.files)),
+    [workspaceProject]
+  );
+
+  const workspaceTestFiles = useMemo(
+    () => extractTestFiles(workspaceProject?.files || []),
+    [workspaceProject]
+  );
+
+  const workspaceLangMeta = useMemo(
     () =>
-      Boolean(
-        workspaceProject?.files?.some(
-          (f) => f.path.toLowerCase().endsWith('.html') || f.language.toLowerCase() === 'html'
-        )
+      detectPrimaryLanguageAndCommands(
+        workspaceProject?.files || [],
+        workspaceProject?.projectType
       ),
     [workspaceProject]
   );
+
+  const filteredWorkspaceFiles = useMemo(() => {
+    const list = workspaceProject?.files || [];
+    const q = fileSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((f) => f.path.toLowerCase().includes(q));
+  }, [workspaceProject, fileSearch]);
 
   const workspaceSrcDoc = useMemo(() => {
     if (!workspaceProject?.files?.length) return '';
     return bundleProjectFilesToHtml(workspaceProject.files, workspaceProject.title, {
       includeBridge: true,
+      projectType: workspaceProject.projectType,
     });
   }, [workspaceProject]);
 
@@ -742,6 +801,21 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
       throw new Error(data.error || `Server xatosi (${res.status})`);
     }
     return String(data.answer || 'Javob tayyorlandi.');
+  };
+
+  const isProjectBuildIntent = (rawPrompt: string): boolean => {
+    const lower = rawPrompt.toLowerCase();
+    const hasBuildVerb =
+      /\b(yarat|yasa|yasab|qur|tuzib|yozib|ishlab|build|create|make|generate)\b/i.test(lower);
+    const hasProjectNoun =
+      /\b(platforma|sayt|veb|web|o'yin|oyin|game|ilova|app|simulyator|simulyatsiya|dastur|kalkulyator|dashboard|portal|olam|dunyo|3d|python|react|typescript|c\+\+|java|kotlin|rust|golang|sql|html|tizim)\b/i.test(
+        lower
+      );
+    const isQuizOrMediaOnly =
+      /\b(viktorina|quiz|kahoot|rasm|surat|musiqa|qo'shiq|video\s*kurs|darslik|kitob)\b/i.test(
+        lower
+      ) && !/\b(platforma|sayt|veb|o'yin|oyin|game|ilova|simulyator|olam|dunyo|3d)\b/i.test(lower);
+    return hasBuildVerb && hasProjectNoun && !isQuizOrMediaOnly;
   };
 
   const handleSend = async (customText?: string) => {
@@ -767,6 +841,30 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     setStreamingText('');
     setStreamingStatus('KITESTAI ulanmoqda...');
     setStreamingSteps([{ id: 'connect', label: "So'rov tayyorlanmoqda", status: 'in_progress' }]);
+
+    const optimisticBuildOpened = isProjectBuildIntent(textToSend);
+    let receivedBuildEvents = false;
+    if (optimisticBuildOpened) {
+      setIsBuildingWorkspace(true);
+      setBuildingFilePath(null);
+      setCompletedFilePaths([]);
+      setPlannedTotalFiles(0);
+      setPlannedPaths([]);
+      setCurrentBatchLabel('');
+      setWorkspaceProject((prev) =>
+        prev && workspaceOpen && prev.files.length > 0
+          ? prev
+          : {
+              title: textToSend.slice(0, 52),
+              projectType: 'website',
+              summary: 'Arxitektura va modullar bitta-bitta yaratilmoqda...',
+              files: [],
+            }
+      );
+      setWorkspaceTab('code');
+      setWorkspaceOpen(true);
+      setMobileSplitTab('workspace');
+    }
 
     const historyPayload = messages
       .filter((m) => m.id !== 'msg_welcome' && !m.id.startsWith('msg_welcome_'))
@@ -847,7 +945,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
       const maxDrawerTimeoutId = window.setTimeout(() => {
         timedOut = true;
         streamController.abort();
-      }, 360000);
+      }, 600000);
       armDrawerWatchdog();
 
       const runDrawerStream = async (attemptHeaders: Record<string, string>) => {
@@ -863,7 +961,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             useRag: true,
             allowAutoMemory,
             deepReasoning: deepMode,
-            preferredModel: deepMode ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite',
+            preferredModel: 'gemini-4-hydrogen',
             clientMutationId,
             activeWorkspace:
               workspaceOpen && workspaceProject?.files?.length
@@ -926,16 +1024,103 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                     autoSavedMemory = true;
                     void refreshDrawerMemoriesAndConv();
                     window.dispatchEvent(new Event('kitest:memories_changed'));
+                  } else if (evt.type === 'project_build_start') {
+                    receivedBuildEvents = true;
+                    setIsBuildingWorkspace(true);
+                    setBuildingFilePath(null);
+                    setCompletedFilePaths([]);
+                    setPlannedTotalFiles(0);
+                    setPlannedPaths([]);
+                    setCurrentBatchLabel('');
+                    setWorkspaceProject({
+                      title: String(evt.title || 'Yangi Loyiha'),
+                      projectType: String(evt.projectType || 'website'),
+                      summary: 'Arxitektura va modullar bitta-bitta yaratilmoqda...',
+                      files: [],
+                    });
+                    setSelectedFilePath('');
+                    setWorkspaceTab('code');
+                    setWorkspaceOpen(true);
+                    setMobileSplitTab('workspace');
+                  } else if (evt.type === 'project_blueprint') {
+                    receivedBuildEvents = true;
+                    const batchPaths: string[] = Array.isArray(evt.batches)
+                      ? evt.batches.flatMap((b: any) =>
+                          Array.isArray(b.files) ? b.files.map((f: any) => String(f.path || '')) : []
+                        )
+                      : [];
+                    setPlannedTotalFiles(Number(evt.totalPlannedFiles || batchPaths.length || 0));
+                    setPlannedPaths(batchPaths.filter(Boolean).slice(0, 100));
+                    setWorkspaceProject((prev) => ({
+                      title: String(evt.title || prev?.title || 'Yangi Loyiha'),
+                      projectType: String(evt.language || prev?.projectType || 'website'),
+                      summary: prev?.summary || 'Modullar rejalashtirildi...',
+                      files: prev?.files || [],
+                    }));
+                    setWorkspaceOpen(true);
+                    setWorkspaceTab('code');
+                    setMobileSplitTab('workspace');
+                  } else if (evt.type === 'project_batch_start') {
+                    receivedBuildEvents = true;
+                    setCurrentBatchLabel(
+                      `${Number(evt.batchIndex || 1)}/${Number(evt.totalBatches || 1)}: ${String(
+                        evt.stageLabel || ''
+                      )}`
+                    );
+                  } else if (evt.type === 'project_file_writing' && evt.path) {
+                    receivedBuildEvents = true;
+                    setIsBuildingWorkspace(true);
+                    setBuildingFilePath(String(evt.path));
+                    setWorkspaceOpen(true);
+                    setWorkspaceTab('code');
+                  } else if (evt.type === 'project_file_progress' && evt.path) {
+                    receivedBuildEvents = true;
+                    const fileItem: BundleableProjectFile = {
+                      path: String(evt.path),
+                      language: String(evt.language || 'text'),
+                      content: String(evt.content || ''),
+                      isEntry: Boolean(evt.isEntry),
+                    };
+                    if (Number(evt.totalPlanned) > 0) {
+                      setPlannedTotalFiles(Number(evt.totalPlanned));
+                    }
+                    setIsBuildingWorkspace(true);
+                    setBuildingFilePath(null);
+                    setCompletedFilePaths((prev) =>
+                      prev.includes(fileItem.path) ? prev : [...prev, fileItem.path]
+                    );
+                    setWorkspaceProject((prev) => {
+                      const base = prev || {
+                        title: 'Yangi Loyiha',
+                        projectType: 'website',
+                        summary: 'Fayllar bitta-bitta yaratilmoqda...',
+                        files: [],
+                      };
+                      const existsIdx = base.files.findIndex((f) => f.path === fileItem.path);
+                      const nextFiles =
+                        existsIdx >= 0
+                          ? base.files.map((f, idx) => (idx === existsIdx ? fileItem : f))
+                          : [...base.files, fileItem].slice(0, 100);
+                      return { ...base, files: nextFiles };
+                    });
+                    setSelectedFilePath(fileItem.path);
+                    setWorkspaceTab('code');
+                    setWorkspaceOpen(true);
+                    setMobileSplitTab('workspace');
                   } else if (evt.type === 'ui_action' && evt.action) {
                     const act = evt.action;
                     if (act.type === 'chat_artifact' && Array.isArray(act.files)) {
+                      receivedBuildEvents = true;
+                      setIsBuildingWorkspace(false);
+                      setBuildingFilePath(null);
+                      setCurrentBatchLabel('');
                       // Open directly inside our sliding side split workspace right before the user's eyes!
                       nextArtifact = {
                         projectKey: act.projectKey,
                         title: String(act.title || 'Loyiha'),
                         projectType: String(act.projectType || 'website'),
                         summary: String(act.summary || ''),
-                        files: act.files.slice(0, 50),
+                        files: act.files.slice(0, 100),
                       };
                       openProjectInSplitWorkspace(nextArtifact);
                     } else if (act.type === 'media_artifact' && (act.url || act.htmlCode) && act.mediaType) {
@@ -1111,6 +1296,17 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
       setStreamingText('');
       setStreamingStatus('');
       setStreamingSteps([]);
+      setIsBuildingWorkspace(false);
+      setBuildingFilePath(null);
+      if (optimisticBuildOpened && !receivedBuildEvents) {
+        setWorkspaceProject((prev) => {
+          if (prev && prev.files.length === 0) {
+            setWorkspaceOpen(false);
+            return null;
+          }
+          return prev;
+        });
+      }
     }
   };
 
@@ -1908,7 +2104,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
               <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 shrink-0 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-slate-500 dark:text-slate-400 truncate">
-                    50 faylgacha · Barcha dasturlash tillari
+                    100 faylgacha · Barcha tillar · 3D &amp; Testlar
                   </span>
                   <div className="inline-flex p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold">
                     <button
@@ -1982,7 +2178,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
               </div>
             </div>
 
-            {/* RIGHT PANE: Sliding Live Split-Workspace (up to 50 files across all languages) */}
+            {/* RIGHT PANE: Sliding Live Split-Workspace (up to 100 files across all languages) */}
             {showSplitPane && workspaceProject && (
               <motion.section
                 key={workspaceProject.projectKey || workspaceProject.title}
@@ -2003,24 +2199,23 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                       <div className="text-xs font-extrabold truncate text-white">
                         {workspaceProject.title}
                       </div>
-                      <div className="text-[11px] text-slate-400 tabular-nums">
-                        {workspaceProject.projectType} · {workspaceProject.files.length} fayl ·{' '}
-                        {countDistinctFolders(workspaceProject.files)} papka
+                      <div className="text-[11px] text-slate-400 tabular-nums truncate">
+                        {workspaceLangMeta.languageLabel} · {workspaceProject.files.length} fayl ·{' '}
+                        {countDistinctFolders(workspaceProject.files)} papka ·{' '}
+                        {workspaceTestFiles.length} test
                       </div>
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {workspaceHasWebEntry && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewNonce((n) => n + 1)}
-                        title="Qayta ishga tushirish"
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewNonce((n) => n + 1)}
+                      title="Qayta ishga tushirish"
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleDownloadWorkspaceZip(workspaceProject)}
@@ -2070,21 +2265,19 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
                 {/* Split Workspace Tabs & Responsive Viewport */}
                 <div className="px-3.5 py-2 border-b border-slate-800 bg-slate-900/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                  <div className="flex items-center gap-1">
-                    {workspaceHasWebEntry && (
-                      <button
-                        type="button"
-                        onClick={() => setWorkspaceTab('preview')}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
-                          workspaceTab === 'preview'
-                            ? 'bg-indigo-600 text-white'
-                            : 'text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Jonli Ko&apos;rish</span>
-                      </button>
-                    )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceTab('preview')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                        workspaceTab === 'preview'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{workspaceHasWebEntry ? "Jonli Ko'rish" : 'Workbench'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setWorkspaceTab('code')}
@@ -2096,6 +2289,18 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                     >
                       <Code2 className="w-3.5 h-3.5" />
                       <span>Kod ({workspaceProject.files.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceTab('tests')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                        workspaceTab === 'tests'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <FlaskConical className="w-3.5 h-3.5" />
+                      <span>Testlar ({workspaceTestFiles.length})</span>
                     </button>
                     <button
                       type="button"
@@ -2158,7 +2363,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
                 {/* Workspace Content Area */}
                 <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden">
-                  {workspaceTab === 'preview' && workspaceHasWebEntry && (
+                  {workspaceTab === 'preview' && (
                     <div className="flex-1 flex justify-center items-stretch min-h-0">
                       <iframe
                         key={previewNonce}
@@ -2166,9 +2371,9 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                         srcDoc={workspaceSrcDoc}
                         sandbox="allow-scripts allow-forms allow-modals"
                         className={`h-full rounded-xl bg-white border border-slate-800 transition-all ${
-                          previewViewport === 'mobile'
+                          previewViewport === 'mobile' && workspaceHasWebEntry
                             ? 'w-[375px]'
-                            : previewViewport === 'tablet'
+                            : previewViewport === 'tablet' && workspaceHasWebEntry
                             ? 'w-[768px]'
                             : 'w-full'
                         }`}
@@ -2177,59 +2382,176 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                   )}
 
                   {workspaceTab === 'code' && (
-                    <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 gap-2.5">
-                      <div className="md:col-span-4 rounded-xl border border-slate-800 bg-slate-900/90 p-2 overflow-y-auto">
-                        <div className="text-[11px] font-bold text-slate-400 px-1.5 pb-1.5 mb-1.5 border-b border-slate-800 tabular-nums">
-                          Papkalar &amp; Fayllar ({workspaceProject.files.length})
-                        </div>
-                        <DrawerFolderTree
-                          files={workspaceProject.files}
-                          selectedPath={activeWorkspaceFile?.path || ''}
-                          onSelect={(p) => setSelectedFilePath(p)}
-                        />
-                      </div>
-                      <div className="md:col-span-8 min-h-0 flex flex-col rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
-                        {activeWorkspaceFile && (
-                          <>
-                            <div className="px-3 py-1.5 border-b border-slate-800 bg-slate-900 flex items-center justify-between gap-2 text-[11px] font-mono">
-                              <span className="text-sky-300 truncate">
-                                {activeWorkspaceFile.path} ·{' '}
-                                {activeWorkspaceFile.content.split('\n').length} qator
+                    <div className="flex-1 min-h-0 flex flex-col gap-2">
+                      {isBuildingWorkspace && (
+                        <div className="px-3 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 font-bold text-sky-300 min-w-0">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              <span className="truncate">
+                                {buildingFilePath
+                                  ? `Yozilmoqda: ${buildingFilePath}`
+                                  : currentBatchLabel
+                                  ? currentBatchLabel
+                                  : workspaceProject.files.length === 0
+                                  ? 'Arxitektura va modullar rejalashtirilmoqda...'
+                                  : 'Keyingi modul yozilmoqda...'}
                               </span>
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-slate-300 shrink-0">
+                              {workspaceProject.files.length}
+                              {plannedTotalFiles > 0 ? ` / ${plannedTotalFiles}` : ''} fayl
+                            </span>
+                          </div>
+                          {plannedTotalFiles > 0 && (
+                            <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full bg-indigo-500 transition-all duration-300"
+                                style={{
+                                  width: `${Math.min(
+                                    100,
+                                    Math.round((workspaceProject.files.length / plannedTotalFiles) * 100)
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {workspaceProject.files.length === 0 && plannedPaths.length === 0 && isBuildingWorkspace ? (
+                        <div className="flex-1 rounded-xl border border-slate-800 bg-slate-900/70 flex flex-col items-center justify-center p-6 text-center space-y-3">
+                          <Loader2 className="w-8 h-8 animate-spin text-indigo-400" />
+                          <div className="text-sm font-bold text-white">
+                            Bosqichma-bosqich arxitektura tuzilmoqda
+                          </div>
+                          <p className="text-xs text-slate-400 max-w-sm">
+                            Birinchi modul tayyor bo&apos;lishi bilan papkalar daraxti va kod shu yerda ko&apos;z oldingizda yig&apos;iladi.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                          <div className="md:col-span-4 rounded-xl border border-slate-800 bg-slate-900/90 p-2 overflow-y-auto space-y-2">
+                            <div className="text-[11px] font-bold text-slate-400 px-1.5 pb-1.5 border-b border-slate-800 tabular-nums flex items-center justify-between gap-2">
+                              <span>
+                                Papkalar ({workspaceProject.files.length}
+                                {plannedPaths.length > workspaceProject.files.length
+                                  ? `/${plannedPaths.length}`
+                                  : ''}
+                                )
+                              </span>
+                            </div>
+                            <input
+                              type="text"
+                              value={fileSearch}
+                              onChange={(e) => setFileSearch(e.target.value)}
+                              placeholder="Fayl qidirish..."
+                              className="w-full px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                            />
+                            <DrawerFolderTree
+                              files={filteredWorkspaceFiles}
+                              plannedPaths={fileSearch ? [] : plannedPaths}
+                              selectedPath={activeWorkspaceFile?.path || ''}
+                              onSelect={(p) => setSelectedFilePath(p)}
+                              buildingPath={buildingFilePath}
+                              completedPaths={completedFilePaths}
+                            />
+                          </div>
+                          <div className="md:col-span-8 min-h-0 flex flex-col rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
+                            {activeWorkspaceFile && (
+                              <>
+                                <div className="px-3 py-1.5 border-b border-slate-800 bg-slate-900 flex items-center justify-between gap-2 text-[11px] font-mono">
+                                  <span className="text-sky-300 truncate">
+                                    {activeWorkspaceFile.path} ·{' '}
+                                    {activeWorkspaceFile.content.split('\n').length} qator
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigator.clipboard?.writeText(activeWorkspaceFile.content)
+                                    }
+                                    className="text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>Nusxa</span>
+                                  </button>
+                                </div>
+                                <textarea
+                                  value={activeWorkspaceFile.content}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setWorkspaceProject((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            files: prev.files.map((f) =>
+                                              f.path === activeWorkspaceFile.path
+                                                ? { ...f, content: val }
+                                                : f
+                                            ),
+                                          }
+                                        : null
+                                    );
+                                  }}
+                                  spellCheck={false}
+                                  className="flex-1 w-full p-3 bg-slate-950 text-slate-200 font-mono text-xs resize-none focus:outline-none leading-relaxed"
+                                />
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {workspaceTab === 'tests' && (
+                    <div className="flex-1 min-h-0 overflow-y-auto space-y-3">
+                      <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-emerald-400">
+                            {workspaceLangMeta.languageLabel} · {workspaceTestFiles.length} ta test fayli
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-300 mt-0.5">
+                            $ {workspaceLangMeta.testCmd}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => navigator.clipboard?.writeText(workspaceLangMeta.testCmd)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          Buyruqni nusxalash
+                        </button>
+                      </div>
+
+                      {workspaceTestFiles.length === 0 ? (
+                        <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/60 text-center text-xs text-slate-400">
+                          Ushbu loyihada alohida test fayli hali qo&apos;shilmagan. AI ga &ldquo;loyihaga avtomatik testlar qo&apos;sh&rdquo; deb yozishingiz mumkin.
+                        </div>
+                      ) : (
+                        workspaceTestFiles.map((tf) => (
+                          <div
+                            key={tf.path}
+                            className="rounded-xl border border-slate-800 bg-slate-900/80 overflow-hidden"
+                          >
+                            <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between gap-2 text-xs font-mono">
+                              <span className="text-emerald-400 font-bold truncate">{tf.path}</span>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  navigator.clipboard?.writeText(activeWorkspaceFile.content)
-                                }
-                                className="text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                onClick={() => {
+                                  setSelectedFilePath(tf.path);
+                                  setWorkspaceTab('code');
+                                }}
+                                className="px-2 py-0.5 rounded bg-indigo-600 text-white font-sans text-[11px] font-semibold cursor-pointer"
                               >
-                                <Copy className="w-3 h-3" />
-                                <span>Nusxa</span>
+                                Tahrirlash
                               </button>
                             </div>
-                            <textarea
-                              value={activeWorkspaceFile.content}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setWorkspaceProject((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        files: prev.files.map((f) =>
-                                          f.path === activeWorkspaceFile.path
-                                            ? { ...f, content: val }
-                                            : f
-                                        ),
-                                      }
-                                    : null
-                                );
-                              }}
-                              spellCheck={false}
-                              className="flex-1 w-full p-3 bg-slate-950 text-slate-200 font-mono text-xs resize-none focus:outline-none leading-relaxed"
-                            />
-                          </>
-                        )}
-                      </div>
+                            <pre className="p-3 max-h-48 overflow-auto text-[11px] font-mono text-slate-200 whitespace-pre">
+                              {tf.content}
+                            </pre>
+                          </div>
+                        ))
+                      )}
                     </div>
                   )}
 

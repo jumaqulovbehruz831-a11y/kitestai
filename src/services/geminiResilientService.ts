@@ -24,14 +24,36 @@ function getCooldownMsForError(err: any): number {
   const msg = String(err?.message || err || '').toLowerCase();
   if (
     status === 429 ||
+    status === 503 ||
     msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
     msg.includes('resource_exhausted') ||
     msg.includes('quota') ||
     msg.includes('rate limit')
   ) {
-    return 60_000;
+    return 90_000;
   }
-  return 30_000;
+  return 45_000;
+}
+
+function isFastFailoverStatus(err: any): boolean {
+  const status = Number(err?.status || err?.code || 0);
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    status === 429 ||
+    status === 503 ||
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit')
+  );
 }
 
 function sleep(ms: number): Promise<void> {
@@ -211,12 +233,14 @@ export async function resilientGenerateContent(
   }
 ) {
   const candidates = buildModelCandidateList(params.preferredModel, params.models);
-  const retries = Math.max(1, params.maxRetriesPerModel ?? 3);
+  const retries = Math.max(1, params.maxRetriesPerModel ?? 2);
   const callTimeoutMs = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 60_000;
   let lastErr: any = null;
   const errorsByModel: Array<{ model: string; status: number | string; message: string }> = [];
 
-  for (const modelName of candidates) {
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const modelName = candidates[cIdx];
+    const hasNextCandidate = cIdx < candidates.length - 1;
     let adaptedConfig = adaptConfigForModel(modelName, params.config);
 
     for (let attempt = 0; attempt < retries; attempt++) {
@@ -237,10 +261,6 @@ export async function resilientGenerateContent(
         lastErr = err;
         const status = err?.status || err?.code || 'ERR';
         const msg = String(err?.message || err || '');
-        console.warn(
-          `[Gemini Resilient] ${modelName} attempt ${attempt + 1}/${retries} failed (${status}):`,
-          msg.slice(0, 180)
-        );
 
         // If a 400 error happened while thinkingConfig was set, retry once without thinkingConfig
         if (Number(status) === 400 && adaptedConfig?.thinkingConfig && attempt === 0) {
@@ -250,24 +270,29 @@ export async function resilientGenerateContent(
           continue;
         }
 
-        const isQuota429 =
-          Number(status) === 429 ||
-          msg.toLowerCase().includes('429') ||
-          msg.toLowerCase().includes('resource_exhausted') ||
-          msg.toLowerCase().includes('quota');
-
-        if (isQuota429) {
+        const fastFailover = isFastFailoverStatus(err);
+        if (fastFailover) {
           markModelCooldown(modelName, getCooldownMsForError(err));
+          if (hasNextCandidate) {
+            console.info(`[Gemini Failover] ${modelName} (${status}) -> switching to ${candidates[cIdx + 1]}`);
+            errorsByModel.push({ model: modelName, status, message: msg });
+            break;
+          }
         }
 
-        if (attempt === retries - 1 || !isRetryableGeminiError(err) || isQuota429) {
+        if (attempt === retries - 1 || !isRetryableGeminiError(err)) {
           if (isRetryableGeminiError(err)) {
             markModelCooldown(modelName, getCooldownMsForError(err));
+          }
+          if (!hasNextCandidate) {
+            console.warn(`[Gemini Exhausted] ${modelName} (${status}):`, msg.slice(0, 140));
+          } else {
+            console.info(`[Gemini Failover] ${modelName} (${status}) -> switching to ${candidates[cIdx + 1]}`);
           }
           errorsByModel.push({ model: modelName, status, message: msg });
           break;
         }
-        const delayMs = 950 * Math.pow(2, attempt) + Math.floor(Math.random() * 300);
+        const delayMs = 700 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
         await sleep(delayMs);
       }
     }
@@ -288,12 +313,14 @@ export async function resilientGenerateContentStream(
   }
 ) {
   const candidates = buildModelCandidateList(params.preferredModel, params.models);
-  const retries = Math.max(1, params.maxRetriesPerModel ?? 3);
+  const retries = Math.max(1, params.maxRetriesPerModel ?? 2);
   const streamTimeoutMs = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 45_000;
   let lastErr: any = null;
   const errorsByModel: Array<{ model: string; status: number | string; message: string }> = [];
 
-  for (const modelName of candidates) {
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const modelName = candidates[cIdx];
+    const hasNextCandidate = cIdx < candidates.length - 1;
     let adaptedConfig = adaptConfigForModel(modelName, params.config);
 
     for (let attempt = 0; attempt < retries; attempt++) {
@@ -314,10 +341,6 @@ export async function resilientGenerateContentStream(
         lastErr = err;
         const status = err?.status || err?.code || 'ERR';
         const msg = String(err?.message || err || '');
-        console.warn(
-          `[Gemini Stream Resilient] ${modelName} attempt ${attempt + 1}/${retries} failed (${status}):`,
-          msg.slice(0, 180)
-        );
 
         if (Number(status) === 400 && adaptedConfig?.thinkingConfig && attempt === 0) {
           const stripped = { ...adaptedConfig };
@@ -326,35 +349,40 @@ export async function resilientGenerateContentStream(
           continue;
         }
 
-        const isQuota429 =
-          Number(status) === 429 ||
-          msg.toLowerCase().includes('429') ||
-          msg.toLowerCase().includes('resource_exhausted') ||
-          msg.toLowerCase().includes('quota');
-
-        if (isQuota429) {
+        const fastFailover = isFastFailoverStatus(err);
+        if (fastFailover) {
           markModelCooldown(modelName, getCooldownMsForError(err));
+          if (hasNextCandidate) {
+            console.info(`[Gemini Stream Failover] ${modelName} (${status}) -> switching to ${candidates[cIdx + 1]}`);
+            errorsByModel.push({ model: modelName, status, message: msg });
+            break;
+          }
         }
 
-        if (attempt === retries - 1 || !isRetryableGeminiError(err) || isQuota429) {
+        if (attempt === retries - 1 || !isRetryableGeminiError(err)) {
           if (isRetryableGeminiError(err)) {
             markModelCooldown(modelName, getCooldownMsForError(err));
+          }
+          if (!hasNextCandidate) {
+            console.warn(`[Gemini Stream Exhausted] ${modelName} (${status}):`, msg.slice(0, 140));
+          } else {
+            console.info(`[Gemini Stream Failover] ${modelName} (${status}) -> switching to ${candidates[cIdx + 1]}`);
           }
           errorsByModel.push({ model: modelName, status, message: msg });
           break;
         }
-        const delayMs = 950 * Math.pow(2, attempt) + Math.floor(Math.random() * 300);
+        const delayMs = 700 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
         await sleep(delayMs);
       }
     }
   }
 
-  // Final fallback: try single non-streaming generateContent on the best non-429 candidate
-  const nonQuotaCandidates = candidates.filter((m) => {
+  // Final fallback: try single non-streaming generateContent on the healthiest non-503/non-429 candidate first
+  const healthyFallback = candidates.find((m) => {
     const entry = errorsByModel.find((e) => e.model === m);
-    return !entry || !String(entry.status).includes('429');
+    return !entry || (!String(entry.status).includes('429') && !String(entry.status).includes('503'));
   });
-  const fallbackModel = nonQuotaCandidates[0] || 'gemini-3.5-flash-lite';
+  const fallbackModel = healthyFallback || candidates[0] || 'gemini-4-hydrogen';
   try {
     const adaptedConfig = adaptConfigForModel(fallbackModel, params.config);
     const singleResp = await withTimeout(

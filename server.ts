@@ -3720,7 +3720,7 @@ app.post("/api/ai/ask-gemini", async (req, res) => {
     const isCodingPrompt = /\b(kod|code|python|c\+\+|cpp|java|kotlin|javascript|typescript|react|next|node|express|sql|postgres|rust|golang|go|php|c#|csharp|swift|dart|flutter|bash|script|algoritm|dastur|sayt|loyiha|api|backend|frontend|bug|error|debug|refactor|class|function)\b/i.test(cleanPrompt);
     const response = await callGeminiAi(ai, {
       contents,
-      preferredModel: isCodingPrompt ? "gemini-4-hydrogen" : "gemini-3.5-flash-lite",
+      preferredModel: "gemini-4-hydrogen",
       timeoutMs: isCodingPrompt ? 75_000 : 45_000,
       config: {
         thinkingConfig: { thinkingLevel: isCodingPrompt ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW },
@@ -9989,7 +9989,7 @@ app.post("/api/courses/:id/request-join", (req, res) => {
     try {
       if (mode === "quiz") {
         const resp = await callGeminiAi(ai, {
-          preferredModel: "gemini-3.5-flash-lite",
+          preferredModel: "gemini-4-hydrogen",
           timeoutMs: 45_000,
           contents: `Quyidagi video dars mavzusi bo'yicha 4 ta sifatli o'quvchi bilimini tekshiruvchi test savoli tuz (O'zbek tilida):\n${lessonCtx}`,
           config: {
@@ -10021,7 +10021,7 @@ app.post("/api/courses/:id/request-join", (req, res) => {
           : `Sen Video Academy AI Ustozisan. Quyidagi dars bo'yicha o'quvchining savoliga aniq va foydali javob ber:\n\n${lessonCtx}\n\nSavol: ${question || "Shu dars haqida tushuntirib bering."}`;
 
       const resp = await callGeminiAi(ai, {
-        preferredModel: "gemini-3.5-flash-lite",
+        preferredModel: "gemini-4-hydrogen",
         timeoutMs: 45_000,
         contents: promptByMode,
       });

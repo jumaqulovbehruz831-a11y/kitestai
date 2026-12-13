@@ -2991,7 +2991,7 @@
       "requestingAmount": 4,
       "note": "Tezkor ayirboshlash: 200 Tanga bera olaman!",
       "status": "active",
-      "createdAt": "2026-12-13T08:30:09.537Z"
+      "createdAt": "2026-12-13T10:38:31.975Z"
     },
     {
       "id": "trade_init_2",
@@ -3005,7 +3005,7 @@
       "requestingAmount": 250,
       "note": "Reyting balimdan 300 ball taqdim etaman!",
       "status": "active",
-      "createdAt": "2026-12-13T08:30:09.537Z"
+      "createdAt": "2026-12-13T10:38:31.975Z"
     }
   ]
 }

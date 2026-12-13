@@ -849,7 +849,7 @@ export async function autoExtractStructuredMemories(
 
   try {
     const { response: resp } = await resilientGenerateContent(ai, {
-      preferredModel: 'gemini-3.5-flash-lite',
+      preferredModel: 'gemini-4-hydrogen',
       contents: `Quyidagi suhbat qismidan foydalanuvchi uchun UZOQ MUDDATLI foydali ma'lumotlar bormi (faqat aniq faktlar, o'quv darajasi, qiziqishlar, afzalliklar, qarorlar, loyiha talablari, xatolar yoki tadqiqot natijalari)?
 Agar shunday aniq, kelajakda kerak bo'ladigan fakt bo'lmasa bo'sh massiv [] qaytar. Oddiy salom-alik yoki bir martalik savollarni SAQLAMA.
 

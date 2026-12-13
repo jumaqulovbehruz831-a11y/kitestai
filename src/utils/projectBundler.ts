@@ -5,6 +5,14 @@ export interface BundleableProjectFile {
   isEntry?: boolean;
 }
 
+export interface DetectedLanguageWorkbench {
+  languageId: string;
+  languageLabel: string;
+  installCmd: string;
+  runCmd: string;
+  testCmd: string;
+}
+
 function normalizePath(rawPath: string): string {
   const parts = String(rawPath || '')
     .trim()
@@ -28,170 +36,116 @@ function resolveRelativePath(fromFilePath: string, spec: string): string {
   return normalizePath(fromDir ? `${fromDir}/${spec}` : spec);
 }
 
+function escapeHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function cssSortWeight(path: string): number {
   const p = path.toLowerCase();
   if (/(token|variable|theme|reset|base|root)/.test(p)) return 0;
   if (/(layout|grid|shell|typography)/.test(p)) return 1;
-  if (/(component|card|modal|table|nav|button|form|section)/.test(p)) return 2;
+  if (/(component|card|modal|table|nav|button|form|section|hud)/.test(p)) return 2;
   if (/(style|main|app|index)/.test(p)) return 3;
   return 2;
 }
 
 function jsSortWeight(path: string): number {
   const p = path.toLowerCase();
-  if (/(config|constant|data|seed|mock|type|schema|preset)/.test(p)) return 0;
-  if (/(util|helper|format|math|valid|storage|dom)/.test(p)) return 1;
-  if (/(service|api|engine|audio|physics|render)/.test(p)) return 2;
-  if (/(state|store|context|model|router)/.test(p)) return 3;
-  if (/(component|widget|modal|drawer|view|page|panel|chart|hud|nav)/.test(p)) return 4;
-  if (/(main\.js|app\.js|index\.js|bootstrap\.js)$/.test(p)) return 6;
+  if (/(config|constant|data|seed|mock|type|schema|preset|i18n)/.test(p)) return 0;
+  if (/(util|helper|format|math|valid|storage|dom|noise)/.test(p)) return 1;
+  if (/(audio|sound|service|api|engine|physics|render|shader|lighting|atmosphere|terrain)/.test(p))
+    return 2;
+  if (/(entit|player|npc|ecosystem|particle|world|state|store|context|model|router)/.test(p))
+    return 3;
+  if (/(component|widget|modal|drawer|view|page|panel|chart|hud|nav|ui)/.test(p)) return 4;
+  if (/(main\.(js|mjs|ts)|app\.(js|mjs|ts)|index\.(js|mjs|ts)|bootstrap\.(js|mjs|ts))$/.test(p))
+    return 6;
   return 5;
 }
 
+function isScriptFile(f: BundleableProjectFile): boolean {
+  const p = f.path.toLowerCase();
+  const l = String(f.language || '').toLowerCase();
+  if (/(^|\/)(tests?|__tests__|spec)\//i.test(p) || /\.(test|spec)\.[a-z]+$/i.test(p)) {
+    return false;
+  }
+  return (
+    p.endsWith('.js') ||
+    p.endsWith('.mjs') ||
+    p.endsWith('.ts') ||
+    l === 'javascript' ||
+    l === 'js' ||
+    l === 'typescript' ||
+    l === 'ts'
+  );
+}
+
 function hasEsModuleSyntax(code: string): boolean {
-  return /(?:^|\n)\s*(?:import\s+(?:[\s\S]*?from\s+)?['"][^'"]+['"]|export\s+(?:default\s+|function\s+|async\s+function\s+|class\s+|const\s+|let\s+|var\s+|\{))/.test(
+  return /(?:^|\n)\s*(?:import\s+(?:[\s\S]*?from\s+)?['"][^'"]+['"]|export\s+(?:default\s+|function\s+|async\s+function\s+|class\s+|const\s+|let\s+|var\s+|\{|\*))/.test(
     code
   );
 }
 
-function transpileSimpleEsModule(
+function stripBasicTypeScriptTypes(code: string, filePath: string): string {
+  if (!filePath.toLowerCase().endsWith('.ts')) return code;
+  return code
+    .replace(/(^|\n)\s*import\s+type\s+[\s\S]*?from\s+['"][^'"]+['"]\s*;?/g, '$1')
+    .replace(/(^|\n)\s*export\s+(?:interface|type)\s+\w+[\s\S]*?(?:\n\}|;)/g, '$1')
+    .replace(/(^|\n)\s*(?:interface|type)\s+\w+\s*(?:=\s*[\s\S]*?;|\{[\s\S]*?\n\})/g, '$1')
+    .replace(/\b(private|public|protected|readonly)\s+/g, '')
+    .replace(/\s+as\s+[A-Za-z_$][\w$.<>[\]|&\s]*/g, '');
+}
+
+function rewriteLocalEsImports(
   code: string,
   filePath: string,
-  allPathsSet: Set<string>
+  allModulePaths: Set<string>
 ): string {
-  const resolveSpec = (spec: string) => {
+  const resolveLocal = (spec: string): string | null => {
+    if (!spec.startsWith('./') && !spec.startsWith('../') && !spec.startsWith('/')) {
+      return null;
+    }
     const resolved = resolveRelativePath(filePath, spec);
-    if (allPathsSet.has(resolved)) return resolved;
-    if (allPathsSet.has(`${resolved}.js`)) return `${resolved}.js`;
-    if (allPathsSet.has(`${resolved}.json`)) return `${resolved}.json`;
-    if (allPathsSet.has(`${resolved}/index.js`)) return `${resolved}/index.js`;
-    return resolved;
+    const candidates = [
+      resolved,
+      `${resolved}.js`,
+      `${resolved}.mjs`,
+      `${resolved}.ts`,
+      `${resolved}.json`,
+      `${resolved}/index.js`,
+      `${resolved}/index.ts`,
+    ];
+    for (const c of candidates) {
+      if (allModulePaths.has(c)) {
+        return `@kitest/${c}`;
+      }
+    }
+    return null;
   };
 
-  let out = code;
+  let out = stripBasicTypeScriptTypes(code, filePath);
 
-  // import * as Ns from './x.js'
+  // Rewrite `import ... from '...'` and `export ... from '...'`
   out = out.replace(
-    /(^|\n)\s*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+['"]([^'"]+)['"]\s*;?/g,
-    (_, lead, ns, spec) => `${lead}const ${ns} = __kitestRequire(${JSON.stringify(resolveSpec(spec))});`
-  );
-
-  // import DefaultExport, { a, b as c } from './x.js'
-  out = out.replace(
-    /(^|\n)\s*import\s+([A-Za-z_$][\w$]*)\s*,\s*\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?/g,
-    (_, lead, defName, named, spec) => {
-      const target = JSON.stringify(resolveSpec(spec));
-      const mapped = named
-        .split(',')
-        .map((s: string) => s.trim())
-        .filter(Boolean)
-        .map((s: string) => s.replace(/\s+as\s+/g, ': '))
-        .join(', ');
-      return `${lead}const __mod_${defName} = __kitestRequire(${target}); const ${defName} = __mod_${defName}.default ?? __mod_${defName}; const { ${mapped} } = __mod_${defName};`;
+    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])([^'"]+)\2/g,
+    (full, prefix, quote, spec) => {
+      const mapped = resolveLocal(spec);
+      if (mapped) return `${prefix}${quote}${mapped}${quote}`;
+      return full;
     }
   );
 
-  // import { a, b as c } from './x.js'
-  out = out.replace(
-    /(^|\n)\s*import\s+\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?/g,
-    (_, lead, named, spec) => {
-      const target = JSON.stringify(resolveSpec(spec));
-      const mapped = named
-        .split(',')
-        .map((s: string) => s.trim())
-        .filter(Boolean)
-        .map((s: string) => s.replace(/\s+as\s+/g, ': '))
-        .join(', ');
-      return `${lead}const { ${mapped} } = __kitestRequire(${target});`;
-    }
-  );
+  // Rewrite dynamic `import('...')`
+  out = out.replace(/(import\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g, (full, p1, quote, spec, p2) => {
+    const mapped = resolveLocal(spec);
+    if (mapped) return `${p1}${quote}${mapped}${quote}${p2}`;
+    return full;
+  });
 
-  // import DefaultExport from './x.js'
-  out = out.replace(
-    /(^|\n)\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+['"]([^'"]+)['"]\s*;?/g,
-    (_, lead, defName, spec) => {
-      const target = JSON.stringify(resolveSpec(spec));
-      return `${lead}const __m_${defName} = __kitestRequire(${target}); const ${defName} = (__m_${defName} && __m_${defName}.__esModule) ? __m_${defName}.default : __m_${defName};`;
-    }
-  );
-
-  // side-effect import './x.js'
-  out = out.replace(
-    /(^|\n)\s*import\s+['"]([^'"]+)['"]\s*;?/g,
-    (_, lead, spec) => `${lead}__kitestRequire(${JSON.stringify(resolveSpec(spec))});`
-  );
-
-  // export default function / class / expression
-  out = out.replace(
-    /(^|\n)\s*export\s+default\s+async\s+function\s+([A-Za-z_$][\w$]*)/g,
-    (_, lead, name) => `${lead}async function ${name}`
-  );
-  out = out.replace(
-    /(^|\n)\s*export\s+default\s+function\s+([A-Za-z_$][\w$]*)/g,
-    (_, lead, name) => `${lead}function ${name}`
-  );
-  // Capture default named declarations before stripping export default
-  const defaultFnMatch = code.match(/(?:^|\n)\s*export\s+default\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/);
-  const defaultClassMatch = code.match(/(?:^|\n)\s*export\s+default\s+class\s+([A-Za-z_$][\w$]*)/);
-  out = out.replace(
-    /(^|\n)\s*export\s+default\s+class\s+([A-Za-z_$][\w$]*)/g,
-    (_, lead, name) => `${lead}class ${name}`
-  );
-  out = out.replace(
-    /(^|\n)\s*export\s+default\s+/g,
-    (_, lead) => `${lead}exports.default = `
-  );
-
-  // export async function / export function / export class
-  const namedExports: string[] = [];
-  out = out.replace(
-    /(^|\n)\s*export\s+(async\s+function|function|class)\s+([A-Za-z_$][\w$]*)/g,
-    (_, lead, kw, name) => {
-      namedExports.push(name);
-      return `${lead}${kw} ${name}`;
-    }
-  );
-
-  // export const / let / var
-  out = out.replace(
-    /(^|\n)\s*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/g,
-    (_, lead, kw, name) => {
-      namedExports.push(name);
-      return `${lead}${kw} ${name}`;
-    }
-  );
-
-  // export { a, b as c }
-  out = out.replace(
-    /(^|\n)\s*export\s+\{([\s\S]*?)\}\s*;?/g,
-    (_, lead, items) => {
-      const assigns = items
-        .split(',')
-        .map((s: string) => s.trim())
-        .filter(Boolean)
-        .map((s: string) => {
-          const [localName, alias] = s.split(/\s+as\s+/).map((p: string) => p.trim());
-          return `exports[${JSON.stringify(alias || localName)}] = ${localName};`;
-        })
-        .join(' ');
-      return `${lead}${assigns}`;
-    }
-  );
-
-  if (defaultFnMatch?.[1]) {
-    out += `\nexports.default = ${defaultFnMatch[1]};`;
-  }
-  if (defaultClassMatch?.[1]) {
-    out += `\nexports.default = ${defaultClassMatch[1]};`;
-  }
-  if (namedExports.length > 0) {
-    out +=
-      '\n' +
-      namedExports
-        .map((n) => `if (typeof ${n} !== 'undefined') exports[${JSON.stringify(n)}] = ${n};`)
-        .join('\n');
-  }
-  out = `Object.defineProperty(exports, '__esModule', { value: true });\n${out}`;
   return out;
 }
 
@@ -207,10 +161,133 @@ export function countDistinctFolders(files: BundleableProjectFile[]): number {
   return folders.size;
 }
 
+export function extractTestFiles(files: BundleableProjectFile[]): BundleableProjectFile[] {
+  return (Array.isArray(files) ? files : []).filter((f) => {
+    const p = normalizePath(f.path).toLowerCase();
+    return (
+      p.startsWith('tests/') ||
+      p.startsWith('test/') ||
+      p.includes('/__tests__/') ||
+      /\/test_[^/]+$/.test(p) ||
+      /^test_[^/]+$/.test(p) ||
+      /\.(test|spec)\.[a-z0-9]+$/.test(p)
+    );
+  });
+}
+
+export function isWebRunnableProject(files: BundleableProjectFile[]): boolean {
+  const list = Array.isArray(files) ? files : [];
+  return list.some((f) => {
+    const p = normalizePath(f.path).toLowerCase();
+    const l = String(f.language || '').toLowerCase();
+    return p === 'index.html' || p.endsWith('.html') || l === 'html';
+  });
+}
+
+export function detectPrimaryLanguageAndCommands(
+  files: BundleableProjectFile[],
+  projectTypeHint = ''
+): DetectedLanguageWorkbench {
+  const paths = (files || []).map((f) => normalizePath(f.path).toLowerCase());
+  const hint = projectTypeHint.toLowerCase();
+
+  if (paths.some((p) => p.endsWith('.py')) || hint.includes('python')) {
+    const entry = paths.find((p) => /(main|app|run|cli)\.py$/.test(p)) || 'src/main.py';
+    return {
+      languageId: 'python',
+      languageLabel: 'Python 3',
+      installCmd: paths.includes('requirements.txt')
+        ? 'pip install -r requirements.txt'
+        : 'python -m venv .venv && source .venv/bin/activate',
+      runCmd: `python ${entry}`,
+      testCmd: 'pytest -v',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.cpp') || p.endsWith('.hpp') || p === 'cmakelists.txt') || hint.includes('cpp') || hint.includes('c++')) {
+    return {
+      languageId: 'cpp',
+      languageLabel: 'C++20 / CMake',
+      installCmd: 'cmake -B build -DCMAKE_BUILD_TYPE=Release',
+      runCmd: 'cmake --build build && ./build/app',
+      testCmd: 'ctest --test-dir build --output-on-failure',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.rs') || p === 'cargo.toml') || hint.includes('rust')) {
+    return {
+      languageId: 'rust',
+      languageLabel: 'Rust / Cargo',
+      installCmd: 'cargo fetch',
+      runCmd: 'cargo run --release',
+      testCmd: 'cargo test',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.go') || p === 'go.mod') || /\bgo\b|golang/.test(hint)) {
+    return {
+      languageId: 'go',
+      languageLabel: 'Go',
+      installCmd: 'go mod tidy',
+      runCmd: 'go run ./cmd/app || go run .',
+      testCmd: 'go test -v ./...',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.java') || p === 'pom.xml' || p === 'build.gradle') || hint.includes('java')) {
+    return {
+      languageId: 'java',
+      languageLabel: 'Java',
+      installCmd: paths.includes('pom.xml') ? 'mvn dependency:resolve' : './gradlew dependencies',
+      runCmd: paths.includes('pom.xml') ? 'mvn exec:java' : './gradlew run',
+      testCmd: paths.includes('pom.xml') ? 'mvn test' : './gradlew test',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.kt') || p.endsWith('.kts')) || hint.includes('kotlin')) {
+    return {
+      languageId: 'kotlin',
+      languageLabel: 'Kotlin / Gradle',
+      installCmd: './gradlew build',
+      runCmd: './gradlew run',
+      testCmd: './gradlew test',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.php') || p === 'composer.json') || hint.includes('php')) {
+    return {
+      languageId: 'php',
+      languageLabel: 'PHP 8',
+      installCmd: 'composer install',
+      runCmd: 'php -S localhost:8000 -t public',
+      testCmd: 'vendor/bin/phpunit',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.sql')) && !paths.some((p) => p.endsWith('.ts') || p.endsWith('.js'))) {
+    return {
+      languageId: 'sql',
+      languageLabel: 'SQL / PostgreSQL',
+      installCmd: 'psql "$DATABASE_URL" -f schema.sql',
+      runCmd: 'psql "$DATABASE_URL" -f queries/main.sql',
+      testCmd: 'psql "$DATABASE_URL" -f tests/verify.sql',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.ts') || p.endsWith('.tsx') || p === 'package.json')) {
+    return {
+      languageId: 'typescript',
+      languageLabel: 'TypeScript / Node.js',
+      installCmd: 'npm install',
+      runCmd: 'npm run dev || npx tsx src/main.ts',
+      testCmd: 'npm test',
+    };
+  }
+  return {
+    languageId: 'web',
+    languageLabel: 'Web / ES Modules',
+    installCmd: 'npx serve .',
+    runCmd: 'index.html (Brauzerda Jonli)',
+    testCmd: extractTestFiles(files).length > 0 ? 'node --test tests/*' : 'Previewda tekshirilgan',
+  };
+}
+
 export function bundleProjectFilesToHtml(
   rawFiles: BundleableProjectFile[],
   title: string,
-  options?: { includeBridge?: boolean }
+  options?: { includeBridge?: boolean; projectType?: string }
 ): string {
   const files = (Array.isArray(rawFiles) ? rawFiles : []).map((f) => ({
     ...f,
@@ -229,12 +306,7 @@ export function bundleProjectFilesToHtml(
     (f) => f.path.toLowerCase().endsWith('.json') || f.language.toLowerCase() === 'json'
   );
 
-  const rawJsFiles = files.filter(
-    (f) =>
-      f.path.toLowerCase().endsWith('.js') ||
-      f.language.toLowerCase() === 'javascript' ||
-      f.language.toLowerCase() === 'js'
-  );
+  const rawJsFiles = files.filter(isScriptFile);
 
   const bridgeScript = options?.includeBridge
     ? `<script>
@@ -243,11 +315,17 @@ export function bundleProjectFilesToHtml(
     try { window.parent.postMessage({ source: 'kitest-ai-preview', type, payload }, '*'); } catch {}
   };
   const origLog = console.log;
+  const origWarn = console.warn;
   const origErr = console.error;
   console.log = function(){ post('log', Array.from(arguments).map(String).join(' ')); origLog.apply(console, arguments); };
+  console.warn = function(){ post('log', '[WARN] ' + Array.from(arguments).map(String).join(' ')); origWarn.apply(console, arguments); };
   console.error = function(){ post('error', Array.from(arguments).map(String).join(' ')); origErr.apply(console, arguments); };
   window.addEventListener('error', function(ev){
     post('runtime_error', (ev.message || 'Runtime Error') + (ev.lineno ? ' (Line ' + ev.lineno + ')' : ''));
+  });
+  window.addEventListener('unhandledrejection', function(ev){
+    const msg = ev.reason && (ev.reason.message || String(ev.reason)) || 'Unhandled Promise Rejection';
+    post('runtime_error', msg);
   });
 })();
 </script>`
@@ -276,7 +354,31 @@ export function bundleProjectFilesToHtml(
       return jsSortWeight(a.path) - jsSortWeight(b.path);
     });
 
-    // Strip only local relative CSS/JS tags while preserving external CDN tags (Google Fonts, Three.js, Chart.js)
+    // Preserve existing <script type="importmap"> if AI already included one, then strip to merge
+    let mergedImportMap: Record<string, string> = {
+      three: 'https://esm.sh/three@0.170.0',
+      'three/': 'https://esm.sh/three@0.170.0/',
+      'three/addons/': 'https://esm.sh/three@0.170.0/examples/jsm/',
+      'three/examples/jsm/': 'https://esm.sh/three@0.170.0/examples/jsm/',
+      lucide: 'https://esm.sh/lucide@0.468.0',
+      'chart.js': 'https://esm.sh/chart.js@4.4.7/auto',
+      'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.3',
+    };
+
+    html = html.replace(
+      /<script\b[^>]*type=["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi,
+      (_, jsonBody) => {
+        try {
+          const parsed = JSON.parse(String(jsonBody || '{}'));
+          if (parsed?.imports && typeof parsed.imports === 'object') {
+            mergedImportMap = { ...mergedImportMap, ...parsed.imports };
+          }
+        } catch {}
+        return '';
+      }
+    );
+
+    // Strip local relative CSS/JS tags while keeping external CDN scripts/styles
     html = html.replace(/<link\b[^>]*href=["']([^"']+)["'][^>]*>/gi, (tag, href) => {
       const h = String(href || '').trim();
       if (/^(https?:)?\/\//i.test(h) || h.startsWith('data:')) return tag;
@@ -309,103 +411,147 @@ export function bundleProjectFilesToHtml(
           ).replace(/<\//g, '<\\/')};`
         : '';
 
-    const usesEsModules = orderedJsFiles.some((f) => hasEsModuleSyntax(f.content));
+    const usesEsModules =
+      orderedJsFiles.some((f) => hasEsModuleSyntax(f.content)) ||
+      /<script\b[^>]*type=["']module["'][^>]*>/i.test(html);
+
+    let importMapBlock = '';
     let jsBlock = '';
 
     if (orderedJsFiles.length > 0) {
       if (usesEsModules) {
-        const allPathsSet = new Set([
+        const allModulePaths = new Set<string>([
           ...orderedJsFiles.map((f) => f.path),
           ...jsonFiles.map((f) => f.path),
         ]);
-        const jsonModDefs = jsonFiles
-          .map(
-            (jf) =>
-              `__kitestDefine(${JSON.stringify(jf.path)}, function(exports, require, module) { module.exports = (window.__KITEST_FILES__ || {})[${JSON.stringify(jf.path)}]; });`
-          )
-          .join('\n');
-        const jsModDefs = orderedJsFiles
-          .map((jf) => {
-            const transpiled = transpileSimpleEsModule(jf.content, jf.path, allPathsSet);
-            return `__kitestDefine(${JSON.stringify(jf.path)}, function(exports, require, module) {\n${transpiled}\n});`;
-          })
-          .join('\n\n');
+
+        // Map every local JS/TS/JSON module as a data:text/javascript module under @kitest/<path>
+        for (const jf of jsonFiles) {
+          let serializedJson = '{}';
+          try {
+            serializedJson = JSON.stringify(JSON.parse(jf.content));
+          } catch {
+            serializedJson = JSON.stringify(jf.content);
+          }
+          const modCode = `export default ${serializedJson};`;
+          mergedImportMap[`@kitest/${jf.path}`] = `data:text/javascript;charset=utf-8,${encodeURIComponent(modCode)}`;
+        }
+
+        for (const jsf of orderedJsFiles) {
+          const rewritten = rewriteLocalEsImports(jsf.content, jsf.path, allModulePaths);
+          mergedImportMap[`@kitest/${jsf.path}`] = `data:text/javascript;charset=utf-8,${encodeURIComponent(rewritten)}`;
+        }
 
         const entryFile =
           orderedJsFiles.find((f) => f.isEntry) ||
-          orderedJsFiles.find((f) => /(main\.js|app\.js|index\.js)$/i.test(f.path)) ||
+          orderedJsFiles.find((f) => /(^|\/)(main|app|index|bootstrap)\.(js|mjs|ts)$/i.test(f.path)) ||
           orderedJsFiles[orderedJsFiles.length - 1];
 
-        jsBlock = `<script>
-${virtualFilesBootstrap}
-(function(){
-  const __defs = Object.create(null);
-  const __cache = Object.create(null);
-  window.__kitestDefine = function(path, factory) { __defs[path] = factory; };
-  window.__kitestRequire = function(path) {
-    if (__cache[path]) return __cache[path].exports;
-    const factory = __defs[path];
-    if (!factory) {
-      console.warn('Module not found:', path);
-      return {};
-    }
-    const module = { exports: {} };
-    __cache[path] = module;
-    factory(module.exports, window.__kitestRequire, module);
-    return module.exports;
-  };
-  ${jsonModDefs}
-  ${jsModDefs}
-  __kitestRequire(${JSON.stringify(entryFile.path)});
-})();
+        importMapBlock = `<script type="importmap">\n${JSON.stringify({ imports: mergedImportMap }, null, 2).replace(/<\//g, '<\\/')}\n</script>`;
+
+        jsBlock = `${virtualFilesBootstrap ? `<script>\n${virtualFilesBootstrap}\n</script>\n` : ''}<script type="module">
+import * as __KITEST_ENTRY__ from ${JSON.stringify(`@kitest/${entryFile.path}`)};
+window.__KITEST_ENTRY__ = __KITEST_ENTRY__;
 </script>`;
       } else {
         const combinedJs = orderedJsFiles
-          .map((f) => `/* === ${f.path} === */\n${f.content}`)
+          .map((f) => `/* === ${f.path} === */\n${stripBasicTypeScriptTypes(f.content, f.path)}`)
           .join('\n\n');
         jsBlock = `<script>\n${virtualFilesBootstrap}\n${combinedJs}\n</script>`;
       }
-    } else if (virtualFilesBootstrap) {
-      jsBlock = `<script>\n${virtualFilesBootstrap}\n</script>`;
+    } else if (virtualFilesBootstrap || Object.keys(mergedImportMap).length > 0) {
+      importMapBlock = `<script type="importmap">\n${JSON.stringify({ imports: mergedImportMap }, null, 2).replace(/<\//g, '<\\/')}\n</script>`;
+      if (virtualFilesBootstrap) {
+        jsBlock = `<script>\n${virtualFilesBootstrap}\n</script>`;
+      }
     }
 
-    if (bridgeScript) {
-      html = html.includes('<head>')
-        ? html.replace('<head>', `<head>\n${bridgeScript}`)
-        : `${bridgeScript}\n${html}`;
+    // Inject bridge + importmap at top of <head> BEFORE any module scripts run
+    const headPrefix = [bridgeScript, importMapBlock].filter(Boolean).join('\n');
+    if (headPrefix) {
+      if (/<head[^>]*>/i.test(html)) {
+        html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${headPrefix}`);
+      } else {
+        html = `${headPrefix}\n${html}`;
+      }
     }
 
     if (cssCode) {
       const styleBlock = `<style>\n${cssCode}\n</style>`;
-      html = html.includes('</head>')
-        ? html.replace('</head>', `${styleBlock}\n</head>`)
+      html = /<\/head>/i.test(html)
+        ? html.replace(/<\/head>/i, `${styleBlock}\n</head>`)
         : `${styleBlock}\n${html}`;
     }
 
     if (jsBlock) {
-      html = html.includes('</body>')
-        ? html.replace('</body>', `${jsBlock}\n</body>`)
+      html = /<\/body>/i.test(html)
+        ? html.replace(/<\/body>/i, `${jsBlock}\n</body>`)
         : `${html}\n${jsBlock}`;
     }
 
     return html;
   }
 
-  // Non-web multi-language project summary preview
-  const blocks = files
+  // Non-web multi-language Engineering Workbench Preview (Architecture + Tests + Run Commands)
+  const meta = detectPrimaryLanguageAndCommands(files, options?.projectType);
+  const testFiles = extractTestFiles(files);
+  const folderCount = countDistinctFolders(files);
+  const readmeFile = files.find((f) => f.path.toLowerCase() === 'readme.md');
+  const totalLines = files.reduce((s, f) => s + String(f.content || '').split('\n').length, 0);
+
+  const testCards =
+    testFiles.length > 0
+      ? testFiles
+          .slice(0, 12)
+          .map(
+            (tf) => `<div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;">
+              <div style="font-family:monospace;font-size:12px;color:#34d399;font-weight:700;margin-bottom:6px;">✓ ${escapeHtml(tf.path)} · ${tf.content.split('\n').length} qator</div>
+              <pre style="margin:0;max-height:140px;overflow:auto;font-size:11px;color:#cbd5e1;white-space:pre;">${escapeHtml(tf.content.slice(0, 1200))}</pre>
+            </div>`
+          )
+          .join('')
+      : `<div style="color:#94a3b8;font-size:12px;">Test fayllari Kod / Testlar bo'limida ko'rsatiladi.</div>`;
+
+  const fileRows = files
+    .slice(0, 18)
     .map(
-      (f) => `<div style="background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-bottom:14px;">
-        <div style="font-family:monospace;font-size:12px;color:#38bdf8;margin-bottom:8px;">${f.path.replace(/</g, '&lt;')} · ${f.language}</div>
-        <pre style="margin:0;overflow:auto;font-size:12px;color:#e2e8f0;white-space:pre;">${f.content
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')}</pre>
+      (f) => `<div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;margin-bottom:10px;">
+        <div style="font-family:monospace;font-size:12px;color:#38bdf8;margin-bottom:6px;">${escapeHtml(f.path)} · ${escapeHtml(f.language)} · ${f.content.split('\n').length} qator</div>
+        <pre style="margin:0;max-height:180px;overflow:auto;font-size:11.5px;color:#e2e8f0;white-space:pre;">${escapeHtml(f.content.slice(0, 2000))}</pre>
       </div>`
     )
     .join('');
 
-  return `<!DOCTYPE html><html lang="uz"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />${bridgeScript}<title>${title.replace(/</g, '&lt;')}</title></head>
-  <body style="margin:0;padding:24px;font-family:system-ui,sans-serif;background:#020617;color:#f8fafc;">
-    <h2 style="margin:0 0 16px;font-size:18px;">${title.replace(/</g, '&lt;')}</h2>
-    ${blocks}
+  return `<!DOCTYPE html><html lang="uz"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />${bridgeScript}<title>${escapeHtml(title)}</title></head>
+  <body style="margin:0;padding:24px;font-family:'Plus Jakarta Sans',system-ui,sans-serif;background:#020617;color:#f8fafc;line-height:1.5;">
+    <div style="max-width:960px;margin:0 auto;">
+      <div style="border-bottom:1px solid #1e293b;padding-bottom:16px;margin-bottom:20px;">
+        <div style="font-size:12px;color:#38bdf8;font-family:monospace;margin-bottom:6px;">${escapeHtml(meta.languageLabel)} · ${files.length} fayl · ${folderCount} papka · ${testFiles.length} test · ${totalLines} qator kod</div>
+        <h1 style="margin:0;font-size:22px;font-weight:800;">${escapeHtml(title)}</h1>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:20px;">
+        <div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;">
+          <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">1. O'rnatish</div>
+          <code style="font-family:monospace;font-size:12px;color:#38bdf8;">${escapeHtml(meta.installCmd)}</code>
+        </div>
+        <div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;">
+          <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">2. Ishga tushirish</div>
+          <code style="font-family:monospace;font-size:12px;color:#f8fafc;">${escapeHtml(meta.runCmd)}</code>
+        </div>
+        <div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px;">
+          <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">3. Testlarni tekshirish</div>
+          <code style="font-family:monospace;font-size:12px;color:#34d399;">${escapeHtml(meta.testCmd)}</code>
+        </div>
+      </div>
+
+      ${readmeFile ? `<div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:14px;margin-bottom:20px;"><div style="font-size:12px;font-weight:700;color:#e2e8f0;margin-bottom:6px;">README.md</div><pre style="margin:0;white-space:pre-wrap;font-family:inherit;font-size:12.5px;color:#cbd5e1;">${escapeHtml(readmeFile.content.slice(0, 1800))}</pre></div>` : ''}
+
+      <h2 style="font-size:14px;font-weight:700;color:#34d399;margin:0 0 10px;">Avtomatik Testlar (${testFiles.length})</h2>
+      <div style="display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:22px;">${testCards}</div>
+
+      <h2 style="font-size:14px;font-weight:700;color:#cbd5e1;margin:0 0 10px;">Asosiy Modullar (${Math.min(files.length, 18)} / ${files.length})</h2>
+      ${fileRows}
+    </div>
   </body></html>`;
 }

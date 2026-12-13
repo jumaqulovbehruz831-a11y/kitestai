@@ -29,7 +29,11 @@ import {
   extractReadableGeminiError,
   resilientGenerateContent,
 } from '../services/geminiResilientService.ts';
-import { bundleProjectFilesToHtml } from '../utils/projectBundler.ts';
+import {
+  bundleProjectFilesToHtml,
+  extractTestFiles,
+} from '../utils/projectBundler.ts';
+import { runMultiStageProjectBuild } from '../services/projectBuilderEngine.ts';
 
 export interface AiStudioRouterDeps {
   getGeminiClient: () => GoogleGenAI | null;
@@ -387,38 +391,31 @@ export function createAiStudioRouter(deps: AiStudioRouterDeps) {
     const systemInstruction = `Sen KITEST AI STUDIO — senior full-stack arxitektor va mahsulot dizayneri darajasidagi professional muhandisisan.
 Foydalanuvchi tilida (asosan O'zbek tilida) mukammal, hashamatli, 100% real ishlaydigan va ko'p papkali loyihalar yaratasan.
 
-QAT'IY ARXITEKTURA VA 12–50 FAYL QOIDASI:
-1. CREATE rejimida KAMIDA 12 TA va murakkab/jonli olam/platforma loyihalarda 20–50 TAGACHA ALOHIDA FAYL VA PAPKALAR TUZILMASINI YARAT! Oddiy 2-3 ta fayl bilan cheklanish QAT'IYAN TAQIQLANADI.
-2. VEB / ILOVA / 3D OLAM / O'YIN / TAQDIMOT / VIDEO LOYIHALAR UCHUN BOY PAPKA ARXITEKTURASI (12–50 ta fayl):
-   - \`index.html\` (Google Fonts — \`Plus Jakarta Sans\` yoki \`Outfit\` + \`JetBrains Mono\`, toza semantik tuzilma)
-   - \`styles/tokens.css\`, \`styles/layout.css\`, \`styles/components.css\` (60-30-10 rang palitrasi, dark/light o'zgaruvchilar, responsiv grid, bitta daraja soya)
-   - \`src/config/constants.js\` (boy realistik o'zbekcha ma'lumotlar, fizika/olam parametrlari — Lorem Ipsum taqiqlanadi!)
-   - \`src/utils/helpers.js\`, \`src/utils/math.js\` (formatlash, vektor/shovqin/interpolatsiya matematikasi, CSV/JSON eksport)
-   - \`src/audio/soundEngine.js\` (WebAudio API yordamida tirik atrof-muhit tovushlari, shamol, qadam, effektlar sintezatori)
-   - \`src/world/lighting.js\`, \`src/world/environment.js\`, \`src/world/terrain.js\` (jonli olam so'ralganda: osmon, suv, ob-havo, tun/kun sikli, dinamik yorug'lik va soyalar)
-   - \`src/entities/player.js\`, \`src/entities/ecosystem.js\`, \`src/entities/particles.js\` (mustaqil harakatlanuvchi jonzotlar/NPC/zarralar tizimi)
-   - \`src/state/store.js\` (\`localStorage\` saqlash, qidiruv/filtr/tartiblash)
-   - \`src/components/Navbar.js\`, \`src/components/Workspace.js\`, \`src/components/DetailModal.js\`, \`src/ui/hud.js\`
-   - \`src/main.js\` (ishga tushirish, 60fps delta-time tsikli, klaviatura/sichqoncha boshqaruvi)
-   - \`README.md\`
-   * Barcha JS fayllarda \`window.App = window.App || {};\` yoki toza ES \`import\`/\`export\` ishlating.
+QAT'IY ARXITEKTURA VA 16–100 FAYL QOIDASI:
+1. CREATE rejimida 16 dan 100 TAGACHA ALOHIDA FAYL VA PAPKALAR TUZILMASINI YARAT! Oddiy 2-3 ta fayl bilan cheklanish QAT'IYAN TAQIQLANADI.
+2. VEB / ILOVA / 3D OLAM / O'YIN / TAQDIMOT / VIDEO LOYIHALAR UCHUN BOY PAPKA ARXITEKTURASI (16–100 ta fayl):
+   - \`index.html\` (Google Fonts — \`Plus Jakarta Sans\` / \`Oxanium\` / \`JetBrains Mono\`, toza semantik tuzilma)
+   - \`styles/tokens.css\`, \`styles/layout.css\`, \`styles/components.css\` (60-30-10 rang palitrasi, responsiv grid, bitta daraja soya)
+   - \`src/config/constants.js\`, \`src/utils/helpers.js\`, \`src/utils/math.js\`
+   - \`src/audio/soundEngine.js\` (100% WebAudio API protsedural sintez — tashqi audio URL ishlatma!)
+   - \`src/world/lighting.js\`, \`src/world/environment.js\`, \`src/world/terrain.js\` (Three.js ES modul \`import * as THREE from 'three';\`, \`RoomEnvironment\` PMREM, \`ACESFilmicToneMapping\`, \`PCFSoftShadowMap\`, \`groundHeightAt(x, z)\`)
+   - \`src/entities/player.js\`, \`src/entities/ecosystem.js\`, \`src/entities/particles.js\` (ko'p qismli \`THREE.Group\` kompozit modellar, WASD/sichqoncha boshqaruvi, mustaqil NPC va zarralar)
+   - \`src/state/store.js\`, \`src/components/*.js\`, \`src/ui/hud.js\`, \`src/main.js\`, \`tests/*.test.js\`, \`README.md\`
 3. "JONLI OLAM" (LIVING WORLD) VA SENIOR DIZAYN QOIDALARI:
-   - O'yin, 3D dunyo, simulyatsiya yoki interaktiv olam so'ralganda: Three.js (https://unpkg.com/three@0.160.0/build/three.min.js) yoki yuqori aniqlikdagi 60fps HTML5 Canvas orqali HAQIQIY JONLI OLAM yarat — dinamik quyosh/oy va yumshoq soyalar, shamolda tebranuvchi daraxtlar yoki to'lqinlanuvchi suv, mustaqil AI xulq-atvorli personajlar/qushlar/zarralar, kun-tun almashinuvi, birinchi shaxs yoki orbit kamera, WebAudio fon ovozlari va jonli HUD paneli!
-   - Oddiy AI shablonlaridan (hamma joyda siyohrang gradient, bo'sh statistik qutichalar, statik metadata atrofida pill-badge qutichalar, matn yonida bezak pulsatsiya nuqtalar, \`border-left: 4px\`, karta ichida karta) MUTLAQO VOZ KECH!
-   - Statik teglar, sanalar va toifalarni oddiy matn va \`·\` ajratgich bilan yoz.
-   - "video" rejimida HTML5 Canvas + WebAudio API bilan Play/Pause/Timeline/WebM animatsiya studiyasi; "presentation" rejimida klaviatura/tugmali boy slaydlar; "game" rejimida 60fps Canvas yoki Three.js 3D jonli dunyo yarat.
+   - 3D/o'yin so'ralganda toza ES modullar ishlating (\`import * as THREE from 'three';\` va \`'three/addons/environments/RoomEnvironment.js'\`), hech qachon pill-badge quticha, \`border-left: 4px\` yoki karta ichida karta ishlatmang.
+   - Statik teglar va metadatani oddiy matn va \`·\` ajratgich bilan yoz.
 4. BARCHA DASTURLASH TILLARI:
-   - Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL so'ralsa, o'sha tilning haqiqiy ko'p papkali tuzilmasini (12–50 tagacha fayl: \`src/config/\`, \`src/models/\`, \`src/services/\`, \`src/utils/\`, \`tests/\`, \`README.md\`, konfiguratsiya fayllari) yarat.
+   - Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL so'ralsa, haqiqiy ko'p papkali tuzilma va \`tests/\` avtomatik testlarini ham qo'sh.
 5. HECH QACHON KODNI QISQARTIRMA! \`// ... qolgan kod\`, \`# TODO\`, bo'sh stublar TAQIQLANADI.
 6. REJIMLAR:
-   - CREATE: 12 dan 50 tagacha fayl va papkalardan iborat mukammal, jonli loyiha yarat.
+   - CREATE: 16 dan 100 tagacha fayl va papkalardan iborat mukammal, jonli loyiha yarat.
    - PATCH: Mavjud fayllar berilgan! Faqat so'ralgan fayl(lar)ni yangila, qolgan arxitekturani saqla.
    - AUTOFIX: Xatolik matnini tahlil qilib, muammoli fayllarni tuzatib qaytar.`;
 
     const existingSummary =
       existingFiles.length > 0
         ? existingFiles
-            .slice(0, 50)
+            .slice(0, 100)
             .map(
               (f) =>
                 `--- FILE: ${f.path} (${f.language}) ---\n${f.content.slice(0, 6000)}`
@@ -426,12 +423,83 @@ QAT'IY ARXITEKTURA VA 12–50 FAYL QOIDASI:
             .join('\n\n')
         : 'Mavjud fayllar yo‘q.';
 
+    if (buildMode === 'create' && !attachment?.dataUrl) {
+      try {
+        const built = await runMultiStageProjectBuild({
+          ai,
+          title: prompt.slice(0, 80) || 'KITEST AI Loyiha',
+          projectType,
+          requirements: prompt,
+          promptText: prompt,
+          deepReasoning: preferredModel === 'gemini-4-hydrogen',
+          existingFiles:
+            existingFiles.length > 0
+              ? existingFiles.slice(0, 100).map((f) => ({
+                  path: f.path,
+                  language: f.language,
+                  content: f.content,
+                  isEntry: f.isEntry,
+                }))
+              : undefined,
+          isAborted: () => clientAborted,
+        });
+
+        if (clientAborted) return;
+        if (built.files.length > 0) {
+          let savedProjectBundle: any = null;
+          if (caller) {
+            try {
+              savedProjectBundle = await saveAiProjectWithVersion({
+                projectKey: projectKey || undefined,
+                ownerSqlUserId: caller.sqlUser.id,
+                appUserId: caller.appUserId,
+                title: built.title,
+                description: built.summary.slice(0, 300),
+                projectType: built.projectType,
+                activeModel: preferredModel,
+                promptUsed: prompt,
+                summary: built.summary,
+                files: built.files,
+              });
+            } catch (err) {
+              console.warn('[AI Studio] SQL save skipped:', err);
+            }
+          }
+
+          await logPlatformActivity({
+            actorAppUserId: caller?.appUserId,
+            actorEmail: caller?.email,
+            category: 'ai_studio',
+            action: 'ai_create_multistage',
+            message: `${built.title} (${built.files.length} ta fayl, ${built.testCount} ta test)`,
+            details: { model: preferredModel, projectType: built.projectType },
+          });
+
+          return res.json({
+            success: true,
+            modelUsed: preferredModel,
+            mode: buildMode,
+            title: built.title,
+            description: built.summary,
+            summary: built.summary,
+            steps: built.blueprint?.batches.map((b) => b.stageLabel) || [],
+            files: built.files,
+            testCount: built.testCount,
+            updatedPaths: built.files.map((f) => f.path),
+            savedProject: savedProjectBundle,
+          });
+        }
+      } catch (multiErr: any) {
+        console.warn('[AI Studio] Multi-stage create fallback triggered:', multiErr?.message);
+      }
+    }
+
     const userText =
       buildMode === 'autofix'
         ? `AUTOFIX REJIMI. Loyihadagi quyidagi xatolarni top va faqat tuzatilgan fayllarni qaytar:\nXATOLAR:\n${errorReport}\n\nMAVJUD FAYLLAR:\n${existingSummary}`
         : buildMode === 'patch'
         ? `PATCH REJIMI (Qisman tahrirlash). Mavjud loyihani to'liq qayta yozmasdan faqat so'ralgan o'zgarishga tegli fayllarni yangila:\nSO'ROV: ${prompt}\n\nMAVJUD FAYLLAR:\n${existingSummary}`
-        : `YANGI LOYIHA (${projectType.toUpperCase()}).\nTOPSHIRIQ: ${prompt}\nTALAB: 12 dan 50 tagacha fayl va papkalardan iborat mukammal, jonli olamdek boy, tugallangan, real ishlaydigan senior darajadagi loyiha yarat.`;
+        : `YANGI LOYIHA (${projectType.toUpperCase()}).\nTOPSHIRIQ: ${prompt}\nTALAB: 16 dan 100 tagacha fayl va papkalardan iborat mukammal, jonli olamdek boy, tugallangan, real ishlaydigan senior darajadagi loyiha yarat.`;
 
     const parts: any[] = [{ text: userText }];
     if (attachment?.dataUrl && attachment.dataUrl.includes(',')) {
@@ -672,6 +740,7 @@ QAT'IY ARXITEKTURA VA 12–50 FAYL QOIDASI:
       summary: String(parsedResult.summary || 'Loyiha muvaffaqiyatli yaratildi.'),
       steps: Array.isArray(parsedResult.steps) ? parsedResult.steps : [],
       files: finalFiles,
+      testCount: extractTestFiles(finalFiles).length,
       updatedPaths: parsedResult.updatedFiles.map((f: any) => f.path),
       savedProject: savedProjectBundle,
     });
@@ -864,7 +933,7 @@ QAT'IY ARXITEKTURA VA 12–50 FAYL QOIDASI:
       }
 
       const pushedFiles: string[] = [];
-      for (const f of files.slice(0, 25)) {
+      for (const f of files.slice(0, 100)) {
         const cleanPath = String(f.path || '')
           .trim()
           .replace(/^\/+/, '');

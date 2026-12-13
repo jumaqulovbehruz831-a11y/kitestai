@@ -6,6 +6,7 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import { db as sqlDb } from '../db/index.ts';
 import { kitestLiteRooms, quizGames } from '../db/schema.ts';
 import { logPlatformActivity, saveAiProjectWithVersion } from '../db/globalMemoryRepo.ts';
+import { runMultiStageProjectBuild } from '../services/projectBuilderEngine.ts';
 import { generateQuizQuestionsWithAi } from './kitestLiteRouter.ts';
 import {
   appendMessageToConversation,
@@ -224,7 +225,7 @@ const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'create_in_chat_project',
     description:
-      "Foydalanuvchi to'liq ko'p faylli dastur, veb-sayt, interaktiv o'yin, backend API, CLI skript, mobil kod yoki loyiha yaratishni so'raganda chaqiriladi. ISTALGAN dasturlash tilini (Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL, PHP, HTML/CSS/JS) qo'llab-quvvatlaydi va chat ichida barcha fayllar + jonli ko'rish oynasini ochadi.",
+      "Foydalanuvchi to'liq ko'p faylli dastur, veb-sayt, Lovable darajasidagi Three.js 3D jonli olam/o'yin, simulyator, backend API, CLI skript yoki platforma yaratishni so'raganda chaqiriladi. ISTALGAN dasturlash tilini (Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL, PHP, HTML/Three.js) qo'llab-quvvatlaydi, bosqichma-bosqich 100 tagacha fayl + testlar yozadi va yon oynada jonli ishga tushiradi.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -1225,7 +1226,7 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
       const workspaceSection =
         activeWorkspace && Array.isArray(activeWorkspace.files) && activeWorkspace.files.length > 0
           ? `\nHOZIR YON OYNADA OCHILGAN PLATFORMA / LOYIHA (LIVE WORKSPACE):\n- Nomi: ${activeWorkspace.title || 'Loyiha'}\n- Turi: ${activeWorkspace.projectType || 'website'}\n- Fayllar (${activeWorkspace.files.length} ta):\n${activeWorkspace.files
-              .slice(0, 30)
+              .slice(0, 60)
               .map(
                 (f) =>
                   `  * ${f.path} (${f.language || 'text'}):\n${String(f.content || '').slice(0, 750)}`
@@ -1246,12 +1247,12 @@ KITEST PLATFORMASI FUNKSIYALARI HAQIDA:
 - Xotira O'yinlari (Memory Games): Karta xotirasi, so'zlarni eslab qolish, raqamlar ketma-ketligi, tezkor reaktsiya va AI xotira murabbiysi.
 - 3D Kitoblar, KitestGram, AI Studio.
 
-DASTURLASH, JONLI OLAM (3D / O'YIN) VA MEDIA BO'YICHA SIFAT QOIDALARI (JUDA MUHIM!):
+DASTURLASH, LOVABLE DARAJASIDAGI 3D JONLI OLAM VA MEDIA BO'YICHA SIFAT QOIDALARI (JUDA MUHIM!):
 1. BARCHA TILLARDA KOD YOZ: Foydalanuvchi qaysi dasturlash tilini so'rasa (Python, C++, C#, Java, Kotlin, Swift, Dart, Go, Rust, PHP, SQL, TypeScript, JavaScript, React, Node.js, Bash va boshqalar), AYNAN o'sha tilda yoz! Hech qachon Python/C++/Java/TS so'ralganda HTML ga o'girib yuborma!
-2. UZUN, TO'LIQ VA MUKAMMAL KOD: Kodni HECH QACHON qisqartirma ("// ... qolgan kod", "# TODO", "pass # ..." kabi chala qismlar TAQIQLANADI!). Barcha modullar, funksiyalar, klasslar, edge-case tekshiruvlari va aniq izohlar bilan to'liq tugallangan kod ber.
-3. SPLIT-OYNA (50 FAYLGACHA JONLI OLAM VA PLATFORMALAR):
-   - Agar foydalanuvchi to'liq platforma, veb-sayt, 3D o'yin / "jonli olam" (Three.js/WebGL/Canvas2D), simulyator, backend/CLI yoki ko'p faylli loyiha yaratishni/o'zgartirishni so'rasa -> ALBATTA \`create_in_chat_project\` vositasini chaqir! U 12 tadan 50 tagacha papka va fayl yaratib, yon oynada ko'z oldida jonli ishga tushiradi.
-   - O'yin va simulyatsiyalar HECH QACHON oddiy kubik yoki bo'sh sahna bo'lmasin — tirik tabiat, yorug'lik, soyalar, atmosfera, harakatlanuvchi jonzotlar/NPC, WebAudio ovoz effekti, boshqaruv va HUD bilan haqiqiy jonli olam qilib yoz.
+2. UZUN, TO'LIQ VA MUKAMMAL KOD: Kodni HECH QACHON qisqartirma ("// ... qolgan kod", "# TODO", "pass # ..." kabi chala qismlar TAQIQLANADI!). Barcha modullar, funksiyalar, klasslar, birlik testlar va aniq izohlar bilan to'liq tugallangan kod ber.
+3. SPLIT-OYNA (100 FAYLGACHA BOSQICHMA-BOSQICH ARXITEKTURA VA LOVABLE 3D OLAM):
+   - Agar foydalanuvchi to'liq platforma, veb-sayt, 3D o'yin / "jonli olam" (Three.js/WebGL/Canvas2D), simulyator, backend/CLI yoki ko'p faylli loyiha yaratishni/o'zgartirishni so'rasa -> ALBATTA \`create_in_chat_project\` vositasini chaqir! U bosqichma-bosqich 16 tadan 100 tagacha papka va fayl (testlari bilan) yaratib, yon oynada ko'z oldida jonli ishga tushiradi.
+   - O'yin va 3D simulyatsiyalar HECH QACHON oddiy kubik yoki bo'sh sahna bo'lmasin — PBR materiallar, RoomEnvironment yorug'ligi, yumshoq soyalar, atmosfera, boshqariladigan qahramon, mustaqil NPC ekotizimi, protsedural WebAudio musiqa/SFX va jonli HUD bilan haqiqiy Lovable darajasidagi jonli olam qilib yarat.
 4. RASM, VIDEO VA MUSIQA HAR DOIM ISHLAYDI:
    - Foydalanuvchi rasm so'rasa -> ALBATTA \`generate_image\` vositasini chaqir!
    - Video/animatsiya/rolik so'rasa -> ALBATTA \`generate_video\` vositasini chaqir!
@@ -1822,42 +1823,16 @@ QAT'IY QOIDALAR:
           const requestedLang = String(args.language || '').trim().toLowerCase();
           const requirements = String(args.requirements || promptText || projTitle).trim();
 
-          const nonWebLangMatch = /\b(python|py|c\+\+|cpp|java|kotlin|csharp|c#|golang|go|rust|php|sql|bash|shell|cli|backend|nodejs|express|typescript|react|next|fastapi|django|flask|pandas|numpy)\b/i.exec(
-            `${requestedLang} ${projType} ${requirements} ${promptText}`
-          );
-          const resolvedLang = requestedLang || (nonWebLangMatch ? nonWebLangMatch[1].toLowerCase() : '');
-          const isExplicitWeb =
-            ['website', 'game', 'presentation', 'video', 'design'].includes(projType) ||
-            ['html', 'web', 'css', 'vanilla'].includes(resolvedLang);
-          const isNonWebCodeProject =
-            !isExplicitWeb &&
-            (projType === 'code' ||
-              projType === 'backend' ||
-              projType === 'cli' ||
-              projType === 'data' ||
-              Boolean(
-                resolvedLang &&
-                  ![
-                    'html',
-                    'web',
-                    'css',
-                  ].includes(resolvedLang)
-              ));
-
-          sendWorkflowStep(
-            'project_gen',
-            `Arxitektura va modullar rejalashtirilmoqda (${resolvedLang || projType})`,
-            'in_progress'
-          );
           sendEvent({
-            type: 'status',
-            text: `Loyiha fayllari yozilmoqda (${resolvedLang || projType})...`,
+            type: 'project_build_start',
+            title: projTitle,
+            projectType: requestedLang || projType,
           });
 
           const heartbeatMessages = [
-            "Fayl strukturasi va modullar shakllantirilmoqda...",
-            "Asosiy funksiyalar va mantiq yozilmoqda...",
-            "Kodni tekshirish va yakuniy sayqallash...",
+            'Arxitektura xaritasi va modullar bog‘lanmoqda...',
+            'Partiyaviy quruvchi fayllarni yozmoqda...',
+            'Testlar va eksportlar tekshirilmoqda...',
           ];
           let hbTick = 0;
           const heartbeatTimer = setInterval(() => {
@@ -1867,233 +1842,122 @@ QAT'IY QOIDALAR:
             sendEvent({ type: 'status', text: msg });
           }, 4000);
 
-          let genResp: any;
           try {
-            const wants3DOrLivingWorld =
-              /\b(3d|three\.?js|webgl|3-o'lcham|3 o'lcham|kub|kosmos|labirint|poyga|jonli|olam|ekotizim|simulyator|world|o'yin|oyin|game|rpg|sandbox|kvest)\b/i.test(
-                `${projTitle} ${projType} ${requirements} ${promptText}`
-              );
-            const existingWorkspaceBlock =
-              activeWorkspace && Array.isArray(activeWorkspace.files) && activeWorkspace.files.length > 0
-                ? `\nMAVJUD LOYIHA FAYLLARI (SHUNI YANGILANG VA PAPKA TUZILMASINI SAQLAB QOLING, 50 FAYLGACHA KENGAYTIRISH MUMKIN):\n${activeWorkspace.files
-                    .slice(0, 50)
-                    .map(
-                      (f) =>
-                        `--- ${f.path} ---\n${String(f.content || '').slice(0, 3200)}`
-                    )
-                    .join('\n\n')}\n`
-                : '';
-
-            const buildPrompt = isNonWebCodeProject
-              ? `Foydalanuvchi uchun "${resolvedLang || projType}" da to'liq, uzun, modulli va senior darajadagi ko'p papkali dasturiy loyiha yarat yoki yangila.\nNomi: ${projTitle}\nTil / Stek: ${resolvedLang || projType}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nQOIDALAR:\n1. 12 TADAN 50 TAGACHA (murakkab platformalar uchun 25-50 ta) ALOHIDA FAYL VA PAPKALAR YARAT! Masalan Python/TS/C++/Java/Go uchun: README.md, konfiguratsiya fayllari, src/config/, src/models/, src/repositories/, src/services/, src/controllers/, src/utils/, src/engine/, src/cli/, src/main.*, tests/.\n2. SOXTA index.html YARATMA (faqat foydalanuvchi alohida veb interfeys so'ragan bo'lmasa).\n3. Har bir faylning "content" maydonida toza ko'p qatorli format (haqiqiy yangi qatorlar va standart indentatsiya) ishlating.\n4. KODNI HECH QACHON QISQARTIRMA! "// ... qolgan kod", "# TODO", "pass" kabi bo'sh joylar taqiqlanadi.`
-              : `Foydalanuvchi uchun senior mahsulot muhandisi va dunyo quruvchi (world-builder) darajasida hashamatli, tirik va chuqur ishlaydigan ko'p papkali ${projType} yarat yoki yangila.\nNomi: ${projTitle}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nMAJBURIY ARXITEKTURA (14 TADAN 50 TAGACHA MODULLI FAYL VA PAPKALAR):\n- Oddiy ilova/sayt bo'lsa 14-24 ta fayl, katta platforma / 3D O'yin / Simulyator / EdTech / SaaS bo'lsa 25-50 tagacha alohida papkali fayl yoz!\nPapka namunasi:\n1. index.html — Google Fonts (Plus Jakarta Sans / Outfit + JetBrains Mono), semantik HTML va barcha CSS/JS bog'lanishlar.\n2. styles/tokens.css, styles/layout.css, styles/components.css, styles/animations.css — 60-30-10 rang palitrasi, dark/light o'zgaruvchilar, silliq GPU animatsiyalar, responsive grid/canvas.\n3. src/config/constants.js, src/config/presets.js, src/config/i18n.js — boy o'zbekcha ma'lumotlar, fizika/olam/platforma parametrlari.\n4. src/utils/helpers.js, src/utils/validators.js, src/utils/math.js — formatlash, vektor/rang matematikasi, localStorage, xavfsiz escape.\n5. src/audio/soundEngine.js — WebAudio API orqali nol tashqi MP3 talab qiladigan jonli protsedural ambient musiqa va interaktiv SFX (yoqish/o'chirish tugmasi bilan).\n6. src/state/store.js, src/state/actions.js — reaktiv holat, ball, inventar, yutuqlar va saqlash.\n7. ${wants3DOrLivingWorld ? 'src/world/terrain.js, src/world/atmosphere.js, src/world/lighting.js, src/world/weather.js — jonli relef, osmon/yulduz/bulut, dinamik quyosh/soyalar, suv/shamol animatsiyasi' : 'src/services/dataService.js, src/services/analytics.js, src/services/exportService.js — real hisob-kitoblar, qidiruv va filtrlar'}\n8. ${wants3DOrLivingWorld ? 'src/entities/player.js, src/entities/npcEcosystem.js, src/entities/particles.js, src/entities/items.js — boshqariladigan qahramon/kamera, mustaqil harakatlanadigan jonli NPC/hayvonlar/transportlar, zarralar!' : 'src/components/Navbar.js, src/components/Sidebar.js, src/components/Workspace.js, src/components/Charts.js, src/components/Cards.js'}\n9. ${wants3DOrLivingWorld ? 'src/engine/physics.js, src/engine/loop.js, src/ui/hud.js, src/components/Navbar.js, src/components/Modal.js' : 'src/components/Modal.js, src/components/Toast.js, src/components/Table.js, src/ui/shortcuts.js'}\n10. src/main.js — barcha modullarni bog'lash, boshqaruv va ishga tushirish.\n11. README.md — arxitektura tavsifi.\n(Barcha JS fayllarda toza ES \`import\`/\`export\` yoki \`window.App = window.App || {};\` global namespace ishlating — ikkisi ham jonli previewda to'liq ishlaydi.)\n\nJONLI OLAM VA DIZAYN QOIDALARI:\n- ${wants3DOrLivingWorld ? 'THREE.JS (https://unpkg.com/three@0.160.0/build/three.min.js) yoki 60fps Retina Canvas2D orqali HAQIQIY TIRIK OLAM qur! Oddiy bo‘sh tekislik va 1 ta kubik QAT’IYAN TAQIQLANADI! Quyidagilar majburiy: ko‘p qatlamli relef/muhit, osmon gradienti + quyosh/oy dinamikasi, soyalar (PCFSoftShadowMap), harakatlanuvchi bulutlar/daraxtlar/suv to‘lqini, o‘zaro ta’sir qiluvchi obyektlar/NPClar/zarralar, silliq kamera orbit/follow, WebAudio muhit tovushi, aniq boshqaruv yo‘riqnomasi va jonli HUD.' : 'Oddiy siyohrang AI shablonlaridan voz kech! Statik teg/sanalarni oddiy matn va · ajratgich bilan yoz (pill-badge quticha qilma), karta ichiga karta qo‘yma, qalin chap chiziq (border-left) ishlatma.'}\n- Har bir fayl haqiqiy, to‘liq, xatosiz va boy mazmunli bo‘lsin. Qisqartirish va TODO qat'iyan taqiqlanadi.`;
-
-            const genOut = await resilientGenerateContent(ai, {
-              preferredModel: 'gemini-4-hydrogen',
-              timeoutMs: 180_000,
-              contents: [
-                {
-                  role: 'user',
-                  parts: [{ text: buildPrompt }],
-                },
-              ],
-              config: {
-                systemInstruction:
-                  "Sen senior full-stack arxitektor, 3D grafik muhandis va mahsulot dizaynerisan. Kerak bo'lganda 14 tadan 50 tagacha papka va fayldan iborat chuqur modulli loyihalar yarat. O'yin va simulyatsiyalarda har doim tirik muhit, atmosfera, dinamik yorug'lik, zarralar, WebAudio ovoz va silliq boshqaruvga ega haqiqiy 'jonli olam' qur. Hech qachon kodni qisqartirma.",
-                maxOutputTokens: 65536,
-                thinkingConfig: { thinkingLevel: deepReasoning ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM },
-                responseMimeType: 'application/json',
-                responseSchema: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    files: {
-                      type: Type.ARRAY,
-                      description: '14 tadan 50 tagacha modulli fayl (styles/*, src/config/*, src/utils/*, src/audio/*, src/world/*, src/entities/*, src/engine/*, src/state/*, src/components/*, src/main.js, index.html, README.md)',
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          path: { type: Type.STRING },
-                          language: { type: Type.STRING },
-                          content: { type: Type.STRING },
-                        },
-                        required: ['path', 'language', 'content'],
-                      },
-                    },
-                  },
-                  required: ['title', 'summary', 'files'],
-                },
+            const built = await runMultiStageProjectBuild({
+              ai,
+              title: projTitle,
+              projectType: projType,
+              languageHint: requestedLang,
+              requirements,
+              promptText,
+              deepReasoning,
+              existingFiles:
+                activeWorkspace && Array.isArray(activeWorkspace.files)
+                  ? activeWorkspace.files.slice(0, 100).map((f) => ({
+                      path: String(f.path),
+                      language: String(f.language || 'text'),
+                      content: String(f.content || ''),
+                    }))
+                  : undefined,
+              isAborted: () => streamClosed || res.writableEnded,
+              onStatus: (text) => sendEvent({ type: 'status', text }),
+              onWorkflowStep: (id, label, status, detail) =>
+                sendWorkflowStep(id, label, status, detail),
+              onBlueprint: (blueprint) => {
+                sendEvent({
+                  type: 'project_blueprint',
+                  title: blueprint.title,
+                  language: blueprint.language,
+                  isWebProject: blueprint.isWebProject,
+                  is3DWorld: blueprint.is3DWorld,
+                  totalPlannedFiles: blueprint.totalPlannedFiles,
+                  batches: blueprint.batches.map((b) => ({
+                    stageLabel: b.stageLabel,
+                    files: b.files.map((f) => ({ path: f.path, language: f.language })),
+                  })),
+                });
+              },
+              onBatchStart: (info) => {
+                sendEvent({
+                  type: 'project_batch_start',
+                  batchIndex: info.batchIndex,
+                  totalBatches: info.totalBatches,
+                  stageLabel: info.stageLabel,
+                  plannedPaths: info.plannedPaths,
+                });
+              },
+              onFileWriting: (path) => {
+                sendEvent({ type: 'project_file_writing', path });
+              },
+              onFileProgress: (file, index, totalPlanned) => {
+                sendEvent({
+                  type: 'project_file_progress',
+                  index,
+                  totalPlanned,
+                  path: file.path,
+                  language: file.language,
+                  content: file.content,
+                  isEntry: Boolean(file.isEntry),
+                });
               },
             });
-            genResp = genOut.response;
+
+            if (built.files.length === 0) {
+              sendWorkflowStep('project_gen', 'Loyiha fayllari yaratilmadi', 'error');
+              return { ok: false, error: 'Loyiha fayllari yaratilmadi.' };
+            }
+
+            let savedKey = String(activeWorkspace?.projectKey || '').trim();
+            if (caller) {
+              try {
+                const saved = await saveAiProjectWithVersion({
+                  projectKey: savedKey || undefined,
+                  ownerSqlUserId: caller.sqlUser.id,
+                  appUserId: caller.appUserId || caller.sqlUser.uid,
+                  title: built.title.slice(0, 100),
+                  description: built.summary.slice(0, 300),
+                  projectType: built.projectType,
+                  activeModel: 'gemini-4-hydrogen',
+                  promptUsed: requirements,
+                  summary: built.summary,
+                  files: built.files,
+                });
+                savedKey = saved?.project?.projectKey || savedKey;
+              } catch {}
+            }
+
+            collectedChatArtifact = {
+              projectKey: savedKey || undefined,
+              title: built.title,
+              projectType: built.projectType,
+              summary: built.summary,
+              testCount: built.testCount,
+              files: built.files,
+            };
+
+            sendEvent({
+              type: 'ui_action',
+              action: {
+                type: 'chat_artifact',
+                ...collectedChatArtifact,
+                label: `${built.title} (${built.files.length} fayl) tayyorlandi`,
+              },
+            });
+
+            return {
+              ok: true,
+              title: built.title,
+              projectKey: savedKey || null,
+              language: built.language,
+              filesCount: built.files.length,
+              testCount: built.testCount,
+              totalLines: built.totalLines,
+              summary: built.summary,
+              renderedInChat: true,
+            };
           } finally {
             clearInterval(heartbeatTimer);
           }
-
-          const rawText = String(genResp?.text || '{}').trim();
-          const cleaned = rawText
-            .replace(/^```json\s*/i, '')
-            .replace(/^```\s*/i, '')
-            .replace(/```$/i, '')
-            .trim();
-          let parsed: any = {};
-          try {
-            parsed = JSON.parse(cleaned);
-          } catch {
-            const s = cleaned.indexOf('{');
-            const e = cleaned.lastIndexOf('}');
-            if (s >= 0 && e > s) parsed = JSON.parse(cleaned.slice(s, e + 1));
-          }
-
-          const normalizeFileContent = (rawContent: string): string => {
-            let text = String(rawContent || '');
-            if (text.length > 80 && text.split('\n').length <= 2 && text.includes('\\n')) {
-              text = text.replace(/\\n/g, '\n').replace(/\\t/g, '  ');
-            }
-            return text;
-          };
-
-          let files: Array<{ path: string; language: string; content: string; isEntry: boolean }> =
-            Array.isArray(parsed.files) && parsed.files.length > 0
-              ? parsed.files.slice(0, 50).map((f: any, i: number) => ({
-                  path: String(
-                    f.path || (i === 0 ? (isNonWebCodeProject ? 'main.txt' : 'index.html') : `file_${i}.txt`)
-                  )
-                    .trim()
-                    .replace(/^\/+/, ''),
-                  language: String(f.language || resolvedLang || 'text'),
-                  content: normalizeFileContent(f.content),
-                  isEntry: i === 0,
-                }))
-              : [];
-
-          // If model produced fewer than 12 files on a fresh creation, expand into 16-36 modular files
-          if (files.length > 0 && files.length < 12 && !activeWorkspace?.files?.length) {
-            try {
-              sendEvent({
-                type: 'status',
-                text: `Arxitektura kengaytirilmoqda (${files.length} → 16+ papka/fayl)...`,
-              });
-              const expandOut = await resilientGenerateContent(ai, {
-                preferredModel: 'gemini-3.5-flash-lite',
-                timeoutMs: 110_000,
-                contents: [
-                  {
-                    role: 'user',
-                    parts: [
-                      {
-                        text: `Quyidagi "${projTitle}" loyihasida hozir faqat ${files.length} ta fayl bor. Uni haqiqiy senior va jonli olam arxitekturasiga ajratib 16 TADAN 36 TAGACHA (50 tagacha ruxsat) ALOHIDA FAYL VA PAPKA (masalan: styles/tokens.css, styles/layout.css, styles/components.css, styles/animations.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/actors.js, src/state/store.js, src/components/Navbar.js, src/components/Workspace.js, src/components/Modal.js, src/main.js, index.html, README.md) ko'rinishida TO'LIQ qaytar. Funksionallik, tirik muhit, ovoz va dizaynni yanada boyit, kodni qisqartirma!\n\nHOZIRGI FAYLLAR:\n${files
-                          .map((f) => `--- ${f.path} ---\n${f.content.slice(0, 5000)}`)
-                          .join('\n\n')}`,
-                      },
-                    ],
-                  },
-                ],
-                config: {
-                  maxOutputTokens: 65536,
-                  responseMimeType: 'application/json',
-                  responseSchema: {
-                    type: Type.OBJECT,
-                    properties: {
-                      files: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            path: { type: Type.STRING },
-                            language: { type: Type.STRING },
-                            content: { type: Type.STRING },
-                          },
-                          required: ['path', 'language', 'content'],
-                        },
-                      },
-                    },
-                    required: ['files'],
-                  },
-                },
-              });
-              const expText = String(expandOut.response?.text || '{}')
-                .replace(/^```json\s*/i, '')
-                .replace(/^```\s*/i, '')
-                .replace(/```$/i, '')
-                .trim();
-              const expParsed = JSON.parse(expText);
-              if (Array.isArray(expParsed?.files) && expParsed.files.length >= files.length) {
-                files = expParsed.files.slice(0, 50).map((f: any, i: number) => ({
-                  path: String(f.path || `src/module_${i}.js`).trim().replace(/^\/+/, ''),
-                  language: String(f.language || resolvedLang || 'text'),
-                  content: normalizeFileContent(f.content),
-                  isEntry: i === 0,
-                }));
-              }
-            } catch (expErr: any) {
-              console.warn('[KITESTAI Project Expand skipped]:', expErr?.message);
-            }
-          }
-
-          if (files.length === 0) {
-            sendWorkflowStep('project_gen', 'Loyiha fayllari yaratilmadi', 'error');
-            return { ok: false, error: "Loyiha fayllari yaratilmadi." };
-          }
-
-          const totalLines = files.reduce(
-            (sum: number, f: any) => sum + String(f.content || '').split('\n').length,
-            0
-          );
-          sendWorkflowStep(
-            'project_gen',
-            `${files.length} ta fayl yozildi (${totalLines} qator kod)`,
-            'done',
-            files.map((f: any) => f.path).join(', ')
-          );
-
-          let savedKey = String(activeWorkspace?.projectKey || '').trim();
-          if (caller) {
-            try {
-              const saved = await saveAiProjectWithVersion({
-                projectKey: savedKey || undefined,
-                ownerSqlUserId: caller.sqlUser.id,
-                appUserId: caller.appUserId || caller.sqlUser.uid,
-                title: String(parsed.title || projTitle).slice(0, 100),
-                description: String(parsed.summary || requirements).slice(0, 300),
-                projectType: resolvedLang ? `${projType}:${resolvedLang}` : projType,
-                activeModel: 'gemini-4-hydrogen',
-                promptUsed: requirements,
-                summary: String(parsed.summary || 'Chat orqali yaratildi'),
-                files,
-              });
-              savedKey = saved?.project?.projectKey || savedKey;
-            } catch {}
-          }
-
-          collectedChatArtifact = {
-            projectKey: savedKey || undefined,
-            title: String(parsed.title || projTitle),
-            projectType: isNonWebCodeProject ? resolvedLang || projType : projType,
-            summary: String(parsed.summary || "Loyiha chat ichida tayyorlandi."),
-            files,
-          };
-
-          sendEvent({
-            type: 'ui_action',
-            action: {
-              type: 'chat_artifact',
-              ...collectedChatArtifact,
-              label: `${String(parsed.title || projTitle)} tayyorlandi`,
-            },
-          });
-
-          return {
-            ok: true,
-            title: String(parsed.title || projTitle),
-            projectKey: savedKey || null,
-            language: resolvedLang || projType,
-            filesCount: files.length,
-            totalLines,
-            summary: String(parsed.summary || ''),
-            renderedInChat: true,
-          };
         }
 
         if (callName === 'generate_image') {
@@ -2466,7 +2330,7 @@ QAT'IY QOIDALAR:
               } = {};
               try {
                 const { response: scoreResp } = await resilientGenerateContent(ai, {
-                  preferredModel: 'gemini-3.5-flash-lite',
+                  preferredModel: 'gemini-4-hydrogen',
                   timeoutMs: 35_000,
                   contents: `Compose an expressive 10-second melodic instrumental score in JSON matching this prompt: "${musPrompt}". Return 16 to 28 musical notes with freq (Hz, 180..980), durationSec (0.25..0.9), volume (0.2..0.75), plus optional short poetic lyrics/mood note.`,
                   config: {
@@ -3090,7 +2954,7 @@ QAT'IY QOIDALAR:
           const topic = String(args.topic || blogTitle).trim();
           sendWorkflowStep('blog_gen', `Maqola yozilmoqda: ${blogTitle}`, 'in_progress');
           const { response: blogOut } = await resilientGenerateContent(ai, {
-            preferredModel: 'gemini-3.5-flash-lite',
+            preferredModel: 'gemini-4-hydrogen',
             timeoutMs: 30_000,
             contents: `O'zbek tilida "${blogTitle}" nomli (${category}) foydali, tushunarli va boy mazmunli ta'limiy maqola yozing. Mavzu: ${topic}. Matn kamida 3 ta bo'limdan iborat bo'lsin.`,
           });
@@ -3128,7 +2992,7 @@ QAT'IY QOIDALAR:
           const pagesCount = Math.min(6, Math.max(2, Number(args.pagesCount) || 3));
           sendWorkflowStep('book_gen', `3D Kitob sahifalari tuzilmoqda (${pagesCount} bob)...`, 'in_progress');
           const { response: bookOut } = await resilientGenerateContent(ai, {
-            preferredModel: 'gemini-3.5-flash-lite',
+            preferredModel: 'gemini-4-hydrogen',
             timeoutMs: 40_000,
             contents: `O'zbek tilida "${bookTitle}" (${subject} fani, mavzu: ${topic}) 3D darsligi uchun roppa-rosa ${pagesCount} ta bob/sahifa tuzing.`,
             config: {
@@ -3234,16 +3098,16 @@ QAT'IY QOIDALAR:
       };
 
       const isCodingTask = detectCodingOrLongTask(promptText, attachment?.name);
-      const useHydrogen = deepReasoning || isCodingTask;
-      const primaryChatModel = useHydrogen ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
+      const useHydrogen = true;
+      const primaryChatModel = 'gemini-4-hydrogen';
       const primaryThinkingLevel =
-        useHydrogen
-          ? deepReasoning && isCodingTask
-            ? ThinkingLevel.HIGH
-            : isCodingTask
-            ? ThinkingLevel.MEDIUM
-            : ThinkingLevel.LOW
-          : ThinkingLevel.MINIMAL;
+        deepReasoning && isCodingTask
+          ? ThinkingLevel.HIGH
+          : isCodingTask
+          ? ThinkingLevel.MEDIUM
+          : deepReasoning
+          ? ThinkingLevel.LOW
+          : ThinkingLevel.LOW;
 
       sendWorkflowStep(
         'plan',
@@ -3327,53 +3191,29 @@ QAT'IY QOIDALAR:
           }
         }
       } catch (toolStreamErr: any) {
-        console.warn('[KITESTAI Stream FirstTurn fallback]:', toolStreamErr?.message);
-        markModelCooldown(usedModelName, 60_000);
+        console.info('[KITESTAI Stream FirstTurn failover]:', toolStreamErr?.message?.slice(0, 120));
+        markModelCooldown(usedModelName, 90_000);
         collectedFnCalls.length = 0;
         collectedModelParts.length = 0;
 
-        if (usedModelName !== 'gemini-3.5-flash-lite') {
-          try {
-            const { stream: retryToolStream, usedModel: retryModel } =
-              await resilientGenerateContentStream(ai, {
-                preferredModel: 'gemini-3.5-flash-lite',
-                models: ['gemini-3.5-flash-lite'],
-                timeoutMs: 50_000,
-                contents,
-                config: {
-                  systemInstruction,
-                  tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
-                },
-              });
-            usedModelName = retryModel;
-            for await (const chunk of retryToolStream) {
-              if (streamClosed) break;
-              collectChunkParts(chunk);
-              const piece = chunk.text || '';
-              if (piece) {
-                if (!fullAnswer) {
-                  sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
-                  sendWorkflowStep('write', 'Javob yozilmoqda', 'in_progress');
-                }
-                fullAnswer += piece;
-                sendEvent({ type: 'delta', text: piece });
-              }
-            }
-          } catch (liteToolErr: any) {
-            console.warn('[KITESTAI Tool-Preserving Non-Stream Fallback]:', liteToolErr?.message);
-            const { response: plainResp, usedModel: plainModel } =
-              await resilientGenerateContent(ai, {
-                preferredModel: 'gemini-3.5-flash-lite',
-                timeoutMs: 55_000,
-                contents,
-                config: {
-                  systemInstruction,
-                  tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
-                },
-              });
-            usedModelName = plainModel;
-            collectChunkParts(plainResp);
-            const piece = plainResp?.text || '';
+        const alternateModel =
+          usedModelName === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+        try {
+          const { stream: retryToolStream, usedModel: retryModel } =
+            await resilientGenerateContentStream(ai, {
+              preferredModel: alternateModel,
+              timeoutMs: 50_000,
+              contents,
+              config: {
+                systemInstruction,
+                tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
+              },
+            });
+          usedModelName = retryModel;
+          for await (const chunk of retryToolStream) {
+            if (streamClosed) break;
+            collectChunkParts(chunk);
+            const piece = chunk.text || '';
             if (piece) {
               if (!fullAnswer) {
                 sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
@@ -3383,11 +3223,11 @@ QAT'IY QOIDALAR:
               sendEvent({ type: 'delta', text: piece });
             }
           }
-        } else {
-          // gemini-3.5-flash-lite already tried streaming with tools; keep tools active on non-stream retry!
+        } catch (altErr: any) {
+          console.info('[KITESTAI Tool-Preserving Non-Stream Fallback]:', altErr?.message?.slice(0, 120));
           const { response: plainResp, usedModel: plainModel } =
             await resilientGenerateContent(ai, {
-              preferredModel: 'gemini-3.5-flash-lite',
+              preferredModel: alternateModel,
               maxRetriesPerModel: 2,
               timeoutMs: 55_000,
               contents,

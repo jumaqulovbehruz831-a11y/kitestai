@@ -635,6 +635,7 @@ export default function App() {
   const [onboardingStep, setOnboardingStep] = useState<number>(0);
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState<boolean>(false);
   const [isAiSideDrawerOpen, setIsAiSideDrawerOpen] = useState<boolean>(false);
+  const [aiStudioInitialPrompt, setAiStudioInitialPrompt] = useState<string>('');
   const [pendingMemorySyncCount, setPendingMemorySyncCount] = useState<number>(0);
 
   // Entry gate & Splash Loading state matching k3BbK.jpg
@@ -1910,6 +1911,8 @@ export default function App() {
               }
             } else if (data.type === 'tests:updated' && Array.isArray(data.tests)) {
               setTests(dedupeList<TestItem>(data.tests, (t) => t?.id));
+            } else if (data.type === 'courses:updated' && Array.isArray(data.courses)) {
+              setCourses(dedupeList<CourseItem>(data.courses, (c) => c?.id));
             } else if (data.type === 'users:updated' && Array.isArray(data.users)) {
               const nextUsers = dedupeList<User>(data.users, (u) => u?.id);
               setUsers(nextUsers);
@@ -2905,9 +2908,10 @@ export default function App() {
                         soundEnabled={soundEnabled}
                         focusedCourseId={aiSelectedCourseId}
                         onClearFocusedCourse={() => setAiSelectedCourseId(null)}
-                        onOpenAiCourseCreator={(promptText) =>
-                          launchKitestAiStudio(promptText, 'app')
-                        }
+                        onOpenAiCourseCreator={(promptText) => {
+                          setAiStudioInitialPrompt(promptText);
+                          navigateTab('gemini_ai');
+                        }}
                         onRefreshState={fetchPlatformState}
                         onSelectTest={handleSelectTest}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
@@ -3128,6 +3132,8 @@ export default function App() {
                         onToggleTheme={handleToggleTheme}
                         onlineUsersCount={onlineUsers.length}
                         initialStudioMode={currentTab === 'ai_apps' ? 'showcase' : 'chat'}
+                        initialPrompt={aiStudioInitialPrompt}
+                        onConsumeInitialPrompt={() => setAiStudioInitialPrompt('')}
                         initialArtifact={remixAiApp}
                         onNavigateToTestMaker={() => navigateTab('create_test')}
                         onNavigateToGram={() => navigateTab('kitestgram')}

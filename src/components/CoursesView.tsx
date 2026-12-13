@@ -1,8 +1,9 @@
-import React, { useState, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { motion } from 'motion/react';
 import {
   CourseItem,
   CourseLessonPart,
+  CourseMaterialItem,
   VideoSizePreset,
   QuizQuestion,
   TestItem,
@@ -10,10 +11,11 @@ import {
   ADMIN_EMAIL,
   OFFICIAL_YOUTUBE_URL,
 } from '../types';
-import { AnimatedWords, playKitestSound } from './KitestEmblem';
+import { playKitestSound } from './KitestEmblem';
+import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
   Video,
-  PlusCircle,
+  Plus,
   Play,
   Layers,
   Maximize2,
@@ -22,78 +24,139 @@ import {
   CheckCircle2,
   XCircle,
   Trash2,
-  Crown,
   Sparkles,
   Upload,
   ExternalLink,
-  Youtube,
   Send,
-  Sliders,
   BookOpen,
   UserCheck,
   Lock,
   ArrowRight,
+  ArrowLeft,
   HelpCircle,
+  Search,
+  Award,
+  Clock,
+  Edit3,
+  Subtitles,
+  Download,
+  GraduationCap,
+  Users,
+  BarChart3,
+  ChevronRight,
+  Check,
+  RotateCcw,
 } from 'lucide-react';
+import coverCodingImg from '../assets/images/quiz_coding_logic_1795964415103.jpg';
+import coverMathImg from '../assets/images/quiz_math_geometry_1795964414463.jpg';
+import coverScienceImg from '../assets/images/quiz_science_physics_1795964414202.jpg';
+import coverGeoImg from '../assets/images/quiz_world_geography_1795964414179.jpg';
+import coverDefaultImg from '../assets/images/kitest_feature_course_1791123745671.jpg';
+import coverWorkspaceImg from '../assets/images/mohirdev_ai_workspace_1795275930710.jpg';
 
-interface CoursesViewProps {
+export interface CoursesViewProps {
   courses: CourseItem[];
   tests: TestItem[];
   currentUser: User | null;
   isAdminUnlocked: boolean;
   adminPasscode: string;
   soundEnabled?: boolean;
+  focusedCourseId?: string | null;
+  onClearFocusedCourse?: () => void;
+  onOpenAiCourseCreator?: (promptText: string) => void;
   onRefreshState: () => Promise<void>;
   onSelectTest: (test: TestItem) => void;
   onRequireLogin: () => void;
   onUpdateUser?: (user: User) => void;
 }
 
+type AcademyViewMode =
+  | 'home'
+  | 'course_overview'
+  | 'theater'
+  | 'student_dashboard'
+  | 'admin_studio';
+
+type TheaterTab = 'notes' | 'ai_tutor' | 'quiz' | 'comments';
+type AdminSubTab = 'courses' | 'editor' | 'students';
+
 const SUBJECT_OPTIONS = [
+  'Barchasi',
   'Matematika',
-  'Informatika va Algoritmlar',
+  'Informatika',
   'Fizika',
-  'Ingliz tili (IELTS / CEFR)',
+  'Ingliz tili',
   'Kimyo va Biologiya',
   'Tarix va Huquq',
-  'Ona tili va Adabiyot',
-  'Mantiqiy va IQ',
+  'Ona tili',
+  'Mantiq va IQ',
 ];
 
-const VIDEO_SIZE_OPTIONS: {
-  id: VideoSizePreset;
-  label: string;
-  desc: string;
-  widthPx?: number;
-}[] = [
-  { id: 'sm', label: 'Kichik (480px)', desc: 'Ixcham video oyna', widthPx: 480 },
-  { id: 'md', label: "O'rta (680px)", desc: 'Standart dars hajmi', widthPx: 680 },
-  { id: 'lg', label: 'Katta (920px)', desc: 'Keng kino formati', widthPx: 920 },
-  { id: 'full', label: "To'liq kenglik (100%)", desc: 'Maksimal ekran', widthPx: 1280 },
-  { id: 'custom', label: "Maxsus o'lcham (px)", desc: "Xohlagan o'lchamni kiriting" },
+const LEVEL_OPTIONS: Array<CourseItem['level'] | 'Barchasi'> = [
+  'Barchasi',
+  'Boshlangich',
+  "O'rta",
+  'Pro',
+  'Olimpiada',
 ];
+
+function getCourseCoverFallback(course: { subject?: string; title?: string; coverImageUrl?: string }): string {
+  if (course.coverImageUrl && course.coverImageUrl.trim()) {
+    return course.coverImageUrl.trim();
+  }
+  const hay = `${course.subject || ''} ${course.title || ''}`.toLowerCase();
+  if (/dastur|python|js|react|informatik|kod|ai|algoritm/.test(hay)) return coverCodingImg;
+  if (/matemat|algebra|geometriya|chsb|dtm/.test(hay)) return coverMathImg;
+  if (/fizik|kimyo|biolog/.test(hay)) return coverScienceImg;
+  if (/tarix|geograf|huquq/.test(hay)) return coverGeoImg;
+  if (/ingliz|til|ielts|cefr/.test(hay)) return coverWorkspaceImg;
+  return coverDefaultImg;
+}
 
 function extractYouTubeEmbedUrl(url: string): string | null {
-  const trimmed = url.trim();
+  const trimmed = String(url || '').trim();
   if (!trimmed) return null;
   try {
-    if (trimmed.includes('youtube.com/embed/')) {
-      return trimmed;
-    }
+    if (trimmed.includes('youtube.com/embed/')) return trimmed;
     const shortMatch = trimmed.match(/youtu\.be\/([a-zA-Z0-9_-]{6,})/);
-    if (shortMatch?.[1]) {
-      return `https://www.youtube.com/embed/${shortMatch[1]}`;
-    }
+    if (shortMatch?.[1]) return `https://www.youtube.com/embed/${shortMatch[1]}`;
     const watchMatch = trimmed.match(/[?&]v=([a-zA-Z0-9_-]{6,})/);
-    if (watchMatch?.[1]) {
-      return `https://www.youtube.com/embed/${watchMatch[1]}`;
-    }
+    if (watchMatch?.[1]) return `https://www.youtube.com/embed/${watchMatch[1]}`;
     const shortsMatch = trimmed.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]{6,})/);
-    if (shortsMatch?.[1]) {
-      return `https://www.youtube.com/embed/${shortsMatch[1]}`;
-    }
+    if (shortsMatch?.[1]) return `https://www.youtube.com/embed/${shortsMatch[1]}`;
   } catch {}
   return null;
+}
+
+function createEmptyLessonPart(idx: number): CourseLessonPart {
+  return {
+    id: `part_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+    partNumber: idx,
+    moduleTitle: idx === 1 ? '1-Modul: Asoslar' : '',
+    title: `${idx}-dars: Yangi mavzu`,
+    durationMin: 15,
+    videoUrl: '',
+    videoSizePreset: 'lg',
+    customWidthPx: 860,
+    aspectRatio: '16:9',
+    authorMessage: '',
+    subtitlesText: '',
+    materials: [],
+    isPreviewFree: idx === 1,
+    attachedTestId: '',
+    inlineQuestions: [],
+  };
+}
+
+function getCourseDurationText(course: CourseItem): string {
+  if (course.durationLabel && course.durationLabel.trim()) return course.durationLabel.trim();
+  const totalMin = course.lessons.reduce((acc, l) => acc + (Number(l.durationMin) || 12), 0);
+  if (totalMin >= 60) {
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return m > 0 ? `${h} soat ${m} daq` : `${h} soat`;
+  }
+  return `${totalMin} daqiqa`;
 }
 
 export const CoursesView: React.FC<CoursesViewProps> = ({
@@ -103,6 +166,9 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
   isAdminUnlocked,
   adminPasscode,
   soundEnabled = true,
+  focusedCourseId = null,
+  onClearFocusedCourse,
+  onOpenAiCourseCreator,
   onRefreshState,
   onSelectTest,
   onRequireLogin,
@@ -115,52 +181,37 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
         currentUser!.role === 'admin' ||
         (currentUser!.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()));
 
-  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(
-    courses[0]?.id || null
-  );
+  const [viewMode, setViewMode] = useState<AcademyViewMode>('home');
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(courses[0]?.id || null);
   const [activePartIndex, setActivePartIndex] = useState<number>(0);
-  const [isBuilderOpen, setIsBuilderOpen] = useState<boolean>(false);
+
+  // Catalog Filters
+  const [searchQuery, setSearchQuery] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<string>('Barchasi');
+  const [levelFilter, setLevelFilter] = useState<string>('Barchasi');
 
-  // Viewer override for video size so user or creator can also resize live
-  const [viewerSizeOverride, setViewerSizeOverride] = useState<VideoSizePreset | null>(
-    null
-  );
-  const [viewerCustomWidth, setViewerCustomWidth] = useState<number>(820);
+  // Theater Controls
+  const [theaterTab, setTheaterTab] = useState<TheaterTab>('notes');
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [showSubtitles, setShowSubtitles] = useState<boolean>(false);
+  const [showSyllabusSidebar, setShowSyllabusSidebar] = useState<boolean>(true);
+  const [viewerSizePreset, setViewerSizePreset] = useState<VideoSizePreset>('lg');
+  const [statusBanner, setStatusBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Course Builder Form State (Strictly for Creators & Admin)
-  const [courseTitle, setCourseTitle] = useState('');
-  const [courseSubject, setCourseSubject] = useState(SUBJECT_OPTIONS[0]);
-  const [courseDescription, setCourseDescription] = useState('');
-  const [courseAttachedTestId, setCourseAttachedTestId] = useState('');
-  const [courseRequiresApproval, setCourseRequiresApproval] = useState(false);
-  const [enrollStatusMsg, setEnrollStatusMsg] = useState<string | null>(null);
-  const [builderLessons, setBuilderLessons] = useState<CourseLessonPart[]>([
-    {
-      id: `part_${Date.now()}_1`,
-      partNumber: 1,
-      title: '1-qism: Kirish va asosiy tushunchalar',
-      videoUrl: '',
-      videoSizePreset: 'lg',
-      customWidthPx: 860,
-      aspectRatio: '16:9',
-      authorMessage: '',
-      attachedTestId: '',
-      inlineQuestions: [],
-    },
-  ]);
-  const [activeBuilderPartIdx, setActiveBuilderPartIdx] = useState(0);
-  const [builderError, setBuilderError] = useState<string | null>(null);
-  const [builderSuccess, setBuilderSuccess] = useState<string | null>(null);
-  const [isSavingCourse, setIsSavingCourse] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastSavedPosRef = useRef<number>(0);
 
-  // Inline Quiz state inside Course Builder
-  const [newQText, setNewQText] = useState('');
-  const [newQOpts, setNewQOpts] = useState<string[]>(['', '', '', '']);
-  const [newQCorrect, setNewQCorrect] = useState(0);
-  const [newQExplanation, setNewQExplanation] = useState('');
+  // Embedded Lesson AI Tutor State
+  const [aiTutorInput, setAiTutorInput] = useState('');
+  const [aiTutorBusy, setAiTutorBusy] = useState(false);
+  const [aiTutorAnswer, setAiTutorAnswer] = useState<string>('');
+  const [aiTutorQuiz, setAiTutorQuiz] = useState<
+    Array<{ text: string; options: string[]; correctOptionIndex: number; explanation?: string }>
+  >([]);
+  const [aiQuizAnswers, setAiQuizAnswers] = useState<Record<number, number>>({});
 
-  // Viewer Inline Quiz interactive state
+  // Inline Lesson Quiz & Comments
   const [inlineAnswers, setInlineAnswers] = useState<Record<string, number>>({});
   const [quizResultBanner, setQuizResultBanner] = useState<{
     earnedPoints: number;
@@ -170,183 +221,465 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
     multiplier: number;
   } | null>(null);
   const [isSubmittingQuiz, setIsSubmittingQuiz] = useState(false);
-
-  // Comment / Creator message state below video
   const [commentText, setCommentText] = useState('');
   const [isPostingComment, setIsPostingComment] = useState(false);
 
-  // Request Premium / Creator state for regular participants
+  // Student Certificate Claim
+  const [claimingCertCourseId, setClaimingCertCourseId] = useState<string | null>(null);
+
+  // Admin / Instructor Studio State
+  const [adminSubTab, setAdminSubTab] = useState<AdminSubTab>('courses');
+  const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
+  const [courseTitle, setCourseTitle] = useState('');
+  const [courseSubject, setCourseSubject] = useState('Informatika');
+  const [courseLevel, setCourseLevel] = useState<CourseItem['level']>("O'rta");
+  const [courseDurationLabel, setCourseDurationLabel] = useState('');
+  const [courseCoverUrl, setCourseCoverUrl] = useState('');
+  const [courseInstructorBio, setCourseInstructorBio] = useState('');
+  const [courseDescription, setCourseDescription] = useState('');
+  const [courseAttachedTestId, setCourseAttachedTestId] = useState('');
+  const [courseIsFeatured, setCourseIsFeatured] = useState(false);
+  const [courseCertificateEnabled, setCourseCertificateEnabled] = useState(true);
+  const [courseRequiresApproval, setCourseRequiresApproval] = useState(false);
+  const [builderLessons, setBuilderLessons] = useState<CourseLessonPart[]>([createEmptyLessonPart(1)]);
+  const [activeBuilderPartIdx, setActiveBuilderPartIdx] = useState(0);
+  const [isSavingCourse, setIsSavingCourse] = useState(false);
+  const [aiCoursePrompt, setAiCoursePrompt] = useState('');
+
+  // Inline Question & Material Builder Inputs inside Editor
+  const [newQText, setNewQText] = useState('');
+  const [newQOpts, setNewQOpts] = useState<string[]>(['', '', '', '']);
+  const [newQCorrect, setNewQCorrect] = useState(0);
+  const [newQExplanation, setNewQExplanation] = useState('');
+  const [newMatTitle, setNewMatTitle] = useState('');
+  const [newMatUrl, setNewMatUrl] = useState('');
+  const [newMatType, setNewMatType] = useState<CourseMaterialItem['type']>('pdf');
+  const videoFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Creator Role Request for regular students
   const [requestNote, setRequestNote] = useState('');
-  const [requestStatusMsg, setRequestStatusMsg] = useState<string | null>(null);
   const [isRequestingCreator, setIsRequestingCreator] = useState(false);
 
-  const videoFileInputRef = useRef<HTMLInputElement>(null);
+  // Auto-open course when triggered from KITESTAI
+  useEffect(() => {
+    if (!focusedCourseId) return;
+    const found = courses.find((c) => c.id === focusedCourseId);
+    if (found) {
+      setSelectedCourseId(found.id);
+      setActivePartIndex(0);
+      setViewMode('theater');
+      setTheaterTab('notes');
+    }
+    onClearFocusedCourse?.();
+  }, [focusedCourseId, courses, onClearFocusedCourse]);
 
-  const filteredCourses = useMemo(() => {
-    if (subjectFilter === 'Barchasi') return courses;
-    return courses.filter((c) => c.subject === subjectFilter);
-  }, [courses, subjectFilter]);
+  // Derived Progress Helpers
+  const getUserCourseProgress = useCallback(
+    (course: CourseItem) => {
+      if (!currentUser) {
+        return {
+          completedIds: [] as string[],
+          percent: 0,
+          lastLessonId: course.lessons[0]?.id,
+          lastPositionSec: 0,
+          updatedAt: '',
+          certificateSerial: '',
+        };
+      }
+      const prog = course.progressMap?.[currentUser.id];
+      const completedIds = Array.isArray(prog?.completedLessonIds) ? prog!.completedLessonIds : [];
+      const total = Math.max(1, course.lessons.length);
+      const calcPct = Math.round((completedIds.length / total) * 100);
+      const isCompletedLegacy = (course.completedUserIds || []).includes(currentUser.id);
+      const percent = Math.max(Number(prog?.percent || 0), calcPct, isCompletedLegacy ? 100 : 0);
+      return {
+        completedIds,
+        percent: Math.min(100, percent),
+        lastLessonId: prog?.lastLessonId || course.lessons[0]?.id,
+        lastPositionSec: Number(prog?.lastPositionSec || 0),
+        updatedAt: prog?.updatedAt || '',
+        certificateSerial: prog?.certificateSerial || '',
+      };
+    },
+    [currentUser]
+  );
 
   const activeCourse = useMemo(() => {
-    if (!filteredCourses.length) return null;
-    return (
-      filteredCourses.find((c) => c.id === selectedCourseId) || filteredCourses[0]
-    );
-  }, [filteredCourses, selectedCourseId]);
+    if (!courses.length) return null;
+    return courses.find((c) => c.id === selectedCourseId) || courses[0];
+  }, [courses, selectedCourseId]);
 
-  const currentLessonPart: CourseLessonPart | null = useMemo(() => {
+  const currentLessonPart = useMemo(() => {
     if (!activeCourse || !activeCourse.lessons.length) return null;
-    const validIdx = Math.min(
-      Math.max(0, activePartIndex),
-      activeCourse.lessons.length - 1
-    );
-    return activeCourse.lessons[validIdx];
+    const idx = Math.min(Math.max(0, activePartIndex), activeCourse.lessons.length - 1);
+    return activeCourse.lessons[idx];
   }, [activeCourse, activePartIndex]);
 
-  // Handle changing total number of parts quickly
-  const handleSetPartsCount = (count: number) => {
-    const targetCount = Math.min(20, Math.max(1, count));
-    setBuilderLessons((prev) => {
-      if (targetCount === prev.length) return prev;
-      if (targetCount < prev.length) {
-        return prev.slice(0, targetCount);
+  const getPendingList = (c: CourseItem): string[] => {
+    return Array.from(
+      new Set([...(c.pendingEnrollmentUserIds || []), ...(c.pendingUserIds || [])])
+    );
+  };
+
+  const isEnrolledInCourse = useCallback(
+    (course: CourseItem | null): boolean => {
+      if (!course) return false;
+      if (isCreatorOrAdmin) return true;
+      if (!course.requiresApproval) return true;
+      if (!currentUser) return false;
+      if (course.authorId === currentUser.id) return true;
+      return (course.enrolledUserIds || []).includes(currentUser.id);
+    },
+    [currentUser, isCreatorOrAdmin]
+  );
+
+  // Filtered Courses for Catalog
+  const filteredCourses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return courses.filter((c) => {
+      if (subjectFilter !== 'Barchasi') {
+        const subLow = (c.subject || '').toLowerCase();
+        if (!subLow.includes(subjectFilter.toLowerCase())) return false;
       }
-      const added: CourseLessonPart[] = [...prev];
-      for (let i = prev.length; i < targetCount; i++) {
-        added.push({
-          id: `part_${Date.now()}_${i + 1}`,
-          partNumber: i + 1,
-          title: `${i + 1}-qism: Yangi video dars`,
-          videoUrl: '',
-          videoSizePreset: prev[0]?.videoSizePreset || 'lg',
-          customWidthPx: prev[0]?.customWidthPx || 860,
-          aspectRatio: prev[0]?.aspectRatio || '16:9',
-          authorMessage: '',
-          attachedTestId: '',
-          inlineQuestions: [],
+      if (levelFilter !== 'Barchasi' && (c.level || "O'rta") !== levelFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${c.title} ${c.subject} ${c.description} ${c.authorName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [courses, searchQuery, subjectFilter, levelFilter]);
+
+  const continueWatchingCourses = useMemo(() => {
+    if (!currentUser) return [];
+    return courses.filter((c) => {
+      const prog = c.progressMap?.[currentUser.id];
+      return Boolean(prog && (prog.lastLessonId || (prog.completedLessonIds?.length || 0) > 0));
+    });
+  }, [courses, currentUser]);
+
+  const featuredCourses = useMemo(() => {
+    const marked = filteredCourses.filter((c) => c.isFeatured);
+    return marked.length > 0 ? marked : filteredCourses.slice(0, 3);
+  }, [filteredCourses]);
+
+  const popularCourses = useMemo(() => {
+    return [...filteredCourses].sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0));
+  }, [filteredCourses]);
+
+  const newestCourses = useMemo(() => {
+    return [...filteredCourses].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }, [filteredCourses]);
+
+  // Helper to apply playback rate when video element loads/updates
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackSpeed;
+    }
+  }, [playbackSpeed, currentLessonPart?.id]);
+
+  // Save Progress API helper
+  const saveLessonProgress = useCallback(
+    async (
+      courseId: string,
+      lessonId: string,
+      opts?: { completed?: boolean; lastPositionSec?: number; silent?: boolean }
+    ) => {
+      if (!currentUser || currentUser.isIncognito) return;
+      try {
+        const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/progress`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            userId: currentUser.id,
+            lessonId,
+            ...(opts?.completed !== undefined ? { completed: opts.completed } : {}),
+            ...(opts?.lastPositionSec !== undefined
+              ? { lastPositionSec: opts.lastPositionSec }
+              : {}),
+          }),
         });
-      }
-      return added;
-    });
-    if (activeBuilderPartIdx >= targetCount) {
-      setActiveBuilderPartIdx(targetCount - 1);
+        if (res.ok && !opts?.silent) {
+          await onRefreshState();
+        }
+      } catch {}
+    },
+    [currentUser, onRefreshState]
+  );
+
+  // Open a course into Overview or resume Theater
+  const handleOpenCourseOverview = (course: CourseItem) => {
+    setSelectedCourseId(course.id);
+    setStatusBanner(null);
+    setViewMode('course_overview');
+  };
+
+  const handleEnterTheater = (course: CourseItem, lessonIdx?: number) => {
+    setSelectedCourseId(course.id);
+    const prog = getUserCourseProgress(course);
+    let targetIdx = 0;
+    if (typeof lessonIdx === 'number') {
+      targetIdx = Math.min(Math.max(0, lessonIdx), Math.max(0, course.lessons.length - 1));
+    } else if (prog.lastLessonId) {
+      const foundIdx = course.lessons.findIndex((l) => l.id === prog.lastLessonId);
+      if (foundIdx >= 0) targetIdx = foundIdx;
     }
+    setActivePartIndex(targetIdx);
+    setTheaterTab('notes');
+    setAiTutorAnswer('');
+    setAiTutorQuiz([]);
+    setQuizResultBanner(null);
+    setInlineAnswers({});
+    setViewMode('theater');
   };
 
-  const updateCurrentBuilderPart = (patch: Partial<CourseLessonPart>) => {
-    setBuilderLessons((prev) =>
-      prev.map((part, idx) =>
-        idx === activeBuilderPartIdx ? { ...part, ...patch } : part
-      )
-    );
-  };
-
-  const handleVideoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 24 * 1024 * 1024) {
-      setBuilderError(
-        "Video fayl hajmi juda katta (maksimal 24 MB). Katta videolar uchun YouTube yoki to'g'ridan-to'g'ri video havolasini kiriting!"
-      );
+  const handleEnrollOrRequest = async (course: CourseItem) => {
+    if (!currentUser || currentUser.isIncognito) {
+      onRequireLogin();
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        updateCurrentBuilderPart({ videoUrl: reader.result });
-        setBuilderError(null);
+    setStatusBanner(null);
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`/api/courses/${encodeURIComponent(course.id)}/enroll`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ userId: currentUser.id }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        playKitestSound('success', soundEnabled);
+        setStatusBanner({ type: 'ok', text: data.message || 'Muvaffaqiyatli bajarildi!' });
+        await onRefreshState();
+        if (data.enrolled) {
+          handleEnterTheater(course, 0);
+        }
+      } else {
+        setStatusBanner({ type: 'err', text: data.error || "Xatolik yuz berdi." });
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      setStatusBanner({ type: 'err', text: "Server bilan bog'lanishda xatolik." });
+    }
   };
 
-  const handleAddInlineQuestionToPart = () => {
-    const currentPart = builderLessons[activeBuilderPartIdx];
-    if (!currentPart) return;
-    const cleanOpts = newQOpts.map((o) => o.trim()).filter(Boolean);
-    if (!newQText.trim() || cleanOpts.length < 2) {
-      setBuilderError(
-        "Dars ostidagi savol uchun savol matni va kamida 2 ta variant kiriting!"
-      );
+  const handleClaimCertificate = async (course: CourseItem) => {
+    if (!currentUser || currentUser.isIncognito) {
+      onRequireLogin();
       return;
     }
-    const newQ: QuizQuestion = {
-      id: `inline_q_${Date.now()}`,
-      text: newQText.trim(),
-      options: cleanOpts,
-      correctOptionIndex: Math.min(newQCorrect, cleanOpts.length - 1),
-      explanation: newQExplanation.trim() || undefined,
-      points: 10,
-    };
-    updateCurrentBuilderPart({
-      inlineQuestions: [...(currentPart.inlineQuestions || []), newQ],
-    });
-    setNewQText('');
-    setNewQOpts(['', '', '', '']);
-    setNewQCorrect(0);
-    setNewQExplanation('');
-    setBuilderError(null);
+    setClaimingCertCourseId(course.id);
+    setStatusBanner(null);
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(
+        `/api/courses/${encodeURIComponent(course.id)}/claim-certificate`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ userId: currentUser.id }),
+        }
+      );
+      const data = await res.json();
+      if (res.ok && data.success) {
+        playKitestSound('victory', soundEnabled);
+        if (data.user && onUpdateUser) onUpdateUser(data.user);
+        setStatusBanner({
+          type: 'ok',
+          text: `Tabriklaymiz! "${course.title}" sertifikati (${data.certificate?.serialNumber}) berildi!`,
+        });
+        await onRefreshState();
+      } else {
+        setStatusBanner({ type: 'err', text: data.error || 'Sertifikat olishda xatolik.' });
+      }
+    } catch {
+      setStatusBanner({ type: 'err', text: "Server bilan bog'lanishda xatolik." });
+    } finally {
+      setClaimingCertCourseId(null);
+    }
   };
 
-  const handleCreateCourseSubmit = async (e: React.FormEvent) => {
+  // Embedded AI Tutor Action
+  const handleRunAiTutor = async (mode: 'ask' | 'summary' | 'quiz' | 'explain') => {
+    if (!activeCourse || !currentLessonPart) return;
+    if (mode === 'ask' && !aiTutorInput.trim()) return;
+    setAiTutorBusy(true);
+    setStatusBanner(null);
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`/api/courses/${encodeURIComponent(activeCourse.id)}/ai-tutor`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          lessonId: currentLessonPart.id,
+          mode,
+          question: aiTutorInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusBanner({ type: 'err', text: data.error || 'AI Ustoz javob bera olmadi.' });
+      } else if (mode === 'quiz' && Array.isArray(data.questions)) {
+        setAiTutorQuiz(data.questions);
+        setAiQuizAnswers({});
+        setAiTutorAnswer('');
+      } else {
+        setAiTutorAnswer(String(data.answer || ''));
+        if (mode === 'ask') setAiTutorInput('');
+      }
+    } catch {
+      setStatusBanner({ type: 'err', text: "AI Ustoz bilan bog'lanishda xatolik." });
+    } finally {
+      setAiTutorBusy(false);
+    }
+  };
+
+  const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBuilderError(null);
-    setBuilderSuccess(null);
-
-    if (!courseTitle.trim()) {
-      setBuilderError('Kurs nomini kiriting!');
+    if (!activeCourse || !commentText.trim()) return;
+    if (!currentUser || currentUser.isIncognito) {
+      onRequireLogin();
       return;
     }
+    setIsPostingComment(true);
+    try {
+      const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`/api/courses/${encodeURIComponent(activeCourse.id)}/comments`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          partId: currentLessonPart?.id,
+          userId: currentUser.id,
+          userName: currentUser.name,
+          username: currentUser.username,
+          userRole: currentUser.role,
+          userAvatarUrl: currentUser.avatarUrl,
+          text: commentText.trim(),
+        }),
+      });
+      if (res.ok) {
+        setCommentText('');
+        playKitestSound('success', soundEnabled);
+        await onRefreshState();
+      }
+    } finally {
+      setIsPostingComment(false);
+    }
+  };
 
-    const hasAnyVideoOrMsg = builderLessons.some(
-      (p) => p.videoUrl.trim() || p.authorMessage.trim()
+  // Builder Helpers
+  const resetEditor = () => {
+    setEditingCourseId(null);
+    setCourseTitle('');
+    setCourseSubject('Informatika');
+    setCourseLevel("O'rta");
+    setCourseDurationLabel('');
+    setCourseCoverUrl('');
+    setCourseInstructorBio('');
+    setCourseDescription('');
+    setCourseAttachedTestId('');
+    setCourseIsFeatured(false);
+    setCourseCertificateEnabled(true);
+    setCourseRequiresApproval(false);
+    setBuilderLessons([createEmptyLessonPart(1)]);
+    setActiveBuilderPartIdx(0);
+    setStatusBanner(null);
+  };
+
+  const openCourseInEditor = (course: CourseItem) => {
+    setEditingCourseId(course.id);
+    setCourseTitle(course.title || '');
+    setCourseSubject(course.subject || 'Informatika');
+    setCourseLevel(course.level || "O'rta");
+    setCourseDurationLabel(course.durationLabel || '');
+    setCourseCoverUrl(course.coverImageUrl || '');
+    setCourseInstructorBio(course.instructorBio || '');
+    setCourseDescription(course.description || '');
+    setCourseAttachedTestId(course.attachedTestId || '');
+    setCourseIsFeatured(Boolean(course.isFeatured));
+    setCourseCertificateEnabled(course.certificateEnabled !== false);
+    setCourseRequiresApproval(Boolean(course.requiresApproval));
+    setBuilderLessons(
+      course.lessons.length > 0
+        ? course.lessons.map((l, idx) => ({
+            ...createEmptyLessonPart(idx + 1),
+            ...l,
+            partNumber: idx + 1,
+          }))
+        : [createEmptyLessonPart(1)]
     );
-    if (!hasAnyVideoOrMsg) {
-      setBuilderError(
-        "Kamida 1-qism uchun video havolasi (yoki fayli) va muallif xabarini kiriting!"
-      );
+    setActiveBuilderPartIdx(0);
+    setAdminSubTab('editor');
+    setViewMode('admin_studio');
+  };
+
+  const handleSaveCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusBanner(null);
+    if (!courseTitle.trim()) {
+      setStatusBanner({ type: 'err', text: 'Kurs nomini kiriting!' });
+      return;
+    }
+    const validParts = builderLessons.filter(
+      (p) => p.videoUrl.trim() || p.authorMessage.trim() || (p.inlineQuestions?.length || 0) > 0
+    );
+    if (!validParts.length) {
+      setStatusBanner({
+        type: 'err',
+        text: "Kamida 1-dars uchun video havolasi, konspekt yoki test savoli qo'shing!",
+      });
       return;
     }
 
     setIsSavingCourse(true);
     try {
-      const res = await fetch('/api/courses', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
-        },
+      const headers = await getKitestAuthHeaders({
+        'Content-Type': 'application/json',
+        ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
+      });
+      const url = editingCourseId
+        ? `/api/courses/${encodeURIComponent(editingCourseId)}`
+        : '/api/courses';
+      const method = editingCourseId ? 'PUT' : 'POST';
+
+      const res = await fetch(url, {
+        method,
+        headers,
         body: JSON.stringify({
           title: courseTitle.trim(),
           subject: courseSubject,
+          level: courseLevel,
+          durationLabel: courseDurationLabel.trim(),
           description: courseDescription.trim(),
-          attachedTestId: courseAttachedTestId || undefined,
+          coverImageUrl: courseCoverUrl.trim(),
+          instructorBio: courseInstructorBio.trim(),
+          isFeatured: courseIsFeatured,
+          certificateEnabled: courseCertificateEnabled,
           requiresApproval: courseRequiresApproval,
-          lessons: builderLessons,
+          attachedTestId: courseAttachedTestId || undefined,
+          lessons: builderLessons.map((l, idx) => ({ ...l, partNumber: idx + 1 })),
+          creatorUserId: currentUser?.id,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setBuilderError(data.error || 'Kursni saqlashda xatolik yuz berdi.');
+        setStatusBanner({ type: 'err', text: data.error || "Saqlashda xatolik yuz berdi." });
       } else {
         playKitestSound('victory', soundEnabled);
-        setBuilderSuccess('Video kurs va barcha qismlar muvaffaqiyatli joylandi!');
-        setCourseTitle('');
-        setCourseDescription('');
-        setCourseAttachedTestId('');
+        setStatusBanner({
+          type: 'ok',
+          text: editingCourseId ? 'Kurs muvaffaqiyatli yangilandi!' : 'Yangi kurs chop etildi!',
+        });
         await onRefreshState();
-        if (data.course?.id) {
-          setSelectedCourseId(data.course.id);
-          setActivePartIndex(0);
-        }
-        setTimeout(() => {
-          setIsBuilderOpen(false);
-          setBuilderSuccess(null);
-        }, 900);
+        if (data.course?.id) setSelectedCourseId(data.course.id);
+        setAdminSubTab('courses');
       }
     } catch {
-      setBuilderError("Server bilan bog'lanishda xatolik.");
+      setStatusBanner({ type: 'err', text: "Server bilan bog'lanishda xatolik." });
     } finally {
       setIsSavingCourse(false);
     }
@@ -354,1434 +687,2342 @@ export const CoursesView: React.FC<CoursesViewProps> = ({
 
   const handleDeleteCourse = async (courseId: string) => {
     try {
-      const res = await fetch(`/api/courses/${courseId}`, {
+      const headers = await getKitestAuthHeaders({
+        ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
+      });
+      const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}`, {
         method: 'DELETE',
-        headers: {
-          'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
-        },
+        headers,
       });
       if (res.ok) {
+        playKitestSound('click', soundEnabled);
+        setStatusBanner({ type: 'ok', text: "Kurs o'chirildi." });
+        if (selectedCourseId === courseId) setSelectedCourseId(null);
         await onRefreshState();
-        if (selectedCourseId === courseId) {
-          setSelectedCourseId(null);
-          setActivePartIndex(0);
-        }
       }
     } catch {}
   };
 
-  const handlePostComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeCourse || !commentText.trim()) return;
-    if (!currentUser && !isAdminUnlocked) {
-      onRequireLogin();
-      return;
-    }
-    setIsPostingComment(true);
+  const handleApproveEnrollment = async (courseId: string, userId: string, approve: boolean) => {
     try {
-      const res = await fetch(`/api/courses/${activeCourse.id}/comments`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          partId: currentLessonPart?.id,
-          userId: currentUser?.id || 'admin',
-          userName: currentUser?.name || 'KITEST Bosh Admin',
-          username: currentUser?.username || 'bosh_admin',
-          userRole: currentUser?.role || 'admin',
-          userAvatarUrl: currentUser?.avatarUrl,
-          text: commentText.trim(),
-        }),
+      const headers = await getKitestAuthHeaders({
+        'Content-Type': 'application/json',
+        ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
       });
-      if (res.ok) {
-        setCommentText('');
-        await onRefreshState();
-      }
-    } catch {}
-    setIsPostingComment(false);
-  };
-
-  const handleRequestPremiumCreator = async () => {
-    if (!currentUser) {
-      onRequireLogin();
-      return;
-    }
-    setIsRequestingCreator(true);
-    setRequestStatusMsg(null);
-    try {
-      const res = await fetch(`/api/users/${currentUser.id}/request-creator`, {
+      const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/approve-join`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          note:
-            requestNote.trim() ||
-            "Men KITEST Premium olib, Test va Video Kurs yaratuvchi bo'lmoqchiman!",
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.user) {
-        setRequestStatusMsg(data.message);
-        if (onUpdateUser) onUpdateUser(data.user);
-        await onRefreshState();
-      }
-    } catch {}
-    setIsRequestingCreator(false);
-  };
-
-  const handleRequestJoinCourse = async (courseId: string) => {
-    if (!currentUser) {
-      onRequireLogin();
-      return;
-    }
-    setEnrollStatusMsg(null);
-    try {
-      const res = await fetch(`/api/courses/${courseId}/request-join`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: currentUser.id }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        playKitestSound('success', soundEnabled);
-        setEnrollStatusMsg(data.message || "Kursga qo'shilish so'rovi yuborildi!");
-        await onRefreshState();
-      }
-    } catch {}
-  };
-
-  const handleApproveCourseJoin = async (
-    courseId: string,
-    userId: string,
-    approve: boolean
-  ) => {
-    try {
-      const res = await fetch(`/api/courses/${courseId}/approve-join`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ADMIN_EMAIL,
-          ...(adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
-        },
+        headers,
         body: JSON.stringify({ userId, approve }),
       });
       if (res.ok) {
         playKitestSound('success', soundEnabled);
+        setStatusBanner({
+          type: 'ok',
+          text: approve ? "O'quvchi kursga tasdiqlandi." : "So'rov rad etildi.",
+        });
         await onRefreshState();
       }
     } catch {}
   };
 
   const activeBuilderPart = builderLessons[activeBuilderPartIdx] || builderLessons[0];
-
-  // Calculate active video display width and aspect ratio
-  const effectiveSizePreset: VideoSizePreset =
-    viewerSizeOverride || currentLessonPart?.videoSizePreset || 'lg';
-
-  const getVideoWrapperStyle = (): React.CSSProperties => {
-    if (effectiveSizePreset === 'sm') return { maxWidth: '480px', width: '100%' };
-    if (effectiveSizePreset === 'md') return { maxWidth: '680px', width: '100%' };
-    if (effectiveSizePreset === 'lg') return { maxWidth: '920px', width: '100%' };
-    if (effectiveSizePreset === 'full') return { maxWidth: '100%', width: '100%' };
-    const customW = viewerSizeOverride === 'custom'
-      ? viewerCustomWidth
-      : currentLessonPart?.customWidthPx || 820;
-    return { maxWidth: `${customW}px`, width: '100%' };
-  };
-
-  const getAspectRatioClass = (ratio?: string) => {
-    if (ratio === '4:3') return 'aspect-[4/3]';
-    if (ratio === '21:9') return 'aspect-[21/9]';
-    if (ratio === '9:16') return 'aspect-[9/16] max-h-[640px]';
-    return 'aspect-video';
-  };
-
-  // Linked test for current part or whole course
-  const linkedTest: TestItem | undefined = useMemo(() => {
-    const targetId =
-      currentLessonPart?.attachedTestId || activeCourse?.attachedTestId;
-    if (!targetId) return undefined;
-    return tests.find(
-      (t) => t.id === targetId || String(t.numericId) === String(targetId)
+  const updateActiveBuilderPart = (patch: Partial<CourseLessonPart>) => {
+    setBuilderLessons((prev) =>
+      prev.map((p, idx) => (idx === activeBuilderPartIdx ? { ...p, ...patch } : p))
     );
-  }, [currentLessonPart, activeCourse, tests]);
+  };
+
+  const handleVideoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 24 * 1024 * 1024) {
+      setStatusBanner({
+        type: 'err',
+        text: "Video fayl 24 MB dan oshmasligi kerak. Katta videolar uchun YouTube yoki MP4 URL kiriting.",
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      updateActiveBuilderPart({ videoUrl: String(reader.result || '') });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Student dashboard metrics
+  const studentMetrics = useMemo(() => {
+    const list = courses.map((c) => ({
+      course: c,
+      progress: getUserCourseProgress(c),
+      enrolled: isEnrolledInCourse(c),
+    }));
+    const started = list.filter(
+      (item) =>
+        item.progress.completedIds.length > 0 ||
+        Boolean(item.progress.lastLessonId && item.progress.updatedAt) ||
+        (currentUser && (item.course.enrolledUserIds || []).includes(currentUser.id))
+    );
+    const completed = started.filter((item) => item.progress.percent >= 100);
+    const avgPct =
+      started.length > 0
+        ? Math.round(started.reduce((s, item) => s + item.progress.percent, 0) / started.length)
+        : 0;
+    const totalDoneLessons = started.reduce(
+      (s, item) => s + item.progress.completedIds.length,
+      0
+    );
+    const history = [...started]
+      .filter((item) => item.progress.updatedAt)
+      .sort(
+        (a, b) =>
+          new Date(b.progress.updatedAt).getTime() - new Date(a.progress.updatedAt).getTime()
+      );
+    return { started, completed, avgPct, totalDoneLessons, history };
+  }, [courses, currentUser, getUserCourseProgress, isEnrolledInCourse]);
+
+  const userCertificates = useMemo(() => {
+    return currentUser?.purchasedCertificates || [];
+  }, [currentUser?.purchasedCertificates]);
 
   return (
-    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 py-8 space-y-8">
-      {/* Top Hero Header for Courses + Official YouTube Banner */}
-      <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-slate-900 via-[#0d162c] to-slate-950 border border-sky-500/30 shadow-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="space-y-2.5 max-w-2xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/15 border border-sky-400/40 text-sky-300 text-xs font-bold">
-            <Video className="w-3.5 h-3.5 text-sky-400" />
-            <span>KO'P QISMLI VIDEO KURSLAR VA INTERAKTIV DARSLAR MARKAZI</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            <AnimatedWords
-              text="KITEST Video Kurslar, Ustoz Xabarlari va Amaliy Testlar"
-              variant="accent"
-            />
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-            Tasdiqlangan <strong className="text-sky-300">Test Yaratuvchilar (Ustozlar)</strong> tomonidan bir necha qismli video kurslar, xohlagan o'lchamdagi video pleyer, video ostida muallif konspekt-xabarlari hamda mavzulashtirilgan testlar joylanadi.
-          </p>
-        </div>
+    <div className="space-y-6 pb-12">
+      {/* Top 3-Zone Academy Navigation Bar */}
+      <header className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setViewMode('home')}
+          className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2.5"
+        >
+          <span className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
+            <GraduationCap className="w-4 h-4" />
+          </span>
+          <span>KITEST Video Academy</span>
+        </button>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <a
-            href={OFFICIAL_YOUTUBE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="py-2.5 px-4 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/50 text-xs font-extrabold text-rose-200 flex items-center gap-2 transition-all shadow-lg"
+        <nav className="flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setViewMode('home')}
+            className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer border-b-2 ${
+              viewMode === 'home' || viewMode === 'course_overview' || viewMode === 'theater'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400 font-semibold'
+                : 'border-transparent hover:text-slate-900 dark:hover:text-white'
+            }`}
           >
-            <Youtube className="w-4 h-4 text-rose-400" />
-            <span>YouTube Kanalimiz (@FC_UZB-67b)</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+            Kurslar Katalogi
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!currentUser || currentUser.isIncognito) {
+                onRequireLogin();
+                return;
+              }
+              setViewMode('student_dashboard');
+            }}
+            className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer border-b-2 ${
+              viewMode === 'student_dashboard'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400 font-semibold'
+                : 'border-transparent hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            O&apos;quvchi Kabineti
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode('admin_studio');
+              setAdminSubTab('courses');
+            }}
+            className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer border-b-2 ${
+              viewMode === 'admin_studio'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400 font-semibold'
+                : 'border-transparent hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {isCreatorOrAdmin ? 'Admin va Ustoz Paneli' : 'Ustozlik Studiyasi'}
+          </button>
+        </nav>
 
+        <div className="shrink-0">
           {isCreatorOrAdmin ? (
             <button
+              type="button"
               onClick={() => {
-                playKitestSound('click', soundEnabled);
-                setIsBuilderOpen((prev) => !prev);
+                resetEditor();
+                setViewMode('admin_studio');
+                setAdminSubTab('editor');
               }}
-              className="py-2.5 px-5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-xs sm:text-sm font-extrabold text-white flex items-center gap-2 shadow-xl shadow-sky-500/20 transition-all"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              <PlusCircle className="w-4 h-4" />
-              <span>{isBuilderOpen ? 'Yopish' : '+ Yangi Video Kurs Yaratish'}</span>
+              <Plus className="w-4 h-4" />
+              <span>Yangi Kurs Qo&apos;shish</span>
             </button>
           ) : (
-            <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
-              <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>Kurs yaratish — faqat Test Yaratuvchilar uchun</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentUser || currentUser.isIncognito) {
+                  onRequireLogin();
+                  return;
+                }
+                setViewMode('student_dashboard');
+              }}
+              className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <Award className="w-4 h-4" />
+              <span>Kabinetim</span>
+            </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* ===================================================================== */}
-      {/* PREMIUM & CREATOR UPGRADE BANNER FOR REGULAR USERS                    */}
-      {/* ===================================================================== */}
-      {!isCreatorOrAdmin && (
-        <div className="p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-amber-950/40 via-slate-900 to-indigo-950/40 border border-amber-500/40 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-amber-300 font-extrabold text-sm">
-              <Crown className="w-4 h-4 text-amber-400" />
-              <span>👑 KITEST PREMIUM VA TEST / KURS YARATUVCHI MAQOMI</span>
-            </div>
-            <p className="text-xs text-slate-300 max-w-2xl">
-              Siz ham platformada o'z <strong className="text-white">Testlaringizni</strong> va <strong className="text-white">Ko'p qismli Video Kurslaringizni</strong> yaratmoqchimisiz? Premium so'rov yuboring — <strong className="text-amber-300">Bosh Admin tasdiqlashi bilan</strong> sizga rasmiy Test va Kurs Yaratuvchi huquqi beriladi!
-            </p>
-            {requestStatusMsg && (
-              <div className="text-xs font-semibold text-emerald-300 pt-1 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                <span>{requestStatusMsg}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-            {currentUser?.creatorRequestStatus === 'pending' ? (
-              <span className="px-4 py-2.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-extrabold flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-400" />
-                <span>So'rovingiz Admin tasdiqlashini kutmoqda...</span>
-              </span>
+      {/* Global Feedback Banner */}
+      {statusBanner && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
+            statusBanner.type === 'ok'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {statusBanner.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
             ) : (
-              <>
-                <input
-                  type="text"
-                  value={requestNote}
-                  onChange={(e) => setRequestNote(e.target.value)}
-                  placeholder="Fan yoki izoh (masalan: Matematika ustozi)"
-                  className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
-                />
+              <XCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{statusBanner.text}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="text-xs font-semibold opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            Yopish
+          </button>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 1. VIDEO ACADEMY HOME PAGE                                            */}
+      {/* ===================================================================== */}
+      {viewMode === 'home' && (
+        <div className="space-y-8">
+          {/* Clean Coursera/Mohirdev Hero & Large Search */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">
+            <div className="max-w-3xl space-y-4">
+              <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                KITEST Akademik Ta&apos;lim · Sertifikatlangan Video Darslar
+              </div>
+              <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+                Zamonaviy fanlar va kasblarni tizimli video kurslar orqali o&apos;rganing
+              </h1>
+              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+                Har bir video darsga AI Ustoz, yuklab olinadigan konspektlar, avtomatik saqlanuvchi progress va bitiruv sertifikati biriktirilgan.
+              </p>
+
+              {/* Search Input */}
+              <div className="pt-2 flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Kurs nomi, fan yoki ustoz bo'yicha qidiring..."
+                    className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-600"
+                  />
+                </div>
+                <select
+                  value={levelFilter}
+                  onChange={(e) => setLevelFilter(e.target.value)}
+                  className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600"
+                >
+                  {LEVEL_OPTIONS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl === 'Barchasi' ? 'Barcha darajalar' : lvl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Category Filter Tabs */}
+            <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 overflow-x-auto pb-1">
+              {SUBJECT_OPTIONS.map((subj) => {
+                const active = subjectFilter === subj;
+                return (
+                  <button
+                    key={subj}
+                    type="button"
+                    onClick={() => setSubjectFilter(subj)}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-slate-900 dark:bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {subj}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Continue Watching Shelf */}
+          {continueWatchingCourses.length > 0 && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Davom ettirish
+                </h2>
                 <button
                   type="button"
-                  disabled={isRequestingCreator}
-                  onClick={handleRequestPremiumCreator}
-                  className="py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-amber-500/20"
+                  onClick={() => setViewMode('student_dashboard')}
+                  className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                 >
-                  <Crown className="w-4 h-4" />
-                  <span>
-                    {isRequestingCreator
-                      ? 'Yuborilmoqda...'
-                      : "👑 Premium va Yaratuvchi So'rovi Yuborish"}
-                  </span>
+                  Barcha progresslar →
                 </button>
-              </>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {continueWatchingCourses.slice(0, 3).map((course) => {
+                  const prog = getUserCourseProgress(course);
+                  const resumeLesson =
+                    course.lessons.find((l) => l.id === prog.lastLessonId) || course.lessons[0];
+                  return (
+                    <div
+                      key={`cont_${course.id}`}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-4 shadow-sm"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {course.subject} · {prog.percent}% bajarildi
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-1">
+                          {course.title}
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-1">
+                          Oxirgi dars: {resumeLesson?.title || '1-dars'}
+                        </p>
+                      </div>
+                      <div className="space-y-2.5">
+                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            style={{ width: `${prog.percent}%` }}
+                            className="h-full bg-indigo-600 transition-all"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleEnterTheater(course)}
+                          className="w-full py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>Davom ettirish</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Featured Courses */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Tavsiya etilgan kurslar
+              </h2>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {filteredCourses.length} ta kurs
+              </span>
+            </div>
+
+            {filteredCourses.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3">
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Qidiruv bo&apos;yicha kurs topilmadi. Filtrlarni tozalab ko&apos;ring.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSubjectFilter('Barchasi');
+                    setLevelFilter('Barchasi');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Filtrlarni tiklash
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {featuredCourses.map((course) => {
+                  const prog = getUserCourseProgress(course);
+                  return (
+                    <article
+                      key={`feat_${course.id}`}
+                      onClick={() => handleOpenCourseOverview(course)}
+                      className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-500 transition-colors shadow-sm"
+                    >
+                      <div>
+                        <div className="relative h-44 bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <img
+                            src={getCourseCoverFallback(course)}
+                            alt={course.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent" />
+                          <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-xs text-white font-medium">
+                            <span>{course.subject}</span>
+                            <span className="tabular-nums">{course.lessons.length} ta dars</span>
+                          </div>
+                        </div>
+                        <div className="p-5 space-y-2">
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {course.level || "O'rta"} · {getCourseDurationText(course)} · ★ {(course.rating || 4.9).toFixed(1)}
+                          </div>
+                          <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                            {course.title}
+                          </h3>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                            {course.description || 'Tizimli video darslar va amaliy testlar.'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                          {course.authorName}
+                        </span>
+                        <span className="font-semibold text-indigo-600 dark:text-indigo-400 whitespace-nowrap shrink-0">
+                          {prog.percent > 0 ? `${prog.percent}% · Davom` : 'Batafsil →'}
+                        </span>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             )}
+          </section>
+
+          {/* Popular & New Courses */}
+          {filteredCourses.length > 0 && (
+            <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Mashhur kurslar
+                </h2>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {popularCourses.slice(0, 4).map((c) => (
+                    <button
+                      key={`pop_${c.id}`}
+                      type="button"
+                      onClick={() => handleOpenCourseOverview(c)}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:opacity-85 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {c.title}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {c.subject} · {c.authorName} · {c.viewsCount || 0} ko&apos;rish
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Yangi qo&apos;shilgan kurslar
+                </h2>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {newestCourses.slice(0, 4).map((c) => (
+                    <button
+                      key={`new_${c.id}`}
+                      type="button"
+                      onClick={() => handleOpenCourseOverview(c)}
+                      className="w-full py-3 flex items-center justify-between gap-3 text-left hover:opacity-85 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {c.title}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {c.lessons.length} ta dars · {getCourseDurationText(c)} · {c.level || "O'rta"}
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 2. COURSE OVERVIEW PAGE                                               */}
+      {/* ===================================================================== */}
+      {viewMode === 'course_overview' && activeCourse && (
+        <div className="space-y-6">
+          <button
+            type="button"
+            onClick={() => setViewMode('home')}
+            className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Katalogga qaytish</span>
+          </button>
+
+          {/* Hero Overview Banner */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 shadow-sm items-stretch">
+            <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between space-y-6">
+              <div className="space-y-3">
+                <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+                  {activeCourse.subject} · {activeCourse.level || "O'rta"} · {activeCourse.lessons.length} ta dars ·{' '}
+                  {getCourseDurationText(activeCourse)}
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+                  {activeCourse.title}
+                </h1>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {activeCourse.description || "Ushbu kurs nazariy bilimlar va amaliy ko'nikmalarni birlashtiradi."}
+                </p>
+              </div>
+
+              <div className="space-y-4">
+                {(() => {
+                  const enrolled = isEnrolledInCourse(activeCourse);
+                  const pending = currentUser
+                    ? getPendingList(activeCourse).includes(currentUser.id)
+                    : false;
+                  const prog = getUserCourseProgress(activeCourse);
+
+                  if (!enrolled) {
+                    return (
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => void handleEnrollOrRequest(activeCourse)}
+                          className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-amber-600 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                        >
+                          <Lock className="w-4 h-4" />
+                          <span>
+                            {pending
+                              ? "Admin tasdig'ini kutmoqda..."
+                              : "Kursga yozilish (Admin tasdiqlaydi)"}
+                          </span>
+                        </button>
+                        {activeCourse.lessons.some((l) => l.isPreviewFree) && (
+                          <button
+                            type="button"
+                            onClick={() => handleEnterTheater(activeCourse, 0)}
+                            className="px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            Bepul kirish darsini ko&apos;rish
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleEnterTheater(activeCourse)}
+                        className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <Play className="w-4 h-4" />
+                        <span>
+                          {prog.percent > 0
+                            ? `Kursni davom ettirish (${prog.percent}%)`
+                            : 'Kursni boshlash'}
+                        </span>
+                      </button>
+                      {activeCourse.certificateEnabled !== false && prog.percent >= 80 && (
+                        <button
+                          type="button"
+                          disabled={claimingCertCourseId === activeCourse.id}
+                          onClick={() => void handleClaimCertificate(activeCourse)}
+                          className="px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                        >
+                          <Award className="w-4 h-4" />
+                          <span>
+                            {prog.certificateSerial
+                              ? `Sertifikat: ${prog.certificateSerial}`
+                              : 'Bitiruv Sertifikatini Olish'}
+                          </span>
+                        </button>
+                      )}
+                      {isCreatorOrAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openCourseInEditor(activeCourse)}
+                          className="px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Tahrirlash</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 relative min-h-[240px] bg-slate-900">
+              <img
+                src={getCourseCoverFallback(activeCourse)}
+                alt={activeCourse.title}
+                referrerPolicy="no-referrer"
+                className="w-full h-full lg:h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
+            </div>
+          </div>
+
+          {/* Instructor + Curriculum Split */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Kurs Dasturi ({activeCourse.lessons.length} ta dars)
+                </h2>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {getCourseDurationText(activeCourse)}
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {activeCourse.lessons.map((lesson, idx) => {
+                  const prog = getUserCourseProgress(activeCourse);
+                  const done = prog.completedIds.includes(lesson.id);
+                  const canPlay = isEnrolledInCourse(activeCourse) || Boolean(lesson.isPreviewFree);
+                  return (
+                    <button
+                      key={lesson.id}
+                      type="button"
+                      disabled={!canPlay}
+                      onClick={() => handleEnterTheater(activeCourse, idx)}
+                      className="w-full py-3.5 flex items-center justify-between gap-4 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 px-2 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+                            done
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {done ? <Check className="w-4 h-4" /> : idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          {lesson.moduleTitle && (
+                            <div className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                              {lesson.moduleTitle}
+                            </div>
+                          )}
+                          <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            {lesson.title}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                        <span className="tabular-nums">{lesson.durationMin || 15} daq</span>
+                        {canPlay ? <Play className="w-4 h-4 text-indigo-600" /> : <Lock className="w-4 h-4" />}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <aside className="lg:col-span-4 space-y-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  O&apos;qituvchi profili
+                </div>
+                <div className="flex items-center gap-3">
+                  {activeCourse.authorAvatarUrl ? (
+                    <img
+                      src={activeCourse.authorAvatarUrl}
+                      alt={activeCourse.authorName}
+                      className="w-12 h-12 rounded-xl object-cover"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-lg font-bold">
+                      {activeCourse.authorName.charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  <div>
+                    <div className="text-base font-bold text-slate-900 dark:text-white">
+                      {activeCourse.authorName}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {activeCourse.subject} · Mentor
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {activeCourse.instructorBio ||
+                    "Tajribali pedagog va amaliy mutaxassis. Murakkab mavzularni hayotiy misollar bilan sodda tushuntiradi."}
+                </p>
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
+                  <div>Reyting: ★ {(activeCourse.rating || 4.9).toFixed(1)} / 5.0</div>
+                  <div>Sertifikat: {activeCourse.certificateEnabled !== false ? 'Mavjud (80%+)' : 'Berilmaydi'}</div>
+                  <div>O&apos;quvchilar: {(activeCourse.enrolledUserIds || []).length + (activeCourse.viewsCount || 0)} ta</div>
+                </div>
+              </div>
+            </aside>
           </div>
         </div>
       )}
 
       {/* ===================================================================== */}
-      {/* CREATOR-ONLY MULTI-PART VIDEO COURSE BUILDER                          */}
+      {/* 3. VIDEO THEATER LESSON PLAYER + AI TUTOR + QUIZZES                   */}
       {/* ===================================================================== */}
-      <AnimatePresence>
-        {isCreatorOrAdmin && isBuilderOpen && (
-          <motion.form
-            key="courses-builder-form"
-            initial={{ opacity: 0, y: -12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            onSubmit={handleCreateCourseSubmit}
-            className="p-6 sm:p-8 rounded-3xl bg-slate-900/95 border-2 border-sky-500/50 shadow-2xl space-y-6"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
-              <div>
-                <div className="text-xs font-bold text-sky-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Test Yaratuvchilar Uchun Maxsus Studiya</span>
-                </div>
-                <h2 className="text-xl font-extrabold text-white mt-0.5">
-                  Yangi Ko'p Qismli Video Kurs va Darslik Joylash
-                </h2>
-              </div>
-
-              {/* Number of Parts Selector ("kurslar bir necha qism bo'ladi uni yaratuvchilar tanlaydi") */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-slate-300">
-                  Kurs qismlari soni:
-                </span>
-                {[1, 2, 3, 4, 5, 7, 10].map((num, idx) => (
-                  <button
-                    key={`crs_cnt_${num}_${idx}`}
-                    type="button"
-                    onClick={() => handleSetPartsCount(num)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold border transition-all ${
-                      builderLessons.length === num
-                        ? 'bg-sky-500 text-slate-950 border-sky-300'
-                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    {num} qism
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => handleSetPartsCount(builderLessons.length + 1)}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
-                >
-                  + Qism qo'shish
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingCourse}
-                  className="py-1.5 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold"
-                >
-                  {isSavingCourse ? 'Saqlanmoqda...' : '💾 Saqlash'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsBuilderOpen(false)}
-                  className="py-1.5 px-3 rounded-lg bg-slate-800 hover:bg-rose-900/60 border border-slate-700 text-slate-200 text-xs font-bold"
-                >
-                  ✕ Chiqish
-                </button>
-              </div>
-            </div>
-
-            {builderError && (
-              <div className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
-                {builderError}
-              </div>
-            )}
-            {builderSuccess && (
-              <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-200">
-                {builderSuccess}
-              </div>
-            )}
-
-            {/* Course General Details */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Kurs nomi *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={courseTitle}
-                  onChange={(e) => setCourseTitle(e.target.value)}
-                  placeholder="Masalan: CHSB Matematika 100% Tayyorgarlik Kursi"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-sky-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Fan yo'nalishi
-                </label>
-                <select
-                  value={courseSubject}
-                  onChange={(e) => setCourseSubject(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
-                >
-                  {SUBJECT_OPTIONS.map((subj, idx) => (
-                    <option key={`crs_opt_${subj}_${idx}`} value={subj}>
-                      {subj}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Kursga Umumiy Test Biriktirish (ixtiyoriy)
-                </label>
-                <select
-                  value={courseAttachedTestId}
-                  onChange={(e) => setCourseAttachedTestId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
-                >
-                  <option value="">-- Test tanlanmagan (ixtiyoriy) --</option>
-                  {tests.map((t, tIdx) => (
-                    <option key={`crs_test_${t.id}_${tIdx}`} value={t.id}>
-                      #{t.id} · {t.title} ({t.questions.length} savol)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-              <div className="md:col-span-8">
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Kurs haqida qisqacha ma'lumot
-                </label>
-                <input
-                  type="text"
-                  value={courseDescription}
-                  onChange={(e) => setCourseDescription(e.target.value)}
-                  placeholder="Kurs kimlar uchun mo'ljallangan va nimalar o'rgatiladi..."
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white"
-                />
-              </div>
-
-              <div className="md:col-span-4 pt-4">
-                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-amber-500/40 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={courseRequiresApproval}
-                    onChange={(e) => setCourseRequiresApproval(e.target.checked)}
-                    className="w-4 h-4 accent-amber-500"
-                  />
-                  <div>
-                    <div className="text-xs font-extrabold text-amber-300">
-                      🔒 Ruxsat bilan qo'shilish
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      O'quvchilar so'rov yuborib kiradi
-                    </div>
-                  </div>
-                </label>
-              </div>
-            </div>
-
-            {/* Part Tabs inside Builder */}
-            <div className="space-y-4 pt-2 border-t border-slate-800">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="text-xs font-bold text-white flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-sky-400" />
-                  <span>
-                    Kurs qismlarini tahrirlash ({builderLessons.length} ta qism):
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {builderLessons.map((part, idx) => (
-                    <button
-                      key={`builder_part_${part.id || 'p'}_${idx}`}
-                      type="button"
-                      onClick={() => setActiveBuilderPartIdx(idx)}
-                      className={`py-1.5 px-3 rounded-xl text-xs font-bold border transition-all ${
-                        activeBuilderPartIdx === idx
-                          ? 'bg-sky-500 text-slate-950 border-sky-300 shadow-md'
-                          : 'bg-slate-950 text-slate-300 border-slate-800 hover:text-white'
-                      }`}
-                    >
-                      {idx + 1}-qism
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Active Part Editor Box */}
-              {activeBuilderPart && (
-                <div className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-extrabold text-sky-300">
-                      {activeBuilderPartIdx + 1}-QISM SOZLAMALARI (VIDEO, O'LCHAM, XABAR VA TEST)
-                    </h3>
-                    {builderLessons.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBuilderLessons((prev) =>
-                            prev
-                              .filter((_, i) => i !== activeBuilderPartIdx)
-                              .map((p, i) => ({ ...p, partNumber: i + 1 }))
-                          );
-                          setActiveBuilderPartIdx((prev) => Math.max(0, prev - 1));
-                        }}
-                        className="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Shu qismni o'chirish</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-300 mb-1">
-                        {activeBuilderPartIdx + 1}-qism sarlavhasi *
-                      </label>
-                      <input
-                        type="text"
-                        value={activeBuilderPart.title}
-                        onChange={(e) =>
-                          updateCurrentBuilderPart({ title: e.target.value })
-                        }
-                        placeholder={`${activeBuilderPartIdx + 1}-qism mavzusi`}
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-300 mb-1">
-                        Video manzili (YouTube link, MP4 link) yoki Fayl yuklash *
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={activeBuilderPart.videoUrl}
-                          onChange={(e) =>
-                            updateCurrentBuilderPart({ videoUrl: e.target.value })
-                          }
-                          placeholder="https://www.youtube.com/watch?v=... yoki .mp4 link"
-                          className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white font-mono"
-                        />
-                        <input
-                          ref={videoFileInputRef}
-                          type="file"
-                          accept="video/*"
-                          onChange={handleVideoFileUpload}
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => videoFileInputRef.current?.click()}
-                          className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-sky-300 flex items-center gap-1.5 shrink-0"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>Video Fayl</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* VIDEO SIZE & ASPECT RATIO CUSTOMIZER ("unda video joylaydi xohlagan o'lchamini") */}
-                  <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                        <Sliders className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Video O'lchami (Xohlagan o'lchamni tanlang):</span>
-                      </span>
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="text-slate-400">Tomonlar nisbati:</span>
-                        {(['16:9', '4:3', '21:9', '9:16'] as const).map((ratio, rIdx) => (
-                          <button
-                            key={`crs_ratio_${ratio}_${rIdx}`}
-                            type="button"
-                            onClick={() =>
-                              updateCurrentBuilderPart({ aspectRatio: ratio })
-                            }
-                            className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
-                              (activeBuilderPart.aspectRatio || '16:9') === ratio
-                                ? 'bg-sky-500/20 border-sky-400 text-sky-300 font-bold'
-                                : 'bg-slate-950 border-slate-800 text-slate-400'
-                            }`}
-                          >
-                            {ratio}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                      {VIDEO_SIZE_OPTIONS.map((opt, oIdx) => (
-                        <button
-                          key={`crs_sz_${opt.id}_${oIdx}`}
-                          type="button"
-                          onClick={() =>
-                            updateCurrentBuilderPart({
-                              videoSizePreset: opt.id,
-                              customWidthPx:
-                                opt.widthPx || activeBuilderPart.customWidthPx || 800,
-                            })
-                          }
-                          className={`p-2.5 rounded-xl border text-left transition-all ${
-                            activeBuilderPart.videoSizePreset === opt.id
-                              ? 'bg-sky-500/20 border-sky-400 text-white'
-                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <div className="text-xs font-bold">{opt.label}</div>
-                          <div className="text-[10px] opacity-75">{opt.desc}</div>
-                        </button>
-                      ))}
-                    </div>
-
-                    {activeBuilderPart.videoSizePreset === 'custom' && (
-                      <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-4">
-                        <label className="text-xs font-semibold text-sky-300">
-                          Maxsus video kengligi (px):{' '}
-                          <strong className="font-mono">
-                            {activeBuilderPart.customWidthPx || 800}px
-                          </strong>
-                        </label>
-                        <input
-                          type="range"
-                          min={320}
-                          max={1280}
-                          step={20}
-                          value={activeBuilderPart.customWidthPx || 800}
-                          onChange={(e) =>
-                            updateCurrentBuilderPart({
-                              customWidthPx: Number(e.target.value),
-                            })
-                          }
-                          className="flex-1 accent-sky-500"
-                        />
-                        <input
-                          type="number"
-                          min={280}
-                          max={1400}
-                          value={activeBuilderPart.customWidthPx || 800}
-                          onChange={(e) =>
-                            updateCurrentBuilderPart({
-                              customWidthPx: Number(e.target.value),
-                            })
-                          }
-                          className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* CREATOR MESSAGE BELOW VIDEO ("va o'zi pastiga xabar joylaydi") */}
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                      Video pastida ko'rinadigan Muallif Xabari / Konspekt / Izoh *
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={activeBuilderPart.authorMessage}
-                      onChange={(e) =>
-                        updateCurrentBuilderPart({ authorMessage: e.target.value })
-                      }
-                      placeholder="Ushbu video dars ostida o'quvchilarga ko'rinadigan xabar, formulalar, muhim qoidalar yoki topshiriqlarni yozing..."
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-sky-500"
-                    />
-                  </div>
-
-                  {/* OPTIONAL TEST BELOW THIS LESSON PART ("va istasa pastidan test ham joylashi mumkin") */}
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-emerald-500/30 space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                        <FileCheck2 className="w-4 h-4 text-emerald-400" />
-                        <span>
-                          Video Dars Pastiga Test Biriktirish (Ixtiyoriy — xohlasangiz tayyor test tanlang yoki savol qo'shing)
-                        </span>
-                      </div>
-
-                      <select
-                        value={activeBuilderPart.attachedTestId || ''}
-                        onChange={(e) =>
-                          updateCurrentBuilderPart({
-                            attachedTestId: e.target.value,
-                          })
-                        }
-                        className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white"
-                      >
-                        <option value="">-- Mavjud testni biriktirish (ixtiyoriy) --</option>
-                        {tests.map((t, tIdx) => (
-                          <option key={`part_test_${t.id}_${tIdx}`} value={t.id}>
-                            #{t.id} · {t.title} ({t.questions.length} savol)
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Quick Inline Quiz Question Adder right under the video */}
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end pt-2 border-t border-slate-800/80">
-                      <div className="md:col-span-4">
-                        <label className="block text-[11px] text-slate-400 mb-1">
-                          Yoki video ostiga tezkor savol matni:
-                        </label>
-                        <input
-                          type="text"
-                          value={newQText}
-                          onChange={(e) => setNewQText(e.target.value)}
-                          placeholder="Savol matni..."
-                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
-                        />
-                      </div>
-                      {newQOpts.map((opt, oIdx) => (
-                        <div key={`crs_qopt_${oIdx}`} className="md:col-span-2">
-                          <label className="block text-[11px] text-slate-400 mb-1 flex items-center justify-between">
-                            <span>Variant {String.fromCharCode(65 + oIdx)}</span>
-                            <input
-                              type="radio"
-                              name="inline_correct_opt"
-                              checked={newQCorrect === oIdx}
-                              onChange={() => setNewQCorrect(oIdx)}
-                              title="To'g'ri javob sifatida belgilash"
-                            />
-                          </label>
-                          <input
-                            type="text"
-                            value={opt}
-                            onChange={(e) => {
-                              const next = [...newQOpts];
-                              next[oIdx] = e.target.value;
-                              setNewQOpts(next);
-                            }}
-                            placeholder={`${String.fromCharCode(65 + oIdx)} javob`}
-                            className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
-                          />
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400">
-                        Qo'shilgan tezkor savollar:{' '}
-                        <strong className="text-emerald-400">
-                          {(activeBuilderPart.inlineQuestions || []).length} ta
-                        </strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleAddInlineQuestionToPart}
-                        className="py-1.5 px-3.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
-                      >
-                        + Video ostiga savolni qo'shish
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
+      {viewMode === 'theater' && activeCourse && currentLessonPart && (
+        <div className="space-y-4">
+          {/* Top Breadcrumb Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                onClick={() => setIsBuilderOpen(false)}
-                className="py-2.5 px-5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300"
+                onClick={() => setViewMode('course_overview')}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
               >
-                Bekor qilish
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Kurs sahifasi</span>
               </button>
-              <button
-                type="submit"
-                disabled={isSavingCourse}
-                className="py-2.5 px-6 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-extrabold text-xs sm:text-sm shadow-xl"
-              >
-                {isSavingCourse
-                  ? 'Saqlanmoqda...'
-                  : '🚀 Video Kursni Nashr Qilish'}
-              </button>
+              <div className="min-w-0">
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {activeCourse.title} · {currentLessonPart.partNumber}-dars
+                </div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                  {currentLessonPart.title}
+                </div>
+              </div>
             </div>
-          </motion.form>
-        )}
-      </AnimatePresence>
 
-      {/* ===================================================================== */}
-      {/* SUBJECT FILTER & MAIN COURSES PLAYER WORKSPACE                        */}
-      {/* ===================================================================== */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar">
-        {['Barchasi', ...SUBJECT_OPTIONS].map((subj, idx) => (
-          <button
-            key={`filter_btn_${subj}_${idx}`}
-            onClick={() => setSubjectFilter(subj)}
-            className={`py-2 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${
-              subjectFilter === subj
-                ? 'bg-sky-500 text-slate-950 border-sky-300 shadow-md'
-                : 'bg-slate-900/90 text-slate-300 border-slate-800 hover:text-white'
-            }`}
-          >
-            {subj}
-          </button>
-        ))}
-      </div>
-
-      {filteredCourses.length === 0 ? (
-        <div className="p-12 rounded-3xl bg-slate-900/85 border border-slate-800 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center mx-auto text-sky-400">
-            <Video className="w-7 h-7" />
-          </div>
-          <div className="space-y-1">
-            <h3 className="text-lg font-extrabold text-white">
-              Hozircha bu bo'limda video kurslar joylanmagan
-            </h3>
-            <p className="text-xs text-slate-400 max-w-md mx-auto">
-              Tasdiqlangan Test Yaratuvchilar bir necha qismli video darslar, muallif xabari va mavzulashtirilgan testlarni joylashlari mumkin.
-            </p>
-          </div>
-          {isCreatorOrAdmin && (
-            <button
-              onClick={() => setIsBuilderOpen(true)}
-              className="py-2.5 px-5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white inline-flex items-center gap-2"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>Birinchi Video Kursni Joylash</span>
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          {/* LEFT 4 COLS: COURSES LIST & MULTI-PART LESSON SELECTOR */}
-          <div className="lg:col-span-4 space-y-4">
-            <h3 className="text-sm font-extrabold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-sky-400" />
-              <span>Mavjud Kurslar ({filteredCourses.length})</span>
-            </h3>
-
-            <div className="space-y-3">
-              {filteredCourses.map((course, cIdx) => {
-                const isSelected = activeCourse?.id === course.id;
-                const canDelete =
-                  isAdminUnlocked ||
-                  (currentUser?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
-                  (Boolean(currentUser?.email) &&
-                    (currentUser?.email || '').toLowerCase() ===
-                      (course.authorEmail || '').toLowerCase());
-
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowSyllabusSidebar((s) => !s)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                {showSyllabusSidebar ? "Ro'yxatni yashirish" : "Darslar ro'yxati"}
+              </button>
+              {(() => {
+                const prog = getUserCourseProgress(activeCourse);
+                const isDone = prog.completedIds.includes(currentLessonPart.id);
                 return (
-                  <div
-                    key={`crs_${course.id}_${cIdx}`}
+                  <button
+                    type="button"
                     onClick={() => {
-                      setSelectedCourseId(course.id);
-                      setActivePartIndex(0);
-                      setViewerSizeOverride(null);
+                      if (!currentUser || currentUser.isIncognito) {
+                        onRequireLogin();
+                        return;
+                      }
+                      void saveLessonProgress(activeCourse.id, currentLessonPart.id, {
+                        completed: !isDone,
+                      });
                     }}
-                    className={`p-4 rounded-2xl border cursor-pointer transition-all space-y-3 ${
-                      isSelected
-                        ? 'bg-slate-900 border-sky-500 shadow-xl shadow-sky-500/10'
-                        : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isDone
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-900 dark:bg-indigo-600 text-white hover:opacity-90'
                     }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{isDone ? 'Bajarilgan' : 'Bajarildi deb belgilash'}</span>
+                  </button>
+                );
+              })()}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left Lesson Playlist */}
+            {showSyllabusSidebar && (
+              <aside className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-4">
+                {(() => {
+                  const prog = getUserCourseProgress(activeCourse);
+                  return (
+                    <div className="space-y-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <span>Kurs o&apos;zlashtirilishi</span>
+                        <span className="tabular-nums text-indigo-600 dark:text-indigo-400">
+                          {prog.percent}%
+                        </span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          style={{ width: `${prog.percent}%` }}
+                          className="h-full bg-indigo-600 transition-all"
+                        />
+                      </div>
+                      {activeCourse.certificateEnabled !== false && prog.percent >= 80 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClaimCertificate(activeCourse)}
+                          className="w-full mt-2 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Award className="w-3.5 h-3.5" />
+                          <span>Sertifikatni olish</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <div className="space-y-1.5 max-h-[540px] overflow-y-auto pr-1">
+                  {activeCourse.lessons.map((part, idx) => {
+                    const prog = getUserCourseProgress(activeCourse);
+                    const done = prog.completedIds.includes(part.id);
+                    const active = idx === activePartIndex;
+                    const locked =
+                      !isEnrolledInCourse(activeCourse) && !part.isPreviewFree;
+                    return (
+                      <div
+                        key={part.id}
+                        className={`p-3 rounded-xl border flex items-start gap-2.5 transition-colors ${
+                          active
+                            ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-300 dark:border-indigo-700'
+                            : 'bg-slate-50/60 dark:bg-slate-950/60 border-slate-100 dark:border-slate-800'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={done}
+                          disabled={locked}
+                          onChange={() => {
+                            if (!currentUser || currentUser.isIncognito) {
+                              onRequireLogin();
+                              return;
+                            }
+                            void saveLessonProgress(activeCourse.id, part.id, {
+                              completed: !done,
+                            });
+                          }}
+                          className="mt-1 w-4 h-4 accent-indigo-600 cursor-pointer shrink-0"
+                          title="Bajarildi"
+                        />
+                        <button
+                          type="button"
+                          disabled={locked}
+                          onClick={() => {
+                            setActivePartIndex(idx);
+                            setAiTutorAnswer('');
+                            setAiTutorQuiz([]);
+                            setInlineAnswers({});
+                            setQuizResultBanner(null);
+                            if (currentUser && !currentUser.isIncognito) {
+                              void saveLessonProgress(activeCourse.id, part.id, { silent: true });
+                            }
+                          }}
+                          className="flex-1 text-left min-w-0 cursor-pointer disabled:opacity-50"
+                        >
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2">
+                            {idx + 1}. {part.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
+                            <span>{part.durationMin || 15} daq</span>
+                            {locked && <span>· Qulflangan</span>}
+                          </div>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </aside>
+            )}
+
+            {/* Right Main Theater Player + Tabs */}
+            <div className={showSyllabusSidebar ? 'lg:col-span-8 space-y-5' : 'lg:col-span-12 space-y-5'}>
+              {!isEnrolledInCourse(activeCourse) && !currentLessonPart.isPreviewFree ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-4">
+                  <Lock className="w-10 h-10 text-amber-500 mx-auto" />
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    Ushbu dars yopiq
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md mx-auto">
+                    To&apos;liq darslarni tomosha qilish uchun kursga yozilish tugmasini bosing.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleEnrollOrRequest(activeCourse)}
+                    className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Kursga yozilish
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Video Player Box */}
+                  <div
+                    ref={playerContainerRef}
+                    className="bg-slate-950 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-lg"
+                  >
+                    {(() => {
+                      const ytEmbed = extractYouTubeEmbedUrl(currentLessonPart.videoUrl);
+                      const maxW =
+                        viewerSizePreset === 'sm'
+                          ? 'max-w-lg mx-auto'
+                          : viewerSizePreset === 'md'
+                          ? 'max-w-2xl mx-auto'
+                          : 'w-full';
+
+                      return (
+                        <div className={`aspect-video bg-black ${maxW}`}>
+                          {ytEmbed ? (
+                            <iframe
+                              src={ytEmbed}
+                              title={currentLessonPart.title}
+                              className="w-full h-full"
+                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                            />
+                          ) : currentLessonPart.videoUrl ? (
+                            <video
+                              ref={videoRef}
+                              key={currentLessonPart.id}
+                              src={currentLessonPart.videoUrl}
+                              controls
+                              onLoadedMetadata={() => {
+                                const v = videoRef.current;
+                                if (!v) return;
+                                v.playbackRate = playbackSpeed;
+                                const prog = getUserCourseProgress(activeCourse);
+                                if (
+                                  prog.lastLessonId === currentLessonPart.id &&
+                                  prog.lastPositionSec > 3 &&
+                                  prog.lastPositionSec < (v.duration || 99999) - 3
+                                ) {
+                                  v.currentTime = prog.lastPositionSec;
+                                }
+                              }}
+                              onTimeUpdate={() => {
+                                const v = videoRef.current;
+                                if (!v || !currentUser || currentUser.isIncognito) return;
+                                const cur = Math.floor(v.currentTime);
+                                if (Math.abs(cur - lastSavedPosRef.current) >= 8) {
+                                  lastSavedPosRef.current = cur;
+                                  void saveLessonProgress(activeCourse.id, currentLessonPart.id, {
+                                    lastPositionSec: cur,
+                                    silent: true,
+                                  });
+                                }
+                              }}
+                              onPause={() => {
+                                const v = videoRef.current;
+                                if (!v || !currentUser || currentUser.isIncognito) return;
+                                void saveLessonProgress(activeCourse.id, currentLessonPart.id, {
+                                  lastPositionSec: Math.floor(v.currentTime),
+                                  silent: true,
+                                });
+                              }}
+                              onEnded={() => {
+                                if (currentUser && !currentUser.isIncognito) {
+                                  void saveLessonProgress(activeCourse.id, currentLessonPart.id, {
+                                    completed: true,
+                                    lastPositionSec: 0,
+                                  });
+                                }
+                              }}
+                              className="w-full h-full"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white space-y-3">
+                              <Video className="w-10 h-10 text-indigo-400" />
+                              <div className="text-sm font-semibold">
+                                Bu dars matnli konspekt va test shaklida taqdim etilgan
+                              </div>
+                              <a
+                                href={OFFICIAL_YOUTUBE_URL}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-4 py-2 rounded-xl bg-rose-600 text-xs font-semibold inline-flex items-center gap-1.5"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>KITEST YouTube kanali</span>
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Theater Control Strip */}
+                    <div className="px-4 py-2.5 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-200">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={activePartIndex <= 0}
+                          onClick={() => setActivePartIndex((i) => Math.max(0, i - 1))}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          <span>Oldingi dars</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activePartIndex >= activeCourse.lessons.length - 1}
+                          onClick={() =>
+                            setActivePartIndex((i) =>
+                              Math.min(activeCourse.lessons.length - 1, i + 1)
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>Keyingi dars</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 text-slate-300">
+                          <span>Tezlik:</span>
+                          <select
+                            value={playbackSpeed}
+                            onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+                            className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white font-mono"
+                          >
+                            {[0.5, 0.75, 1, 1.25, 1.5, 2].map((sp) => (
+                              <option key={sp} value={sp}>
+                                {sp}x
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={() => setShowSubtitles((s) => !s)}
+                          className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer ${
+                            showSubtitles ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          <Subtitles className="w-3.5 h-3.5" />
+                          <span>Subtitrlar</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const el = playerContainerRef.current;
+                            if (el?.requestFullscreen) {
+                              void el.requestFullscreen().catch(() => {});
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span>To&apos;liq ekran</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {showSubtitles && (
+                      <div className="px-4 py-3 bg-slate-950 border-t border-slate-800 text-xs text-slate-200 leading-relaxed">
+                        <span className="font-semibold text-indigo-400 mr-2">Subtitrlar:</span>
+                        {currentLessonPart.subtitlesText ||
+                          currentLessonPart.authorMessage ||
+                          "Ushbu dars uchun qo'shimcha subtitr matni hali kiritilmagan. AI Ustozdan konspekt so'rashingiz mumkin."}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Theater Content Tabs */}
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+                    <div className="px-4 pt-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 overflow-x-auto">
+                      {[
+                        { id: 'notes' as TheaterTab, label: 'Konspekt va Materiallar' },
+                        { id: 'ai_tutor' as TheaterTab, label: 'AI Ustoz Yordamchi' },
+                        { id: 'quiz' as TheaterTab, label: 'Dars Testi' },
+                        {
+                          id: 'comments' as TheaterTab,
+                          label: `Savol-Javob (${activeCourse.comments.length})`,
+                        },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setTheaterTab(t.id)}
+                          className={`px-4 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                            theaterTab === t.id
+                              ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="p-6">
+                      {/* TAB 1: NOTES & MATERIALS */}
+                      {theaterTab === 'notes' && (
+                        <div className="space-y-5">
+                          <div className="space-y-2">
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                              Dars konspekti va ustoz izohi
+                            </h3>
+                            <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                              {currentLessonPart.authorMessage ||
+                                activeCourse.description ||
+                                "Dars mazmuni bo'yicha asosiy fikrlarni AI Ustoz yordamida konspekt qilib olishingiz mumkin."}
+                            </p>
+                          </div>
+
+                          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                Yuklab olinadigan materiallar
+                              </h4>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const text = `${activeCourse.title}\n${currentLessonPart.title}\n\n${currentLessonPart.authorMessage || activeCourse.description || ''}\n`;
+                                  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = `${currentLessonPart.title.slice(0, 30)}.txt`;
+                                  a.click();
+                                  URL.revokeObjectURL(url);
+                                }}
+                                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Konspektni yuklab olish (.txt)</span>
+                              </button>
+                            </div>
+
+                            {Array.isArray(currentLessonPart.materials) &&
+                            currentLessonPart.materials.length > 0 ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {currentLessonPart.materials.map((m) => (
+                                  <a
+                                    key={m.id}
+                                    href={m.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-indigo-400 flex items-center justify-between gap-2 text-xs"
+                                  >
+                                    <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                      {m.title}
+                                    </span>
+                                    <ExternalLink className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                  </a>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Ustoz tomonidan qo&apos;shimcha fayl biriktirilmagan. Yuqoridagi tugma orqali dars matnini yuklab olishingiz mumkin.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* TAB 2: EMBEDDED AI TUTOR */}
+                      {theaterTab === 'ai_tutor' && (
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                                <Sparkles className="w-4 h-4 text-indigo-600" />
+                                <span>Darsga biriktirilgan AI Ustoz</span>
+                              </h3>
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Aynan &ldquo;{currentLessonPart.title}&rdquo; darsi asosida javob beradi.
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={aiTutorBusy}
+                                onClick={() => void handleRunAiTutor('summary')}
+                                className="px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+                              >
+                                Konspekt yaratish
+                              </button>
+                              <button
+                                type="button"
+                                disabled={aiTutorBusy}
+                                onClick={() => void handleRunAiTutor('quiz')}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                              >
+                                Test tuzish (4 savol)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={aiTutorBusy}
+                                onClick={() => void handleRunAiTutor('explain')}
+                                className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-200 cursor-pointer disabled:opacity-50"
+                              >
+                                Sodda tushuntirish
+                              </button>
+                            </div>
+                          </div>
+
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleRunAiTutor('ask');
+                            }}
+                            className="flex gap-2"
+                          >
+                            <input
+                              type="text"
+                              value={aiTutorInput}
+                              onChange={(e) => setAiTutorInput(e.target.value)}
+                              placeholder="Shu dars bo'yicha istalgan savolingizni yozing..."
+                              className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="submit"
+                              disabled={aiTutorBusy || !aiTutorInput.trim()}
+                              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>{aiTutorBusy ? 'O‘ylamoqda...' : "So'rash"}</span>
+                            </button>
+                          </form>
+
+                          {aiTutorAnswer && (
+                            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                              {aiTutorAnswer}
+                            </div>
+                          )}
+
+                          {aiTutorQuiz.length > 0 && (
+                            <div className="space-y-3">
+                              {aiTutorQuiz.map((q, qIdx) => {
+                                const chosen = aiQuizAnswers[qIdx];
+                                const answered = chosen !== undefined;
+                                return (
+                                  <div
+                                    key={qIdx}
+                                    className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5"
+                                  >
+                                    <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                                      {qIdx + 1}. {q.text}
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      {q.options.map((opt, oIdx) => {
+                                        const isCorr = oIdx === q.correctOptionIndex;
+                                        const isSel = chosen === oIdx;
+                                        let cls =
+                                          'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200';
+                                        if (answered) {
+                                          if (isCorr) {
+                                            cls =
+                                              'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-800 dark:text-emerald-200 font-semibold';
+                                          } else if (isSel) {
+                                            cls =
+                                              'bg-rose-50 dark:bg-rose-950/60 border-rose-500 text-rose-800 dark:text-rose-200';
+                                          }
+                                        }
+                                        return (
+                                          <button
+                                            key={oIdx}
+                                            type="button"
+                                            onClick={() =>
+                                              setAiQuizAnswers((p) => ({ ...p, [qIdx]: oIdx }))
+                                            }
+                                            className={`p-2.5 rounded-lg border text-left text-xs cursor-pointer ${cls}`}
+                                          >
+                                            {opt}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    {answered && q.explanation && (
+                                      <div className="text-xs text-slate-600 dark:text-slate-300 pt-1">
+                                        Izoh: {q.explanation}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* TAB 3: LESSON QUIZ & ATTACHED EXAM */}
+                      {theaterTab === 'quiz' && (
+                        <div className="space-y-5">
+                          {(() => {
+                            const targetTestId =
+                              currentLessonPart.attachedTestId || activeCourse.attachedTestId;
+                            const linkedTest = tests.find((t) => t.id === targetTestId);
+                            const inlineQs = currentLessonPart.inlineQuestions || [];
+
+                            return (
+                              <>
+                                {linkedTest && (
+                                  <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-3">
+                                    <div>
+                                      <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                                        Biriktirilgan CHSB / Amaliy Test
+                                      </div>
+                                      <div className="text-sm font-bold text-slate-900 dark:text-white">
+                                        {linkedTest.title} ({linkedTest.questions.length} savol)
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectTest(linkedTest)}
+                                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <span>Testni Boshlash</span>
+                                      <ArrowRight className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+
+                                {inlineQs.length > 0 ? (
+                                  <div className="space-y-4">
+                                    {inlineQs.map((q, qIdx) => {
+                                      const chosen = inlineAnswers[q.id];
+                                      const answered = chosen !== undefined;
+                                      return (
+                                        <div
+                                          key={q.id || qIdx}
+                                          className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
+                                        >
+                                          <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                                            {qIdx + 1}. {q.text}
+                                          </div>
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            {q.options.map((opt, oIdx) => {
+                                              const isCorr = oIdx === q.correctOptionIndex;
+                                              const isSel = chosen === oIdx;
+                                              let st =
+                                                'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200';
+                                              if (answered) {
+                                                if (isCorr) {
+                                                  st =
+                                                    'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-800 dark:text-emerald-200 font-semibold';
+                                                } else if (isSel) {
+                                                  st =
+                                                    'bg-rose-50 dark:bg-rose-950/60 border-rose-500 text-rose-800 dark:text-rose-200';
+                                                }
+                                              }
+                                              return (
+                                                <button
+                                                  key={oIdx}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    playKitestSound(
+                                                      isCorr ? 'success' : 'warning',
+                                                      soundEnabled
+                                                    );
+                                                    setInlineAnswers((p) => ({
+                                                      ...p,
+                                                      [q.id]: oIdx,
+                                                    }));
+                                                  }}
+                                                  className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between gap-2 cursor-pointer ${st}`}
+                                                >
+                                                  <span>
+                                                    {String.fromCharCode(65 + oIdx)}. {opt}
+                                                  </span>
+                                                  {answered && isCorr && (
+                                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                                  )}
+                                                  {answered && isSel && !isCorr && (
+                                                    <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                                                  )}
+                                                </button>
+                                              );
+                                            })}
+                                          </div>
+                                          {answered && q.explanation && (
+                                            <div className="text-xs text-slate-600 dark:text-slate-300">
+                                              Izoh: {q.explanation}
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+
+                                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                                        To&apos;g&apos;ri javoblar:{' '}
+                                        {
+                                          inlineQs.filter(
+                                            (q) => inlineAnswers[q.id] === q.correctOptionIndex
+                                          ).length
+                                        }{' '}
+                                        / {inlineQs.length}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={isSubmittingQuiz}
+                                        onClick={async () => {
+                                          if (!currentUser || currentUser.isIncognito) {
+                                            onRequireLogin();
+                                            return;
+                                          }
+                                          const correctQ = inlineQs.filter(
+                                            (q) => inlineAnswers[q.id] === q.correctOptionIndex
+                                          ).length;
+                                          setIsSubmittingQuiz(true);
+                                          try {
+                                            const headers = await getKitestAuthHeaders({
+                                              'Content-Type': 'application/json',
+                                            });
+                                            const res = await fetch(
+                                              `/api/courses/${encodeURIComponent(activeCourse.id)}/complete-quiz`,
+                                              {
+                                                method: 'POST',
+                                                headers,
+                                                body: JSON.stringify({
+                                                  userId: currentUser.id,
+                                                  partId: currentLessonPart.id,
+                                                  correctCount: correctQ,
+                                                  totalQuestions: inlineQs.length,
+                                                }),
+                                              }
+                                            );
+                                            const data = await res.json();
+                                            if (res.ok && data.success) {
+                                              playKitestSound('victory', soundEnabled);
+                                              setQuizResultBanner({
+                                                earnedPoints: Number(
+                                                  data.addedPoints ?? data.earnedPoints ?? 0
+                                                ),
+                                                earnedCoins: Number(
+                                                  data.addedCoins ?? data.earnedCoins ?? 0
+                                                ),
+                                                earnedStars: Number(
+                                                  data.addedStars ?? data.earnedStars ?? 0
+                                                ),
+                                                percentage: Number(
+                                                  data.completionPercent ?? data.percentage ?? 100
+                                                ),
+                                                multiplier: Number(data.multiplier || 1),
+                                              });
+                                              await saveLessonProgress(
+                                                activeCourse.id,
+                                                currentLessonPart.id,
+                                                { completed: true }
+                                              );
+                                              if (data.user && onUpdateUser) {
+                                                onUpdateUser(data.user);
+                                              }
+                                              await onRefreshState();
+                                            }
+                                          } finally {
+                                            setIsSubmittingQuiz(false);
+                                          }
+                                        }}
+                                        className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                      >
+                                        {isSubmittingQuiz
+                                          ? 'Baholanmoqda...'
+                                          : 'Testni yakunlash va ball olish'}
+                                      </button>
+                                    </div>
+
+                                    {quizResultBanner && (
+                                      <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                                        Yakunlandi ({quizResultBanner.percentage}%): +
+                                        {quizResultBanner.earnedPoints} ball · +
+                                        {quizResultBanner.earnedCoins} coin · +
+                                        {quizResultBanner.earnedStars} yulduz qo&apos;shildi!
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  !linkedTest && (
+                                    <div className="text-center py-6 space-y-3">
+                                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                                        Bu darsda tayyor ichki test yo&apos;q. AI Ustoz yordamida darhol 4 ta savol tuzishingiz mumkin!
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setTheaterTab('ai_tutor');
+                                          void handleRunAiTutor('quiz');
+                                        }}
+                                        className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                                      >
+                                        AI Ustozdan test tuzish
+                                      </button>
+                                    </div>
+                                  )
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      )}
+
+                      {/* TAB 4: COMMENTS */}
+                      {theaterTab === 'comments' && (
+                        <div className="space-y-4">
+                          <form onSubmit={handlePostComment} className="flex gap-2">
+                            <input
+                              type="text"
+                              value={commentText}
+                              onChange={(e) => setCommentText(e.target.value)}
+                              placeholder="Dars bo'yicha fikr yoki savol qoldiring..."
+                              className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="submit"
+                              disabled={isPostingComment || !commentText.trim()}
+                              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Yuborish
+                            </button>
+                          </form>
+                          <div className="space-y-2.5 max-h-72 overflow-y-auto">
+                            {activeCourse.comments.length === 0 ? (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-4">
+                                Hali izohlar yo&apos;q. Birinchi bo&apos;lib yozing!
+                              </p>
+                            ) : (
+                              activeCourse.comments.map((c, idx) => (
+                                <div
+                                  key={c.id || idx}
+                                  className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 space-y-1"
+                                >
+                                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                                    {c.userName}{' '}
+                                    <span className="font-normal text-slate-500">
+                                      · @{c.username}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-slate-700 dark:text-slate-300">
+                                    {c.text}
+                                  </p>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 4. STUDENT DASHBOARD (O'QUVCHI KABINETI)                              */}
+      {/* ===================================================================== */}
+      {viewMode === 'student_dashboard' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Mening kurslarim</div>
+              <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+                {studentMetrics.started.length}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">O&apos;rtacha progress</div>
+              <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
+                {studentMetrics.avgPct}%
+              </div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Tugatilgan darslar</div>
+              <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+                {studentMetrics.totalDoneLessons}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Sertifikatlarim</div>
+              <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+                {userCertificates.length}
+              </div>
+            </div>
+          </div>
+
+          {/* My Enrolled / Active Courses */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              O&apos;rganish jarayoni va kurslarim
+            </h2>
+            {studentMetrics.started.length === 0 ? (
+              <div className="py-8 text-center space-y-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Siz hali birorta video darsni boshlamagansiz.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('home')}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Kurslarni ko&apos;rish
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {studentMetrics.started.map(({ course, progress }) => (
+                  <div
+                    key={course.id}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-bold text-sky-300">
-                          {course.subject} · {course.lessons.length} qism
-                        </span>
-                        <h4 className="text-sm font-extrabold text-white mt-1.5">
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {course.subject} · {progress.completedIds.length}/{course.lessons.length} dars
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
                           {course.title}
-                        </h4>
+                        </h3>
                       </div>
-                      {canDelete && (
+                      <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                        {progress.percent}%
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        style={{ width: `${progress.percent}%` }}
+                        className="h-full bg-indigo-600"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleEnterTheater(course)}
+                        className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Davom ettirish
+                      </button>
+                      {course.certificateEnabled !== false && progress.percent >= 80 && (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteCourse(course.id);
-                          }}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/40"
-                          title="Kursni o'chirish"
+                          onClick={() => void handleClaimCertificate(course)}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Award className="w-3.5 h-3.5" />
+                          <span>
+                            {progress.certificateSerial
+                              ? `Sertifikat: ${progress.certificateSerial}`
+                              : 'Sertifikat olish'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Certificates & Learning History */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Mening Sertifikatlarim ({userCertificates.length})
+              </h2>
+              {userCertificates.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Kursning kamida 80% qismini tugatib, rasmiy bitiruv sertifikatini qo&apos;lga kiriting.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {userCertificates.map((cert) => (
+                    <div
+                      key={cert.id}
+                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {cert.title}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                          {cert.serialNumber} · {new Date(cert.purchasedAt).toLocaleDateString()}
+                        </div>
+                      </div>
+                      <Award className="w-5 h-5 text-emerald-600 shrink-0" />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                O&apos;quv tarixi
+              </h2>
+              {studentMetrics.history.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Dars ko&apos;rish tarixingiz shu yerda saqlanadi.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {studentMetrics.history.map(({ course, progress }) => (
+                    <div key={course.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {course.title}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                        {progress.percent}% · {new Date(progress.updatedAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 5. ADMIN / INSTRUCTOR PANEL                                           */}
+      {/* ===================================================================== */}
+      {viewMode === 'admin_studio' && (
+        <div className="space-y-6">
+          {!isCreatorOrAdmin ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 max-w-xl mx-auto space-y-4">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Ustozlik va Kurs Yaratish Ruxsati
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Video kurslarni qo&apos;shish va boshqarish uchun Ustoz yoki Admin maqomi kerak. Bosh Adminga so&apos;rov yuboring:
+              </p>
+              <textarea
+                rows={3}
+                value={requestNote}
+                onChange={(e) => setRequestNote(e.target.value)}
+                placeholder="Qaysi fanlardan video kurslar qo'shmoqchisiz?"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+              />
+              <button
+                type="button"
+                disabled={isRequestingCreator}
+                onClick={async () => {
+                  if (!currentUser) {
+                    onRequireLogin();
+                    return;
+                  }
+                  setIsRequestingCreator(true);
+                  try {
+                    const headers = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                    const res = await fetch('/api/creator-requests', {
+                      method: 'POST',
+                      headers,
+                      body: JSON.stringify({
+                        userId: currentUser.id,
+                        note: requestNote.trim() || 'Video kurs yaratish ruxsati',
+                      }),
+                    });
+                    const data = await res.json();
+                    setStatusBanner({
+                      type: res.ok ? 'ok' : 'err',
+                      text: data.message || data.error || "So'rov yuborildi.",
+                    });
+                  } finally {
+                    setIsRequestingCreator(false);
+                  }
+                }}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+              >
+                {isRequestingCreator ? 'Yuborilmoqda...' : "So'rov yuborish"}
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Studio Tabs & AI Course Builder Bar */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2">
+                  {[
+                    { id: 'courses' as AdminSubTab, label: `Kurslar (${courses.length})` },
+                    {
+                      id: 'editor' as AdminSubTab,
+                      label: editingCourseId ? 'Kursni Tahrirlash' : '+ Yangi Kurs',
+                    },
+                    { id: 'students' as AdminSubTab, label: "O'quvchilar va Sertifikatlar" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setAdminSubTab(tab.id)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                        adminSubTab === tab.id
+                          ? 'bg-slate-900 dark:bg-indigo-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {onOpenAiCourseCreator && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={aiCoursePrompt}
+                      onChange={(e) => setAiCoursePrompt(e.target.value)}
+                      placeholder="AI kurs mavzusi (masalan: Python OOP)..."
+                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white w-56"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenAiCourseCreator(
+                          `KITEST Video Academy uchun "${aiCoursePrompt.trim() || 'Zamonaviy dasturlash'}" mavzusida 4 qismli to'liq video kurs, konspektlar va testlar yarat`
+                        )
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>AI Kurs Yarat</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* SUBTAB 1: COURSES MANAGEMENT */}
+              {adminSubTab === 'courses' && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {courses.map((c) => (
+                      <div
+                        key={c.id}
+                        className="p-4 flex flex-wrap items-center justify-between gap-4"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {c.title}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                            {c.subject} · {c.lessons.length} ta dars · {(c.enrolledUserIds || []).length} o&apos;quvchi · {c.viewsCount || 0} ko&apos;rish
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCourseOverview(c)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            Ko&apos;rish
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openCourseInEditor(c)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold cursor-pointer"
+                          >
+                            Tahrirlash
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCourse(c.id)}
+                            className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 cursor-pointer"
+                            title="O'chirish"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* SUBTAB 2: COURSE EDITOR */}
+              {adminSubTab === 'editor' && (
+                <form
+                  onSubmit={handleSaveCourse}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-6"
+                >
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                      {editingCourseId ? 'Kursni Tahrirlash' : 'Yangi Video Kurs Yaratish'}
+                    </h2>
+                    {editingCourseId && (
+                      <button
+                        type="button"
+                        onClick={resetEditor}
+                        className="text-xs font-semibold text-indigo-600 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Yangi kursga o&apos;tish</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <input
+                      type="text"
+                      required
+                      value={courseTitle}
+                      onChange={(e) => setCourseTitle(e.target.value)}
+                      placeholder="Kurs nomi *"
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    />
+                    <select
+                      value={courseSubject}
+                      onChange={(e) => setCourseSubject(e.target.value)}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    >
+                      {SUBJECT_OPTIONS.filter((s) => s !== 'Barchasi').map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={courseLevel}
+                      onChange={(e) => setCourseLevel(e.target.value as CourseItem['level'])}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    >
+                      {LEVEL_OPTIONS.filter((l) => l !== 'Barchasi').map((l) => (
+                        <option key={l} value={l}>
+                          {l}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={courseDurationLabel}
+                      onChange={(e) => setCourseDurationLabel(e.target.value)}
+                      placeholder="Davomiyligi (masalan: 6 soat)"
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={courseCoverUrl}
+                      onChange={(e) => setCourseCoverUrl(e.target.value)}
+                      placeholder="Muqova rasm URL (ixtiyoriy)"
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    />
+                    <select
+                      value={courseAttachedTestId}
+                      onChange={(e) => setCourseAttachedTestId(e.target.value)}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    >
+                      <option value="">Yakuniy imtihon testi (ixtiyoriy)</option>
+                      {tests.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.title} ({t.subject})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <textarea
+                      rows={2}
+                      value={courseDescription}
+                      onChange={(e) => setCourseDescription(e.target.value)}
+                      placeholder="Kurs haqida batafsil ma'lumot..."
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    />
+                    <textarea
+                      rows={2}
+                      value={courseInstructorBio}
+                      onChange={(e) => setCourseInstructorBio(e.target.value)}
+                      placeholder="O'qituvchi haqida qisqacha bio (ixtiyoriy)..."
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-6 text-xs text-slate-700 dark:text-slate-300">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={courseIsFeatured}
+                        onChange={(e) => setCourseIsFeatured(e.target.checked)}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span>Tavsiya etilgan kurslar qatoriga chiqarish</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={courseCertificateEnabled}
+                        onChange={(e) => setCourseCertificateEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span>Bitiruv sertifikati berilsin (80%+)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={courseRequiresApproval}
+                        onChange={(e) => setCourseRequiresApproval(e.target.checked)}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span>Faqat Admin tasdig&apos;i bilan kirish</span>
+                    </label>
+                  </div>
+
+                  {/* Lesson Parts Strip */}
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {builderLessons.map((l, idx) => (
+                          <button
+                            key={l.id}
+                            type="button"
+                            onClick={() => setActiveBuilderPartIdx(idx)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                              idx === activeBuilderPartIdx
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {idx + 1}-dars
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextIdx = builderLessons.length;
+                            setBuilderLessons((p) => [...p, createEmptyLessonPart(nextIdx + 1)]);
+                            setActiveBuilderPartIdx(nextIdx);
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-dashed border-indigo-400 text-indigo-600 dark:text-indigo-400 text-xs font-semibold cursor-pointer"
+                        >
+                          + Dars qo&apos;shish
+                        </button>
+                      </div>
+                      {builderLessons.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBuilderLessons((p) => p.filter((_, i) => i !== activeBuilderPartIdx));
+                            setActiveBuilderPartIdx(Math.max(0, activeBuilderPartIdx - 1));
+                          }}
+                          className="text-xs text-rose-600 font-semibold cursor-pointer"
+                        >
+                          Joriy darsni o&apos;chirish
                         </button>
                       )}
                     </div>
 
-                    {course.description && (
-                      <p className="text-xs text-slate-400 line-clamp-2">
-                        {course.description}
-                      </p>
-                    )}
-
-                    {/* 📐 2-Chizma: Video / Kanal bloki interfeysi: (O) [===================] va pastda o'ngda Tugma */}
-                    <div className="p-3 rounded-xl bg-slate-950 border border-sky-500/30 space-y-2.5">
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 border-2 border-sky-300 flex items-center justify-center shrink-0 shadow-md">
-                          <Play className="w-4 h-4 text-white fill-white ml-0.5" />
-                        </div>
-                        <div className="flex-1 h-7 rounded-lg bg-slate-900 border border-slate-800 px-3 flex items-center justify-between text-[11px] font-mono text-sky-300">
-                          <span className="truncate">
-                            🎬 {course.authorName} · Video Kanal ({course.lessons.length} dars)
-                          </span>
-                          <span className="text-emerald-400 font-bold shrink-0 ml-2">
-                            HD
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between pt-1">
-                        <span className="text-[10px] font-mono text-slate-400">
-                          {course.requiresApproval
-                            ? '🔒 Admin/Ustoz ruxsati bilan'
-                            : '✅ Ochiq video kurs'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedCourseId(course.id);
-                            setActivePartIndex(0);
-                            setQuizResultBanner(null);
-                          }}
-                          className="py-1.5 px-3.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow"
-                        >
-                          <span>
-                            {course.requiresApproval &&
-                            !(course.enrolledUserIds || []).includes(
-                              currentUser?.id || ''
-                            )
-                              ? 'Ruxsat so‘rash / Kirish'
-                              : 'Darsga Qatnashish'}
-                          </span>
-                          <ArrowRight className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* RIGHT 8 COLS: ACTIVE COURSE PLAYER, PARTS BAR, AUTHOR MESSAGE & ATTACHED TEST */}
-          {activeCourse && currentLessonPart && (
-            <div className="lg:col-span-8 space-y-6">
-              {/* Pending Enrollment Requests Panel for Course Author / Admin */}
-              {(isAdminUnlocked ||
-                currentUser?.role === 'admin' ||
-                (Boolean(currentUser?.email) &&
-                  (currentUser?.email || '').toLowerCase() ===
-                    (activeCourse.authorEmail || '').toLowerCase())) &&
-                (activeCourse.pendingUserIds || []).length > 0 && (
-                  <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/50 space-y-3">
-                    <div className="text-xs font-extrabold text-amber-300 flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-amber-400" />
-                      <span>
-                        Kursga Qo'shilish So'rovlari (
-                        {(activeCourse.pendingUserIds || []).length} ta)
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {(activeCourse.pendingUserIds || []).map((uid: string, idx: number) => (
-                        <div
-                          key={`pending_uid_${uid}_${idx}`}
-                          className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-2 text-xs"
-                        >
-                          <span className="font-mono text-slate-200">
-                            ID: {uid}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleApproveCourseJoin(activeCourse.id, uid, true)
+                    {activeBuilderPart && (
+                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <input
+                            type="text"
+                            value={activeBuilderPart.moduleTitle || ''}
+                            onChange={(e) =>
+                              updateActiveBuilderPart({ moduleTitle: e.target.value })
                             }
-                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                          >
-                            ✓ Ruxsat berish
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleApproveCourseJoin(activeCourse.id, uid, false)
-                            }
-                            className="px-2 py-1 rounded-lg bg-rose-900/50 hover:bg-rose-800 text-rose-200 font-bold"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-              {/* Enrollment Gate if course requiresApproval and student is not yet enrolled */}
-              {activeCourse.requiresApproval &&
-              !isAdminUnlocked &&
-              currentUser?.role !== 'admin' &&
-              (!currentUser?.email ||
-                (currentUser?.email || '').toLowerCase() !==
-                  (activeCourse.authorEmail || '').toLowerCase()) &&
-              !(activeCourse.enrolledUserIds || []).includes(
-                currentUser?.id || ''
-              ) ? (
-                <div className="p-8 rounded-3xl bg-slate-900/95 border-2 border-amber-500/40 text-center space-y-4 shadow-2xl">
-                  <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center mx-auto text-amber-400">
-                    <Lock className="w-7 h-7" />
-                  </div>
-                  <h3 className="text-xl font-extrabold text-white">
-                    {activeCourse.title} — Yopiq Kurs (Ruxsat Bilan)
-                  </h3>
-                  <p className="text-xs sm:text-sm text-slate-300 max-w-md mx-auto">
-                    Ushbu kursga kirish va video darslarni ko'rish uchun kurs muallifi ({activeCourse.authorName}) yoki Bosh Admin ruxsati talab etiladi.
-                  </p>
-                  {enrollStatusMsg && (
-                    <div className="text-xs font-bold text-emerald-400">
-                      {enrollStatusMsg}
-                    </div>
-                  )}
-                  {(activeCourse.pendingUserIds || []).includes(
-                    currentUser?.id || ''
-                  ) ? (
-                    <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-extrabold">
-                      <Sparkles className="w-4 h-4 text-amber-400" />
-                      <span>
-                        So'rovingiz yuborilgan — Ustoz yoki Admin tasdiqlashini kutmoqda...
-                      </span>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleRequestJoinCourse(activeCourse.id)}
-                      className="py-3 px-6 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-lg"
-                    >
-                      <Lock className="w-4 h-4" />
-                      <span>Kursga Qo'shilish Uchun Ruxsat So'rash</span>
-                    </button>
-                  )}
-                </div>
-              ) : (
-              /* Course Header & Multi-Part Switcher (Modern Theater Card) */
-              <div className="p-5 sm:p-7 rounded-3xl bg-slate-900/95 border border-slate-800 shadow-2xl space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
-                  <div>
-                    <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-300 text-xs font-bold">
-                      <span>{activeCourse.subject}</span>
-                      <span>·</span>
-                      <span>Ustoz: {activeCourse.authorName}</span>
-                    </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-white mt-2 tracking-tight">
-                      {activeCourse.title}
-                    </h2>
-                  </div>
-
-                  {/* Live Video Size Controller */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400 mr-1">
-                      Ekran:
-                    </span>
-                    {VIDEO_SIZE_OPTIONS.map((sz, sIdx) => (
-                      <button
-                        key={`crs_vsz_${sz.id}_${sIdx}`}
-                        type="button"
-                        onClick={() => setViewerSizeOverride(sz.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
-                          effectiveSizePreset === sz.id
-                            ? 'bg-sky-500 text-slate-950 border-sky-300 shadow-sm'
-                            : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-                        }`}
-                      >
-                        {sz.label.split(' ')[0]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {effectiveSizePreset === 'custom' && (
-                  <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs">
-                    <span className="text-sky-300 font-semibold font-mono tabular-nums">
-                      Video kengligi: {viewerCustomWidth}px
-                    </span>
-                    <input
-                      type="range"
-                      min={320}
-                      max={1280}
-                      step={20}
-                      value={viewerCustomWidth}
-                      onChange={(e) => setViewerCustomWidth(Number(e.target.value))}
-                      className="flex-1 accent-sky-500"
-                    />
-                  </div>
-                )}
-
-                {/* Multi-Part Navigation Pills */}
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                  {activeCourse.lessons.map((part, idx) => {
-                    const active = idx === activePartIndex;
-                    return (
-                      <button
-                        key={`course_part_${part.id || 'p'}_${idx}`}
-                        type="button"
-                        onClick={() => {
-                          playKitestSound('click', soundEnabled);
-                          setActivePartIndex(idx);
-                        }}
-                        className={`py-2 px-4 rounded-xl text-xs font-extrabold whitespace-nowrap flex items-center gap-2 border transition-all cursor-pointer ${
-                          active
-                            ? 'bg-gradient-to-r from-sky-600 to-indigo-600 text-white border-sky-400/70 shadow-md'
-                            : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        <span>
-                          {idx + 1}-qism: {part.title}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Resizable Video Player Container */}
-                <div className="flex justify-center pt-1">
-                  <div
-                    style={getVideoWrapperStyle()}
-                    className="rounded-2xl overflow-hidden bg-black border border-slate-700/80 shadow-[0_20px_50px_rgba(0,0,0,0.65)] transition-all duration-300"
-                  >
-                    {(() => {
-                      const ytEmbed = extractYouTubeEmbedUrl(
-                        currentLessonPart.videoUrl
-                      );
-                      const ratioClass = getAspectRatioClass(
-                        currentLessonPart.aspectRatio
-                      );
-
-                      if (ytEmbed) {
-                        return (
-                          <div className={`w-full ${ratioClass}`}>
-                            <iframe
-                              src={ytEmbed}
-                              title={currentLessonPart.title}
-                              className="w-full h-full border-0"
-                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                              allowFullScreen
-                            />
-                          </div>
-                        );
-                      }
-
-                      if (currentLessonPart.videoUrl) {
-                        return (
-                          <video
-                            src={currentLessonPart.videoUrl}
-                            controls
-                            className={`w-full ${ratioClass} bg-black object-contain`}
+                            placeholder="Bo'lim / Modul nomi (masalan: 1-Modul)"
+                            className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
                           />
+                          <input
+                            type="text"
+                            value={activeBuilderPart.title}
+                            onChange={(e) => updateActiveBuilderPart({ title: e.target.value })}
+                            placeholder="Dars sarlavhasi *"
+                            className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            value={activeBuilderPart.durationMin || 15}
+                            onChange={(e) =>
+                              updateActiveBuilderPart({ durationMin: Number(e.target.value) || 15 })
+                            }
+                            placeholder="Davomiyligi (daq)"
+                            className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={activeBuilderPart.videoUrl}
+                            onChange={(e) => updateActiveBuilderPart({ videoUrl: e.target.value })}
+                            placeholder="YouTube yoki MP4 video havolasi..."
+                            className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                          />
+                          <input
+                            ref={videoFileInputRef}
+                            type="file"
+                            accept="video/*"
+                            className="hidden"
+                            onChange={handleVideoFileUpload}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => videoFileInputRef.current?.click()}
+                            className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Video yuklash</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <textarea
+                            rows={2}
+                            value={activeBuilderPart.authorMessage}
+                            onChange={(e) =>
+                              updateActiveBuilderPart({ authorMessage: e.target.value })
+                            }
+                            placeholder="Dars konspekti va ustoz izohi..."
+                            className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                          />
+                          <textarea
+                            rows={2}
+                            value={activeBuilderPart.subtitlesText || ''}
+                            onChange={(e) =>
+                              updateActiveBuilderPart({ subtitlesText: e.target.value })
+                            }
+                            placeholder="Subtitrlar matni (ixtiyoriy)..."
+                            className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        {/* Lesson Downloadable Materials Builder */}
+                        <div className="space-y-2">
+                          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            Yuklab olinadigan materiallar ({activeBuilderPart.materials?.length || 0})
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={newMatTitle}
+                              onChange={(e) => setNewMatTitle(e.target.value)}
+                              placeholder="Material nomi (masalan: PDF Qo'llanma)"
+                              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs flex-1 min-w-[160px]"
+                            />
+                            <input
+                              type="text"
+                              value={newMatUrl}
+                              onChange={(e) => setNewMatUrl(e.target.value)}
+                              placeholder="Havola (https://...)"
+                              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs flex-1 min-w-[180px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!newMatTitle.trim() || !newMatUrl.trim()) return;
+                                const next: CourseMaterialItem = {
+                                  id: `mat_${Date.now()}`,
+                                  title: newMatTitle.trim(),
+                                  url: newMatUrl.trim(),
+                                  type: newMatType,
+                                };
+                                updateActiveBuilderPart({
+                                  materials: [...(activeBuilderPart.materials || []), next],
+                                });
+                                setNewMatTitle('');
+                                setNewMatUrl('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              + Qo&apos;shish
+                            </button>
+                          </div>
+                          {activeBuilderPart.materials?.map((m) => (
+                            <div key={m.id} className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                              <span>
+                                {m.title} — {m.url}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateActiveBuilderPart({
+                                    materials: (activeBuilderPart.materials || []).filter(
+                                      (x) => x.id !== m.id
+                                    ),
+                                  })
+                                }
+                                className="text-rose-600 cursor-pointer"
+                              >
+                                O&apos;chirish
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Inline Questions Builder */}
+                        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            Dars ichki test savollari ({activeBuilderPart.inlineQuestions?.length || 0})
+                          </div>
+                          <input
+                            type="text"
+                            value={newQText}
+                            onChange={(e) => setNewQText(e.target.value)}
+                            placeholder="Savol matni..."
+                            className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {newQOpts.map((opt, oIdx) => (
+                              <div key={oIdx} className="flex items-center gap-2">
+                                <input
+                                  type="radio"
+                                  name="crs_inline_corr"
+                                  checked={newQCorrect === oIdx}
+                                  onChange={() => setNewQCorrect(oIdx)}
+                                  className="accent-indigo-600"
+                                />
+                                <input
+                                  type="text"
+                                  value={opt}
+                                  onChange={(e) =>
+                                    setNewQOpts((p) => p.map((x, i) => (i === oIdx ? e.target.value : x)))
+                                  }
+                                  placeholder={`Variant ${String.fromCharCode(65 + oIdx)}`}
+                                  className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={newQExplanation}
+                              onChange={(e) => setNewQExplanation(e.target.value)}
+                              placeholder="Izoh (ixtiyoriy)"
+                              className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!newQText.trim()) return;
+                                const opts = newQOpts.map((o) => o.trim()).filter(Boolean);
+                                if (opts.length < 2) return;
+                                const q: QuizQuestion = {
+                                  id: `iq_${Date.now()}`,
+                                  text: newQText.trim(),
+                                  options: opts,
+                                  correctOptionIndex: Math.min(newQCorrect, opts.length - 1),
+                                  explanation: newQExplanation.trim(),
+                                  points: 10,
+                                };
+                                updateActiveBuilderPart({
+                                  inlineQuestions: [...(activeBuilderPart.inlineQuestions || []), q],
+                                });
+                                setNewQText('');
+                                setNewQOpts(['', '', '', '']);
+                                setNewQCorrect(0);
+                                setNewQExplanation('');
+                              }}
+                              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              + Savol qo&apos;shish
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={isSavingCourse}
+                      className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {isSavingCourse
+                        ? 'Saqlanmoqda...'
+                        : editingCourseId
+                        ? 'O‘zgarishlarni Saqlash'
+                        : 'Kursni Chop Etish'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* SUBTAB 3: STUDENTS, APPROVALS & CERTIFICATES */}
+              {adminSubTab === 'students' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Kursga yozilish so&apos;rovlari
+                    </h3>
+                    {(() => {
+                      const pendingRows: Array<{ course: CourseItem; uid: string }> = [];
+                      courses.forEach((c) => {
+                        getPendingList(c).forEach((uid) => pendingRows.push({ course: c, uid }));
+                      });
+                      if (pendingRows.length === 0) {
+                        return (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Tasdiqlashni kutayotgan so&apos;rovlar hozircha yo&apos;q.
+                          </p>
                         );
                       }
-
                       return (
-                        <div
-                          className={`w-full ${ratioClass} flex flex-col items-center justify-center p-8 text-center text-slate-400 space-y-2`}
-                        >
-                          <Video className="w-10 h-10 text-sky-400" />
-                          <div className="text-sm font-bold text-white">
-                            {currentLessonPart.title}
-                          </div>
+                        <div className="space-y-2.5">
+                          {pendingRows.map(({ course, uid }) => (
+                            <div
+                              key={`${course.id}_${uid}`}
+                              className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                  {course.title}
+                                </div>
+                                <div className="text-slate-500 font-mono">User ID: {uid}</div>
+                              </div>
+                              <div className="flex gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleApproveEnrollment(course.id, uid, true)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                                >
+                                  Tasdiqlash
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleApproveEnrollment(course.id, uid, false)}
+                                  className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                                >
+                                  Rad etish
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       );
                     })()}
                   </div>
-                </div>
 
-                {/* AUTHOR MESSAGE DIRECTLY BELOW VIDEO */}
-                <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-extrabold text-sky-300 flex items-center gap-2">
-                      <MessageSquare className="w-4 h-4 text-sky-400" />
-                      <span>
-                        Ustoz ({activeCourse.authorName}) Konspekti — {activePartIndex + 1}-qism
-                      </span>
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Kurslar bo&apos;yicha statistika
+                    </h3>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {courses.map((c) => {
+                        const activeLearners = Object.keys(c.progressMap || {}).length;
+                        const completedCount = (c.completedUserIds || []).length;
+                        return (
+                          <div key={c.id} className="py-3 flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                              {c.title}
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                              {activeLearners} faol · {completedCount} bitirgan
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
-                    <span className="text-[11px] font-mono text-slate-400">
-                      {currentLessonPart.title}
-                    </span>
                   </div>
-                  <p className="text-sm text-slate-200 whitespace-pre-line leading-relaxed">
-                    {currentLessonPart.authorMessage ||
-                      "Ushbu video qismni diqqat bilan ko'rib chiqing va pastdagi amaliy test savollarini yeching."}
-                  </p>
-                </div>
-              </div>
-              )}
-
-              {/* ================================================================= */}
-              {/* ATTACHED TEST OR INLINE QUIZ BELOW VIDEO ("istasa pastidan test") */}
-              {/* ================================================================= */}
-              {(linkedTest ||
-                (currentLessonPart.inlineQuestions &&
-                  currentLessonPart.inlineQuestions.length > 0)) && (
-                <div className="p-6 rounded-3xl bg-slate-900/95 border-2 border-emerald-500/40 space-y-5 shadow-xl">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
-                    <div>
-                      <div className="text-xs font-extrabold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-                        <FileCheck2 className="w-4 h-4" />
-                        <span>Darsga Biriktirilgan Amaliy Test</span>
-                      </div>
-                      <h3 className="text-lg font-extrabold text-white mt-0.5">
-                        {linkedTest
-                          ? `#${linkedTest.id} · ${linkedTest.title}`
-                          : `${currentLessonPart.title} — Mavzu Yuzasidan Savollar`}
-                      </h3>
-                    </div>
-
-                    {linkedTest && (
-                      <button
-                        type="button"
-                        onClick={() => onSelectTest(linkedTest)}
-                        className="py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs sm:text-sm font-extrabold text-white flex items-center gap-2 shadow-lg shadow-emerald-600/20 shrink-0"
-                      >
-                        <Maximize2 className="w-4 h-4" />
-                        <span>
-                          To'liq Testni Yechish ({linkedTest.questions.length} savol ·{' '}
-                          {linkedTest.totalPoints} ball)
-                        </span>
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Render Inline Questions right below the video */}
-                  {currentLessonPart.inlineQuestions &&
-                    currentLessonPart.inlineQuestions.length > 0 && (
-                      <div className="space-y-4">
-                        {currentLessonPart.inlineQuestions.map((q, qIdx) => {
-                          const chosen = inlineAnswers[q.id];
-                          const answered = chosen !== undefined;
-
-                          return (
-                            <div
-                              key={`inline_q_${q.id || 'q'}_${qIdx}`}
-                              className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3"
-                            >
-                              <div className="text-sm font-bold text-white flex items-start gap-2">
-                                <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-xs">
-                                  #{qIdx + 1}
-                                </span>
-                                <span>{q.text}</span>
-                              </div>
-
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                {q.options.map((opt, oIdx) => {
-                                  const isThisChosen = chosen === oIdx;
-                                  const isCorrect = oIdx === q.correctOptionIndex;
-
-                                  let style =
-                                    'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200';
-                                  if (answered) {
-                                    if (isCorrect) {
-                                      style =
-                                        'bg-emerald-950/70 border-emerald-500 text-emerald-200 font-bold';
-                                    } else if (isThisChosen) {
-                                      style =
-                                        'bg-rose-950/70 border-rose-500 text-rose-200';
-                                    }
-                                  }
-
-                                  return (
-                                    <button
-                                      key={`crs_iq_${q.id || qIdx}_opt_${oIdx}`}
-                                      type="button"
-                                      onClick={() => {
-                                        playKitestSound(
-                                          oIdx === q.correctOptionIndex
-                                            ? 'success'
-                                            : 'warning',
-                                          soundEnabled
-                                        );
-                                        setInlineAnswers((prev) => ({
-                                          ...prev,
-                                          [q.id]: oIdx,
-                                        }));
-                                      }}
-                                      className={`p-3 rounded-xl border text-left text-xs transition-all flex items-center justify-between gap-2 ${style}`}
-                                    >
-                                      <span>
-                                        <strong className="font-mono mr-1.5">
-                                          {String.fromCharCode(65 + oIdx)}.
-                                        </strong>
-                                        {opt}
-                                      </span>
-                                      {answered && isCorrect && (
-                                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                                      )}
-                                      {answered && isThisChosen && !isCorrect && (
-                                        <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-
-                              {answered && q.explanation && (
-                                <div className="p-3 rounded-xl bg-sky-950/40 border border-sky-500/30 text-xs text-sky-200 flex items-start gap-2">
-                                  <HelpCircle className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                                  <span>{q.explanation}</span>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-
-                        {/* INLINE COURSE QUIZ GRADING & % PROGRESS BAR ("pastida testi bo'ladi. Keyin ball beriladi va % ko'tariladi") */}
-                        {(() => {
-                          const qs = currentLessonPart.inlineQuestions || [];
-                          const totalQ = qs.length;
-                          const correctQ = qs.filter(
-                            (q) => inlineAnswers[q.id] === q.correctOptionIndex
-                          ).length;
-                          const livePct =
-                            totalQ > 0 ? Math.round((correctQ / totalQ) * 100) : 0;
-
-                          return (
-                            <div className="p-4 rounded-2xl bg-slate-950 border border-emerald-500/40 space-y-3">
-                              <div className="flex flex-wrap items-center justify-between gap-3">
-                                <div className="space-y-0.5">
-                                  <div className="text-xs font-extrabold text-emerald-300">
-                                    📊 Kurs Testi Natijasi va O'zlashtirish Foizi: {livePct}%
-                                  </div>
-                                  <div className="text-[11px] text-slate-400 font-mono">
-                                    To'g'ri javoblar: {correctQ} / {totalQ} ta savol
-                                  </div>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  disabled={isSubmittingQuiz}
-                                  onClick={async () => {
-                                    if (!currentUser) {
-                                      onRequireLogin();
-                                      return;
-                                    }
-                                    setIsSubmittingQuiz(true);
-                                    try {
-                                      const res = await fetch(
-                                        `/api/courses/${activeCourse.id}/complete-quiz`,
-                                        {
-                                          method: 'POST',
-                                          headers: {
-                                            'Content-Type': 'application/json',
-                                          },
-                                          body: JSON.stringify({
-                                            userId: currentUser.id,
-                                            partId: currentLessonPart.id,
-                                            correctCount: correctQ,
-                                            totalQuestions: totalQ,
-                                          }),
-                                        }
-                                      );
-                                      const data = await res.json();
-                                      if (res.ok && data.success) {
-                                        playKitestSound('victory', soundEnabled);
-                                        setQuizResultBanner({
-                                          earnedPoints: data.earnedPoints,
-                                          earnedCoins: data.earnedCoins,
-                                          earnedStars: data.earnedStars,
-                                          percentage: data.percentage,
-                                          multiplier: data.multiplier || 1,
-                                        });
-                                        if (data.user && onUpdateUser) {
-                                          onUpdateUser(data.user);
-                                        }
-                                        await onRefreshState();
-                                      }
-                                    } catch {
-                                    } finally {
-                                      setIsSubmittingQuiz(false);
-                                    }
-                                  }}
-                                  className="py-2.5 px-5 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg"
-                                >
-                                  <CheckCircle2 className="w-4 h-4" />
-                                  <span>
-                                    {isSubmittingQuiz
-                                      ? 'Baholanmoqda...'
-                                      : '✅ Testni Baholash va Ball / Yulduz / % Olish'}
-                                  </span>
-                                </button>
-                              </div>
-
-                              <div className="w-full h-2.5 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
-                                <div
-                                  style={{ width: `${livePct}%` }}
-                                  className="h-full bg-gradient-to-r from-emerald-400 via-sky-400 to-amber-400 transition-all duration-500"
-                                />
-                              </div>
-
-                              {quizResultBanner && (
-                                <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-400/50 text-xs text-emerald-200 font-bold flex flex-wrap items-center justify-between gap-2">
-                                  <span>
-                                    🎉 Dars testi yakunlandi ({quizResultBanner.percentage}%):{' '}
-                                    +{quizResultBanner.earnedPoints} Ball ({quizResultBanner.multiplier}x) · +{quizResultBanner.earnedCoins} Coins · +{quizResultBanner.earnedStars} Yulduz qo'shildi!
-                                  </span>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    )}
                 </div>
               )}
-
-              {/* Discussion / Messages below Lesson */}
-              <div className="p-5 sm:p-6 rounded-3xl bg-slate-900/90 border border-slate-800 space-y-4">
-                <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-sky-400" />
-                  <span>
-                    Dars Ostidagi Xabarlar va Savol-Javoblar ({activeCourse.comments.length})
-                  </span>
-                </h3>
-
-                <form onSubmit={handlePostComment} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={commentText}
-                    onChange={(e) => setCommentText(e.target.value)}
-                    placeholder="Video dars bo'yicha xabar, izoh yoki savol qoldiring..."
-                    className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isPostingComment || !commentText.trim()}
-                    className="py-2.5 px-5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-extrabold text-white flex items-center gap-1.5"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Joylashtirish</span>
-                  </button>
-                </form>
-
-                {activeCourse.comments.length > 0 && (
-                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                    {activeCourse.comments.map((c, cIdx) => (
-                      <div
-                        key={`course_comment_${c.id || 'c'}_${cIdx}`}
-                        className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-start gap-3"
-                      >
-                        {c.userAvatarUrl ? (
-                          <img
-                            src={c.userAvatarUrl}
-                            alt={c.userName}
-                            className="w-8 h-8 rounded-lg object-cover border border-sky-500/40 shrink-0"
-                          />
-                        ) : (
-                          <div className="w-8 h-8 rounded-lg bg-sky-600/30 border border-sky-500/40 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
-                            {c.userName.charAt(0).toUpperCase()}
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className="font-bold text-white">{c.userName}</span>
-                            <span className="font-mono text-slate-400">@{c.username}</span>
-                            {(c.userRole === 'creator' || c.userRole === 'admin') && (
-                              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">
-                                USTOZ
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-200 mt-1">{c.text}</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            </>
           )}
         </div>
       )}

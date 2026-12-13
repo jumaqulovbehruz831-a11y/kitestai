@@ -91,9 +91,30 @@ import { aiProjects as sqlAiProjects, quizUserStats as sqlQuizUserStats } from "
 dotenv.config();
 
 const app = express();
+app.set("trust proxy", 1);
 const httpServer = http.createServer(app);
 const PORT = 3000;
 export const ADMIN_EMAIL = "jumaqulovbehruz831@gmail.com";
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+  }
+  res.setHeader("Access-Control-Allow-Credentials", "true");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, x-kitest-session, x-admin-session, x-kitest-user-id, x-kitest-user-email, x-github-token"
+  );
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
+  next();
+});
 
 app.use(express.json({ limit: "35mb" }));
 
@@ -508,12 +529,17 @@ export type VideoSizePreset = "sm" | "md" | "lg" | "full" | "custom";
 export interface StoredCourseLessonPart {
   id: string;
   partNumber: number;
+  moduleTitle?: string;
   title: string;
+  durationMin?: number;
   videoUrl: string;
   videoSizePreset: VideoSizePreset;
   customWidthPx?: number;
   aspectRatio?: "16:9" | "4:3" | "21:9" | "9:16";
   authorMessage: string;
+  subtitlesText?: string;
+  materials?: Array<{ id: string; title: string; url: string; type?: string }>;
+  isPreviewFree?: boolean;
   attachedTestId?: string;
   inlineQuestions?: QuizQuestion[];
 }
@@ -530,20 +556,39 @@ export interface StoredCourseComment {
   createdAt: string;
 }
 
+export interface StoredCourseUserProgress {
+  completedLessonIds: string[];
+  lastLessonId?: string;
+  lastPositionSec?: number;
+  percent?: number;
+  updatedAt?: string;
+  certificateSerial?: string;
+}
+
 export interface StoredCourse {
   id: string;
   title: string;
   subject: string;
+  category?: string;
+  level?: string;
+  durationLabel?: string;
   description: string;
+  coverImageUrl?: string;
   authorId: string;
   authorName: string;
   authorEmail: string;
   authorAvatarUrl?: string;
+  instructorBio?: string;
+  rating?: number;
+  isFeatured?: boolean;
+  certificateEnabled?: boolean;
   lessons: StoredCourseLessonPart[];
   attachedTestId?: string;
   requiresApproval?: boolean;
   enrolledUserIds?: string[];
   pendingEnrollmentUserIds?: string[];
+  completedUserIds?: string[];
+  progressMap?: Record<string, StoredCourseUserProgress>;
   comments: StoredCourseComment[];
   viewsCount: number;
   createdAt: string;
@@ -9402,7 +9447,14 @@ app.post("/api/courses", (req, res) => {
   const {
     title,
     subject,
+    category,
+    level,
+    durationLabel,
     description,
+    coverImageUrl,
+    instructorBio,
+    isFeatured,
+    certificateEnabled,
     lessons,
     attachedTestId,
     requiresApproval,
@@ -9419,7 +9471,9 @@ app.post("/api/courses", (req, res) => {
   const sanitizedLessons: StoredCourseLessonPart[] = lessons.map((part: any, idx: number) => ({
     id: part.id || `part_${Date.now()}_${idx + 1}`,
     partNumber: idx + 1,
+    moduleTitle: part.moduleTitle ? String(part.moduleTitle).trim() : undefined,
     title: part.title && String(part.title).trim() ? String(part.title).trim() : `${idx + 1}-qism`,
+    durationMin: part.durationMin ? Math.max(1, Number(part.durationMin)) : undefined,
     videoUrl: String(part.videoUrl || "").trim(),
     videoSizePreset: (["sm", "md", "lg", "full", "custom"].includes(part.videoSizePreset)
       ? part.videoSizePreset
@@ -9429,6 +9483,18 @@ app.post("/api/courses", (req, res) => {
       ? part.aspectRatio
       : "16:9") as "16:9" | "4:3" | "21:9" | "9:16",
     authorMessage: String(part.authorMessage || "").trim(),
+    subtitlesText: part.subtitlesText ? String(part.subtitlesText).trim() : undefined,
+    materials: Array.isArray(part.materials)
+      ? part.materials
+          .filter((m: any) => m && m.title && m.url)
+          .map((m: any, mIdx: number) => ({
+            id: m.id || `mat_${Date.now()}_${mIdx}`,
+            title: String(m.title).trim(),
+            url: String(m.url).trim(),
+            type: m.type ? String(m.type) : "link",
+          }))
+      : undefined,
+    isPreviewFree: part.isPreviewFree !== undefined ? Boolean(part.isPreviewFree) : idx === 0,
     attachedTestId: part.attachedTestId ? String(part.attachedTestId).trim() : undefined,
     inlineQuestions: Array.isArray(part.inlineQuestions) ? part.inlineQuestions : undefined,
   }));
@@ -9437,16 +9503,26 @@ app.post("/api/courses", (req, res) => {
     id: `crs_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
     title: String(title).trim(),
     subject: subject && String(subject).trim() ? String(subject).trim() : "Umumiy fanlar",
+    category: category ? String(category).trim() : undefined,
+    level: level ? String(level).trim() : "O'rta",
+    durationLabel: durationLabel ? String(durationLabel).trim() : undefined,
     description: description ? String(description).trim() : "",
+    coverImageUrl: coverImageUrl ? String(coverImageUrl).trim() : undefined,
     authorId: creator?.id || "admin",
     authorName: creator?.name || "KITEST Ustoz",
     authorEmail: creator?.email || ADMIN_EMAIL,
     authorAvatarUrl: creator?.avatarUrl || undefined,
+    instructorBio: instructorBio ? String(instructorBio).trim() : undefined,
+    rating: 4.9,
+    isFeatured: Boolean(isFeatured),
+    certificateEnabled: certificateEnabled !== false,
     lessons: sanitizedLessons,
     attachedTestId: attachedTestId ? String(attachedTestId).trim() : undefined,
     requiresApproval: Boolean(requiresApproval),
     enrolledUserIds: creator?.id ? [creator.id] : [],
     pendingEnrollmentUserIds: [],
+    completedUserIds: [],
+    progressMap: {},
     comments: [],
     viewsCount: 1,
     createdAt: new Date().toISOString(),
@@ -9455,6 +9531,7 @@ app.post("/api/courses", (req, res) => {
   db.courses.unshift(newCourse);
   void upsertVideoCourseToSql(newCourse);
   saveDb(true);
+  broadcastWs({ type: "courses:updated", courses: db.courses });
 
   res.status(201).json({
     success: true,
@@ -9473,10 +9550,31 @@ app.put("/api/courses/:id", (req, res) => {
     return res.status(404).json({ error: "Kurs topilmadi!" });
   }
 
-  const { title, subject, description, lessons, attachedTestId, requiresApproval } = req.body;
+  const {
+    title,
+    subject,
+    category,
+    level,
+    durationLabel,
+    description,
+    coverImageUrl,
+    instructorBio,
+    isFeatured,
+    certificateEnabled,
+    lessons,
+    attachedTestId,
+    requiresApproval,
+  } = req.body;
   if (title !== undefined && String(title).trim()) course.title = String(title).trim();
   if (subject !== undefined && String(subject).trim()) course.subject = String(subject).trim();
+  if (category !== undefined) course.category = category ? String(category).trim() : undefined;
+  if (level !== undefined) course.level = level ? String(level).trim() : undefined;
+  if (durationLabel !== undefined) course.durationLabel = durationLabel ? String(durationLabel).trim() : undefined;
   if (description !== undefined) course.description = String(description).trim();
+  if (coverImageUrl !== undefined) course.coverImageUrl = coverImageUrl ? String(coverImageUrl).trim() : undefined;
+  if (instructorBio !== undefined) course.instructorBio = instructorBio ? String(instructorBio).trim() : undefined;
+  if (isFeatured !== undefined) course.isFeatured = Boolean(isFeatured);
+  if (certificateEnabled !== undefined) course.certificateEnabled = Boolean(certificateEnabled);
   if (requiresApproval !== undefined) course.requiresApproval = Boolean(requiresApproval);
   if (attachedTestId !== undefined) {
     course.attachedTestId = attachedTestId ? String(attachedTestId).trim() : undefined;
@@ -9486,7 +9584,9 @@ app.put("/api/courses/:id", (req, res) => {
     course.lessons = lessons.map((part: any, idx: number) => ({
       id: part.id || `part_${Date.now()}_${idx + 1}`,
       partNumber: idx + 1,
+      moduleTitle: part.moduleTitle ? String(part.moduleTitle).trim() : undefined,
       title: part.title && String(part.title).trim() ? String(part.title).trim() : `${idx + 1}-qism`,
+      durationMin: part.durationMin ? Math.max(1, Number(part.durationMin)) : undefined,
       videoUrl: String(part.videoUrl || "").trim(),
       videoSizePreset: (["sm", "md", "lg", "full", "custom"].includes(part.videoSizePreset)
         ? part.videoSizePreset
@@ -9496,6 +9596,18 @@ app.put("/api/courses/:id", (req, res) => {
         ? part.aspectRatio
         : "16:9") as "16:9" | "4:3" | "21:9" | "9:16",
       authorMessage: String(part.authorMessage || "").trim(),
+      subtitlesText: part.subtitlesText ? String(part.subtitlesText).trim() : undefined,
+      materials: Array.isArray(part.materials)
+        ? part.materials
+            .filter((m: any) => m && m.title && m.url)
+            .map((m: any, mIdx: number) => ({
+              id: m.id || `mat_${Date.now()}_${mIdx}`,
+              title: String(m.title).trim(),
+              url: String(m.url).trim(),
+              type: m.type ? String(m.type) : "link",
+            }))
+        : undefined,
+      isPreviewFree: part.isPreviewFree !== undefined ? Boolean(part.isPreviewFree) : idx === 0,
       attachedTestId: part.attachedTestId ? String(part.attachedTestId).trim() : undefined,
       inlineQuestions: Array.isArray(part.inlineQuestions) ? part.inlineQuestions : undefined,
     }));
@@ -9503,6 +9615,7 @@ app.put("/api/courses/:id", (req, res) => {
 
   void upsertVideoCourseToSql(course);
   saveDb(true);
+  broadcastWs({ type: "courses:updated", courses: db.courses });
   res.json({ success: true, course, courses: db.courses });
 });
 
@@ -9514,6 +9627,7 @@ app.delete("/api/courses/:id", (req, res) => {
   db.courses = db.courses.filter((c) => c.id !== id);
   void deleteVideoCourseFromSql(id);
   saveDb(true);
+  broadcastWs({ type: "courses:updated", courses: db.courses });
 
   res.json({ success: true, courses: db.courses });
 });
@@ -9721,6 +9835,204 @@ app.post("/api/courses/:id/request-join", (req, res) => {
         ? "Siz ushbu video kurs testini avval yakunlagansiz (100%)."
         : `Tabriklaymiz! Kurs testi yakunlandi: +${addedPoints} Ball (${multiplier}x ko'paytirgich), +${addedCoins} Coins 🪙 va +${addedStars} Yulduz ⭐ berildi!`,
     });
+  });
+
+  app.post("/api/courses/:id/progress", (req, res) => {
+    const { id } = req.params;
+    const { userId, lessonId, completed, lastPositionSec } = req.body || {};
+    const course = db.courses.find((c) => c.id === id);
+    if (!course || !userId) {
+      return res.status(404).json({ error: "Kurs yoki foydalanuvchi topilmadi!" });
+    }
+    if (!course.progressMap) course.progressMap = {};
+    const uid = String(userId);
+    const prev = course.progressMap[uid] || {
+      completedLessonIds: [],
+      lastLessonId: lessonId ? String(lessonId) : course.lessons[0]?.id,
+      lastPositionSec: 0,
+      percent: 0,
+    };
+
+    const completedSet = new Set<string>(Array.isArray(prev.completedLessonIds) ? prev.completedLessonIds : []);
+    if (lessonId) {
+      if (completed === true) completedSet.add(String(lessonId));
+      else if (completed === false) completedSet.delete(String(lessonId));
+    }
+    const totalLessons = Math.max(1, course.lessons.length);
+    const completedIds = Array.from(completedSet);
+    const percent = Math.min(100, Math.round((completedIds.length / totalLessons) * 100));
+
+    course.progressMap[uid] = {
+      ...prev,
+      completedLessonIds: completedIds,
+      lastLessonId: lessonId ? String(lessonId) : prev.lastLessonId,
+      lastPositionSec:
+        typeof lastPositionSec === "number" && lastPositionSec >= 0
+          ? Math.round(lastPositionSec)
+          : prev.lastPositionSec || 0,
+      percent,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (percent >= 100) {
+      if (!Array.isArray(course.completedUserIds)) course.completedUserIds = [];
+      if (!course.completedUserIds.includes(uid)) {
+        course.completedUserIds.push(uid);
+      }
+    }
+
+    if (!Array.isArray(course.enrolledUserIds)) course.enrolledUserIds = [];
+    if (!course.requiresApproval && !course.enrolledUserIds.includes(uid)) {
+      course.enrolledUserIds.push(uid);
+    }
+
+    saveDb();
+    res.json({
+      success: true,
+      progress: course.progressMap[uid],
+      course,
+      courses: db.courses,
+    });
+  });
+
+  app.post("/api/courses/:id/claim-certificate", (req, res) => {
+    const { id } = req.params;
+    const { userId } = req.body || {};
+    const course = db.courses.find((c) => c.id === id);
+    const user = db.users.find((u) => u.id === String(userId || ""));
+    if (!course || !user) {
+      return res.status(404).json({ error: "Kurs yoki foydalanuvchi topilmadi!" });
+    }
+    const prog = course.progressMap?.[user.id];
+    const total = Math.max(1, course.lessons.length);
+    const doneCount = prog?.completedLessonIds?.length || 0;
+    const percent = Math.max(
+      Number(prog?.percent || 0),
+      Math.round((doneCount / total) * 100),
+      (course.completedUserIds || []).includes(user.id) ? 100 : 0
+    );
+    if (percent < 80) {
+      return res.status(400).json({
+        error: `Sertifikat olish uchun kursning kamida 80% qismini tugating (hozir: ${percent}%).`,
+      });
+    }
+    if (!Array.isArray(user.purchasedCertificates)) user.purchasedCertificates = [];
+    const existing = user.purchasedCertificates.find(
+      (c: any) => c.storeCertificateId === `course_cert_${course.id}`
+    );
+    if (existing) {
+      return res.json({
+        success: true,
+        alreadyIssued: true,
+        certificate: existing,
+        user: sanitizeUser(user),
+      });
+    }
+
+    const serialNumber = `KVA-${course.id.slice(-4).toUpperCase()}-${Date.now().toString().slice(-6)}`;
+    const certRecord = {
+      id: `cert_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: user.id,
+      userName: user.name,
+      username: user.username,
+      storeCertificateId: `course_cert_${course.id}`,
+      title: `${course.title} — Bitiruv Sertifikati`,
+      subject: course.subject,
+      description: `${course.authorName} ustoz kursi (${course.lessons.length} ta dars) muvaffaqiyatli yakunlandi.`,
+      costPoints: 0,
+      imageUrl: course.coverImageUrl || "",
+      serialNumber,
+      purchasedAt: new Date().toISOString(),
+      acquiredVia: "perfect_100" as const,
+      region: user.region,
+      district: user.district,
+      institution: user.institution,
+    };
+    user.purchasedCertificates.unshift(certRecord);
+    if (!course.progressMap) course.progressMap = {};
+    course.progressMap[user.id] = {
+      ...(course.progressMap[user.id] || { completedLessonIds: [] }),
+      percent: 100,
+      certificateSerial: serialNumber,
+      updatedAt: new Date().toISOString(),
+    };
+    void upsertUserSnapshotToSql(user);
+    void upsertVideoCourseToSql(course);
+    saveDb(true);
+    res.json({
+      success: true,
+      certificate: certRecord,
+      course,
+      courses: db.courses,
+      user: sanitizeUser(user),
+      users: db.users.map(sanitizeUser),
+    });
+  });
+
+  app.post("/api/courses/:id/ai-tutor", async (req, res) => {
+    const { id } = req.params;
+    const { lessonId, mode = "ask", question = "" } = req.body || {};
+    const course = db.courses.find((c) => c.id === id);
+    if (!course) {
+      return res.status(404).json({ error: "Kurs topilmadi!" });
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({ error: "AI kalit sozlanmagan." });
+    }
+    const lesson =
+      course.lessons.find((l) => l.id === String(lessonId || "")) || course.lessons[0];
+    const lessonCtx = lesson
+      ? `Kurs: "${course.title}" (${course.subject})\nDars ${lesson.partNumber}: "${lesson.title}"\nIzoh/Konspekt: ${lesson.authorMessage || course.description}\nSubtitrlar: ${lesson.subtitlesText || "Yo'q"}`
+      : `Kurs: "${course.title}" (${course.subject})\nTavsif: ${course.description}`;
+
+    try {
+      if (mode === "quiz") {
+        const resp = await callGeminiAi(ai, {
+          preferredModel: "gemini-3.5-flash-lite",
+          timeoutMs: 45_000,
+          contents: `Quyidagi video dars mavzusi bo'yicha 4 ta sifatli o'quvchi bilimini tekshiruvchi test savoli tuz (O'zbek tilida):\n${lessonCtx}`,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  text: { type: Type.STRING },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  correctOptionIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                },
+                required: ["text", "options", "correctOptionIndex", "explanation"],
+              },
+            },
+          },
+        });
+        const quizList = JSON.parse(String(resp?.text || "[]"));
+        return res.json({ success: true, mode: "quiz", questions: Array.isArray(quizList) ? quizList : [] });
+      }
+
+      const promptByMode =
+        mode === "summary"
+          ? `Quyidagi video dars bo'yicha aniq, tuzilgan, esda qolarli Markdown KONSPEKT yarat (asosiy g'oyalar, formulalar/kod misollar, xulosa):\n\n${lessonCtx}`
+          : mode === "explain"
+          ? `Quyidagi video dars mavzusini boshlovchi o'quvchi ham 100% tushunadigan qilib hayotiy misollar bilan sodda tilda izohlab ber:\n\n${lessonCtx}\n\nFoydalanuvchi aniqlashtirgan joy: ${question || "asosiy tushuncha"}`
+          : `Sen Video Academy AI Ustozisan. Quyidagi dars bo'yicha o'quvchining savoliga aniq va foydali javob ber:\n\n${lessonCtx}\n\nSavol: ${question || "Shu dars haqida tushuntirib bering."}`;
+
+      const resp = await callGeminiAi(ai, {
+        preferredModel: "gemini-3.5-flash-lite",
+        timeoutMs: 45_000,
+        contents: promptByMode,
+      });
+      return res.json({
+        success: true,
+        mode,
+        answer: String(resp?.text || "Javob tayyorlandi."),
+      });
+    } catch (err: any) {
+      return res.status(502).json({ error: extractReadableGeminiError(err) });
+    }
   });
 
 // ==========================================
@@ -11613,118 +11925,6 @@ app.use(
     getAppUsers: () => db.users,
     getAppTests: () => db.tests,
     saveCustomTestToDb: saveCustomQuizAsPlatformTest,
-    editPlatformTestInDb: async (editPayload) => {
-      const targetId = String(editPayload.testId || "").trim();
-      const test = db.tests.find(
-        (t) => t.id === targetId || String(t.numericId) === targetId
-      );
-      if (!test) return { ok: false, error: "Test topilmadi!" };
-
-      const actorEmail = String(editPayload.actorEmail || "").trim().toLowerCase();
-      const actorId = String(editPayload.actorId || "").trim();
-      const isGlobalAdmin =
-        Boolean(editPayload.isAdmin) || actorEmail === ADMIN_EMAIL.toLowerCase();
-      const isOwner =
-        (actorId && (test as any).authorId && String((test as any).authorId) === actorId) ||
-        (actorEmail && test.authorEmail && test.authorEmail.trim().toLowerCase() === actorEmail);
-
-      if (!isGlobalAdmin && !isOwner) {
-        return {
-          ok: false,
-          forbidden: true,
-          error: "Faqat shu testni yaratgan muallif yoki admin uni tahrirlashi mumkin!",
-        };
-      }
-
-      if (editPayload.title && String(editPayload.title).trim()) {
-        test.title = String(editPayload.title).trim();
-      }
-      if (editPayload.subject && String(editPayload.subject).trim()) {
-        test.subject = String(editPayload.subject).trim();
-      }
-      if (editPayload.difficulty) {
-        test.difficulty = editPayload.difficulty;
-      }
-      if (editPayload.description !== undefined) {
-        test.description = String(editPayload.description).trim();
-      }
-      if (editPayload.durationMinutes !== undefined) {
-        test.durationMinutes = Math.max(1, Number(editPayload.durationMinutes) || test.durationMinutes);
-      }
-      if (Array.isArray(editPayload.questions) && editPayload.questions.length > 0) {
-        test.questions = editPayload.questions.map((q: any, idx: number) => ({
-          id: q.id || `q_ai_edit_${Date.now()}_${idx + 1}`,
-          text: String(q.text || "").trim(),
-          codeSnippet: q.codeSnippet ? String(q.codeSnippet).trim() : undefined,
-          imageUrl: q.imageUrl ? String(q.imageUrl).trim() : undefined,
-          options: Array.isArray(q.options) && q.options.length >= 2
-            ? q.options.map((o: any) => String(o).trim()).filter(Boolean)
-            : ["Variant A", "Variant B", "Variant C", "Variant D"],
-          correctOptionIndex: Math.max(0, Number(q.correctOptionIndex ?? q.correctIndex ?? 0)),
-          explanation: q.explanation ? String(q.explanation).trim() : undefined,
-          points: Math.max(1, Number(q.points) || 10),
-        }));
-        test.totalPoints = test.questions.reduce((acc, q) => acc + q.points, 0);
-      }
-      (test as any).updatedAt = new Date().toISOString();
-      await upsertPlatformTestToSql(test);
-      saveDb(true);
-      await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
-      broadcastWs({ type: "tests:updated", tests: db.tests });
-      return { ok: true, test };
-    },
-    saveCourseToDb: (courseData) => {
-      const author = db.users.find((u) => u.id === String(courseData.authorId || ""));
-      const sanitizedLessons: StoredCourseLessonPart[] = (Array.isArray(courseData.lessons) ? courseData.lessons : []).map(
-        (part: any, idx: number) => ({
-          id: part.id || `part_${Date.now()}_${idx + 1}`,
-          partNumber: idx + 1,
-          title: part.title && String(part.title).trim() ? String(part.title).trim() : `${idx + 1}-qism`,
-          videoUrl: String(part.videoUrl || "").trim(),
-          videoSizePreset: "lg" as VideoSizePreset,
-          customWidthPx: 920,
-          aspectRatio: "16:9",
-          authorMessage: String(part.authorMessage || "").trim(),
-          attachedTestId: part.attachedTestId ? String(part.attachedTestId).trim() : undefined,
-          inlineQuestions: Array.isArray(part.inlineQuestions)
-            ? part.inlineQuestions.map((q: any, qIdx: number) => ({
-                id: q.id || `inline_ai_${Date.now()}_${idx}_${qIdx}`,
-                text: String(q.text || "").trim(),
-                options: Array.isArray(q.options) ? q.options.map(String) : [],
-                correctOptionIndex: Math.max(0, Number(q.correctOptionIndex ?? q.correctIndex ?? 0)),
-                explanation: q.explanation ? String(q.explanation).trim() : undefined,
-                points: Math.max(1, Number(q.points) || 10),
-              }))
-            : undefined,
-        })
-      );
-      const newCourse: StoredCourse = {
-        id: `crs_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        title: String(courseData.title || "KITEST Video Kurs").trim(),
-        subject: String(courseData.subject || "Umumiy fanlar").trim(),
-        description: String(courseData.description || "").trim(),
-        authorId: author?.id || String(courseData.authorId || "admin"),
-        authorName: author?.name || String(courseData.authorName || "KITESTAI Ustoz"),
-        authorEmail: author?.email || String(courseData.authorEmail || ADMIN_EMAIL),
-        authorAvatarUrl: author?.avatarUrl || undefined,
-        lessons: sanitizedLessons,
-        attachedTestId: courseData.attachedTestId ? String(courseData.attachedTestId).trim() : undefined,
-        comments: [],
-        viewsCount: 1,
-        createdAt: new Date().toISOString(),
-      };
-      db.courses.unshift(newCourse);
-      void upsertVideoCourseToSql(newCourse);
-      saveDb(true);
-      broadcastWs({ type: "courses:updated", courses: db.courses });
-      createPlatformNotification({
-        title: `🎬 Yangi Video Kurs: ${newCourse.title}`,
-        text: `${newCourse.authorName} (${newCourse.lessons.length} qism) yangi video kurs joyladi!`,
-        icon: "🎬",
-        tab: "courses",
-      });
-      return newCourse;
-    },
     deleteCustomTestFromDb: deleteCustomQuizPlatformTest,
     awardUserQuizBonus: awardUserQuizBonusToDb,
     createNotification: createPlatformNotification,
@@ -12114,6 +12314,132 @@ app.use(
     verifyAdminSession: (req) => isValidAdminSession(req),
     adminEmail: ADMIN_EMAIL,
     saveCustomTestToDb: saveCustomQuizAsPlatformTest,
+    editPlatformTestInDb: async (editPayload) => {
+      const targetId = String(editPayload.testId || "").trim();
+      const test = db.tests.find(
+        (t) => t.id === targetId || String(t.numericId) === targetId
+      );
+      if (!test) return { ok: false, error: "Test topilmadi!" };
+
+      const actorEmail = String(editPayload.actorEmail || "").trim().toLowerCase();
+      const actorId = String(editPayload.actorId || "").trim();
+      const isGlobalAdmin =
+        Boolean(editPayload.isAdmin) || actorEmail === ADMIN_EMAIL.toLowerCase();
+      const isOwner =
+        (actorId && (test as any).authorId && String((test as any).authorId) === actorId) ||
+        (actorEmail && test.authorEmail && test.authorEmail.trim().toLowerCase() === actorEmail);
+
+      if (!isGlobalAdmin && !isOwner) {
+        return {
+          ok: false,
+          forbidden: true,
+          error: "Faqat shu testni yaratgan muallif yoki admin uni tahrirlashi mumkin!",
+        };
+      }
+
+      if (editPayload.title && String(editPayload.title).trim()) {
+        test.title = String(editPayload.title).trim();
+      }
+      if (editPayload.subject && String(editPayload.subject).trim()) {
+        test.subject = String(editPayload.subject).trim();
+      }
+      if (editPayload.difficulty) {
+        const diffRaw = String(editPayload.difficulty).trim().toLowerCase();
+        if (diffRaw.includes('oson')) test.difficulty = 'Oson';
+        else if (diffRaw.includes('qiyin')) test.difficulty = 'Qiyin';
+        else if (diffRaw.includes('olimpiada')) test.difficulty = 'Olimpiada';
+        else test.difficulty = "O'rta";
+      }
+      if (editPayload.description !== undefined) {
+        test.description = String(editPayload.description).trim();
+      }
+      if (editPayload.durationMinutes !== undefined) {
+        test.durationMinutes = Math.max(1, Number(editPayload.durationMinutes) || test.durationMinutes);
+      }
+      if (Array.isArray(editPayload.questions) && editPayload.questions.length > 0) {
+        test.questions = editPayload.questions.map((q: any, idx: number) => ({
+          id: q.id || `q_ai_edit_${Date.now()}_${idx + 1}`,
+          text: String(q.text || "").trim(),
+          codeSnippet: q.codeSnippet ? String(q.codeSnippet).trim() : undefined,
+          imageUrl: q.imageUrl ? String(q.imageUrl).trim() : undefined,
+          options:
+            Array.isArray(q.options) && q.options.length >= 2
+              ? q.options.map((o: any) => String(o).trim()).filter(Boolean)
+              : ["Variant A", "Variant B", "Variant C", "Variant D"],
+          correctOptionIndex: Math.max(0, Number(q.correctOptionIndex ?? q.correctIndex ?? 0)),
+          explanation: q.explanation ? String(q.explanation).trim() : undefined,
+          points: Math.max(1, Number(q.points) || 10),
+        }));
+        test.totalPoints = test.questions.reduce((acc, q) => acc + q.points, 0);
+      }
+      (test as any).updatedAt = new Date().toISOString();
+      await upsertPlatformTestToSql(test);
+      saveDb(true);
+      await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
+      broadcastWs({ type: "tests:updated", tests: db.tests });
+      return { ok: true, test };
+    },
+    saveCourseToDb: (courseData) => {
+      const author = db.users.find((u) => u.id === String(courseData.authorId || ""));
+      const sanitizedLessons: StoredCourseLessonPart[] = (Array.isArray(courseData.lessons)
+        ? courseData.lessons
+        : []
+      ).map((part: any, idx: number) => ({
+        id: part.id || `part_${Date.now()}_${idx + 1}`,
+        partNumber: idx + 1,
+        moduleTitle: part.moduleTitle ? String(part.moduleTitle).trim() : "Asosiy modul",
+        title: part.title && String(part.title).trim() ? String(part.title).trim() : `${idx + 1}-qism`,
+        durationMin: part.durationMin ? Math.max(1, Number(part.durationMin)) : 12,
+        videoUrl: String(part.videoUrl || "").trim(),
+        videoSizePreset: "lg" as VideoSizePreset,
+        customWidthPx: 920,
+        aspectRatio: "16:9",
+        authorMessage: String(part.authorMessage || "").trim(),
+        isPreviewFree: idx === 0,
+        attachedTestId: part.attachedTestId ? String(part.attachedTestId).trim() : undefined,
+        inlineQuestions: Array.isArray(part.inlineQuestions)
+          ? part.inlineQuestions.map((q: any, qIdx: number) => ({
+              id: q.id || `inline_ai_${Date.now()}_${idx}_${qIdx}`,
+              text: String(q.text || "").trim(),
+              options: Array.isArray(q.options) ? q.options.map(String) : [],
+              correctOptionIndex: Math.max(0, Number(q.correctOptionIndex ?? q.correctIndex ?? 0)),
+              explanation: q.explanation ? String(q.explanation).trim() : undefined,
+              points: Math.max(1, Number(q.points) || 10),
+            }))
+          : undefined,
+      }));
+      const newCourse: StoredCourse = {
+        id: `crs_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        title: String(courseData.title || "KITEST Video Kurs").trim(),
+        subject: String(courseData.subject || "Umumiy fanlar").trim(),
+        level: "O'rta",
+        durationLabel: `${sanitizedLessons.length * 12} daqiqa`,
+        description: String(courseData.description || "").trim(),
+        authorId: author?.id || String(courseData.authorId || "admin"),
+        authorName: author?.name || String(courseData.authorName || "KITESTAI Ustoz"),
+        authorEmail: author?.email || String(courseData.authorEmail || ADMIN_EMAIL),
+        authorAvatarUrl: author?.avatarUrl || undefined,
+        certificateEnabled: true,
+        lessons: sanitizedLessons,
+        attachedTestId: courseData.attachedTestId ? String(courseData.attachedTestId).trim() : undefined,
+        completedUserIds: [],
+        progressMap: {},
+        comments: [],
+        viewsCount: 1,
+        createdAt: new Date().toISOString(),
+      };
+      db.courses.unshift(newCourse);
+      void upsertVideoCourseToSql(newCourse);
+      saveDb(true);
+      broadcastWs({ type: "courses:updated", courses: db.courses });
+      createPlatformNotification({
+        title: `🎬 Yangi Video Kurs: ${newCourse.title}`,
+        text: `${newCourse.authorName} (${newCourse.lessons.length} qism) yangi video kurs joyladi!`,
+        icon: "🎬",
+        tab: "courses",
+      });
+      return newCourse;
+    },
     saveChatMessageToDb: async (msgData) => {
       const sender = db.users.find((u) => u.id === String(msgData.senderId || ""));
       const newMsg: StoredChatMessage = {

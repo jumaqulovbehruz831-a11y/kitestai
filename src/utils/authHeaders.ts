@@ -87,6 +87,56 @@ export function getInMemoryUserSessionToken(): string {
   return '';
 }
 
+let pendingSessionSyncPromise: Promise<string> | null = null;
+
+async function ensureSessionTokenSynced(): Promise<string> {
+  const existing = getInMemoryUserSessionToken();
+  if (existing) return existing;
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return '';
+  try {
+    const rawUser = localStorage.getItem(AUTH_STORAGE_KEY);
+    if (!rawUser) return '';
+    const parsed = JSON.parse(rawUser);
+    if (
+      !parsed ||
+      !parsed.id ||
+      parsed.isIncognito ||
+      String(parsed.id).startsWith('incognito_') ||
+      String(parsed.username || '').toLowerCase() === 'inkognito_rejim'
+    ) {
+      return '';
+    }
+    if (!pendingSessionSyncPromise) {
+      pendingSessionSyncPromise = fetch('/api/auth/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user: parsed,
+          sessionToken: '',
+          restoreOnly: true,
+        }),
+      })
+        .then(async (r) => {
+          const data = await r.json().catch(() => ({}));
+          if (r.ok && data?.sessionToken) {
+            setInMemoryUserSessionToken(String(data.sessionToken), {
+              ephemeralOnly: parsed.role === 'admin',
+            });
+            return String(data.sessionToken);
+          }
+          return '';
+        })
+        .catch(() => '')
+        .finally(() => {
+          pendingSessionSyncPromise = null;
+        });
+    }
+    return await pendingSessionSyncPromise;
+  } catch {
+    return '';
+  }
+}
+
 export async function getKitestAuthHeaders(
   extraHeaders: Record<string, string> = {}
 ): Promise<Record<string, string>> {
@@ -100,7 +150,10 @@ export async function getKitestAuthHeaders(
   } catch {}
 
   try {
-    const sessionToken = getInMemoryUserSessionToken();
+    let sessionToken = getInMemoryUserSessionToken();
+    if (!sessionToken) {
+      sessionToken = await ensureSessionTokenSynced();
+    }
     if (sessionToken) {
       headers['x-kitest-session'] = sessionToken;
     }

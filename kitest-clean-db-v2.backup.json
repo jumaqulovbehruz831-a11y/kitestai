@@ -7,12 +7,12 @@
       "email": "jumaqulovbehruz831@gmail.com",
       "password": "sql_hydrated_account",
       "role": "admin",
-      "rating": 0,
-      "ratingTitle": "Yangi a'zo",
+      "rating": 100000,
+      "ratingTitle": "Grossmeyster",
       "rank": 1,
-      "solvedCount": 1,
-      "submissionsCount": 0,
-      "totalScore": 99740,
+      "solvedCount": 2,
+      "submissionsCount": 1,
+      "totalScore": 199740,
       "bio": "",
       "region": "Toshkent shahri",
       "district": "Yunusobod tumani",
@@ -22,8 +22,8 @@
       "followingUserIds": [],
       "createdAt": "2026-11-22T17:47:12.796Z",
       "isBanned": false,
-      "coins": 0,
-      "stars": 0,
+      "coins": 50000,
+      "stars": 5,
       "rankClass": "SSS",
       "faceIdEnabled": true,
       "faceIdDataUrl": "data:image/jpeg;base64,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",
@@ -41,7 +41,25 @@
       "starColor": "purple",
       "starRankTitle": "Pro",
       "scoreMultiplier": 10,
-      "purchasedCertificates": [],
+      "purchasedCertificates": [
+        {
+          "id": "ucert_100_1797089774603",
+          "serialNumber": "KITEST-100-0006-_918",
+          "storeCertificateId": "test_100_0006",
+          "title": "5 sinf matematika — 100% Mukammal Natija Sertifikati",
+          "subject": "Matematika",
+          "costPoints": 10000,
+          "imageUrl": "",
+          "userId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+          "userName": "Behruz Jumaqulov",
+          "username": "jumaqulovbehruz831",
+          "region": "Toshkent shahri",
+          "district": "Yunusobod tumani",
+          "institution": "KITEST Ishtirokchisi",
+          "acquiredVia": "perfect_100",
+          "purchasedAt": "2026-12-12T15:36:14.603Z"
+        }
+      ],
       "solvedTestsCount": 0,
       "codingScore": 0,
       "solvedCodingCount": 0
@@ -352,10 +370,1619 @@
         }
       ],
       "createdAt": "2026-12-12T15:32:00.219Z",
-      "updatedAt": "2026-12-12T15:32:00.219Z"
+      "updatedAt": "2026-12-12T15:32:00.219Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0
+    },
+    {
+      "id": "0002",
+      "numericId": 2,
+      "title": "5 sinf matematika",
+      "subject": "Matematika",
+      "difficulty": "Oson",
+      "description": "KITESTAI tomonidan yaratilgan test (5-sinf matematika kursi asosiy sodda amallar va masalalar (10 minutlik test))",
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "totalPoints": 10000,
+      "acceptanceRate": 100,
+      "submissionsCount": 0,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797089624892_0_7b3b",
+          "text": "345 va 127 sonlarining yig'indisini toping.",
+          "options": [
+            "462",
+            "472",
+            "452",
+            "572"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "345 va 127 sonlarini qo'shganda 462 hosil bo'ladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_1_bea9",
+          "text": "560 sonidan 140 ni ayiring.",
+          "options": [
+            "400",
+            "410",
+            "420",
+            "430"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "560 dan 140 ayirilganda 420 qoladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_2_38b7",
+          "text": "25 sonini 4 ga ko'paytiring.",
+          "options": [
+            "80",
+            "100",
+            "120",
+            "90"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "25 ni 4 ga ko'paytirish 100 ga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_3_f34c",
+          "text": "72 sonini 8 ga bo'ling.",
+          "options": [
+            "7",
+            "8",
+            "9",
+            "6"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "72 ni 8 ga bo'lganda 9 chiqadi, chunki 9 karra 8 teng 72.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_4_22f4",
+          "text": "Tenglamani yeching: x + 15 = 40",
+          "options": [
+            "20",
+            "25",
+            "30",
+            "15"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Noma'lum qo'shiluvchini topish uchun yig'indidan ma'lum qo'shiluvchi ayiriladi: 40 - 15 = 25.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_5_5ead",
+          "text": "To'g'ri to'rtburchakning tomonlari 5 sm va 8 sm. Uning perimetrini toping.",
+          "options": [
+            "13 sm",
+            "40 sm",
+            "26 sm",
+            "20 sm"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Perimetr formulasi: P = 2 * (a + b). Demak, 2 * (5 + 8) = 26 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_6_e417",
+          "text": "1 soat necha minutga teng?",
+          "options": [
+            "30 minut",
+            "60 minut",
+            "100 minut",
+            "24 minut"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Vqt o'lchov birligiga ko'ra 1 soat aniq 60 minutdan iborat.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_7_8b53",
+          "text": "Qaysi son 3 ga qoldiqsiz bo'linadi?",
+          "options": [
+            "14",
+            "22",
+            "33",
+            "41"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Raqamlar yig'indisi 3 ga bo'linsa, son ham 3 ga bo'linadi. 3 + 3 = 6 (3 ga bo'linadi).",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_8_2470",
+          "text": "12 ning kvadrati nechiga teng?",
+          "options": [
+            "120",
+            "144",
+            "24",
+            "132"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Sonning kvadrati uni o'ziga ko'paytirishdir: 12 * 12 = 144.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624894_9_2994",
+          "text": "Kvadratning tomoni 6 sm. Uning yuzini toping.",
+          "options": [
+            "24 sm kvadrat",
+            "36 sm kvadrat",
+            "12 sm kvadrat",
+            "18 sm kvadrat"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Kvadratning yuzi uning tomonini o'ziga ko'paytirish orqali topiladi: 6 * 6 = 36.",
+          "points": 1000
+        }
+      ],
+      "createdAt": "2026-12-12T15:33:44.895Z",
+      "updatedAt": "2026-12-12T15:33:44.895Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0
+    },
+    {
+      "id": "0003",
+      "numericId": 3,
+      "title": "5 sinf matematika",
+      "subject": "Matematika",
+      "difficulty": "Oson",
+      "description": "KITESTAI tomonidan yaratilgan test (5-sinf matematika kursi asosiy sodda amallar va masalalar (10 minutlik test))",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797089624892_0_7b3b",
+          "text": "345 va 127 sonlarining yig'indisini toping.",
+          "options": [
+            "462",
+            "472",
+            "452",
+            "572"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "345 va 127 sonlarini qo'shganda 462 hosil bo'ladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_1_bea9",
+          "text": "560 sonidan 140 ni ayiring.",
+          "options": [
+            "400",
+            "410",
+            "420",
+            "430"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "560 dan 140 ayirilganda 420 qoladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_2_38b7",
+          "text": "25 sonini 4 ga ko'paytiring.",
+          "options": [
+            "80",
+            "100",
+            "120",
+            "90"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "25 ni 4 ga ko'paytirish 100 ga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_3_f34c",
+          "text": "72 sonini 8 ga bo'ling.",
+          "options": [
+            "7",
+            "8",
+            "9",
+            "6"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "72 ni 8 ga bo'lganda 9 chiqadi, chunki 9 karra 8 teng 72.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_4_22f4",
+          "text": "Tenglamani yeching: x + 15 = 40",
+          "options": [
+            "20",
+            "25",
+            "30",
+            "15"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Noma'lum qo'shiluvchini topish uchun yig'indidan ma'lum qo'shiluvchi ayiriladi: 40 - 15 = 25.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_5_5ead",
+          "text": "To'g'ri to'rtburchakning tomonlari 5 sm va 8 sm. Uning perimetrini toping.",
+          "options": [
+            "13 sm",
+            "40 sm",
+            "26 sm",
+            "20 sm"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Perimetr formulasi: P = 2 * (a + b). Demak, 2 * (5 + 8) = 26 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_6_e417",
+          "text": "1 soat necha minutga teng?",
+          "options": [
+            "30 minut",
+            "60 minut",
+            "100 minut",
+            "24 minut"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Vqt o'lchov birligiga ko'ra 1 soat aniq 60 minutdan iborat.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_7_8b53",
+          "text": "Qaysi son 3 ga qoldiqsiz bo'linadi?",
+          "options": [
+            "14",
+            "22",
+            "33",
+            "41"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Raqamlar yig'indisi 3 ga bo'linsa, son ham 3 ga bo'linadi. 3 + 3 = 6 (3 ga bo'linadi).",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624893_8_2470",
+          "text": "12 ning kvadrati nechiga teng?",
+          "options": [
+            "120",
+            "144",
+            "24",
+            "132"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Sonning kvadrati uni o'ziga ko'paytirishdir: 12 * 12 = 144.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089624894_9_2994",
+          "text": "Kvadratning tomoni 6 sm. Uning yuzini toping.",
+          "options": [
+            "24 sm kvadrat",
+            "36 sm kvadrat",
+            "12 sm kvadrat",
+            "18 sm kvadrat"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Kvadratning yuzi uning tomonini o'ziga ko'paytirish orqali topiladi: 6 * 6 = 36.",
+          "points": 1000
+        }
+      ],
+      "totalPoints": 10000,
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "createdAt": "2026-12-12T15:33:54.694Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0,
+      "acceptanceRate": 0
+    },
+    {
+      "id": "0004",
+      "numericId": 4,
+      "title": "5 sinf matematika",
+      "subject": "Matematika",
+      "difficulty": "Oson",
+      "description": "KITESTAI tomonidan yaratilgan test (5-sinf uchun oson matematika test, har bir savol 1 balldan, vaqti 10 minut)",
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "totalPoints": 10000,
+      "acceptanceRate": 100,
+      "submissionsCount": 0,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797089664310_0_682e",
+          "text": "125 va 75 sonlarining yig'indisi nechaga teng?",
+          "options": [
+            "190",
+            "200",
+            "210",
+            "180"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "125 va 75 sonlarini qo'shganda 200 hosil bo'ladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_1_99ed",
+          "text": "1000 sonida nechta yuzlik bor?",
+          "options": [
+            "10",
+            "100",
+            "1",
+            "1000"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "1000 soni o'nta yuzlikdan iborat.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_2_c2fb",
+          "text": "To'g'ri to'rtburchakning tomonlari 5 sm va 4 sm. Uning perimetrini toping.",
+          "options": [
+            "9 sm",
+            "18 sm",
+            "20 sm",
+            "16 sm"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Perimetrni topish uchun barcha tomonlar qo'shiladi: (5 + 4) * 2 = 18 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_3_aa15",
+          "text": "Quyidagilardan qaysi biri eng kichik tub son?",
+          "options": [
+            "1",
+            "2",
+            "3",
+            "0"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Eng kichik tub son 2 hisoblanadi, chunki u faqat 1 ga va o'ziga bo'linadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_4_6acc",
+          "text": "45 ni 5 ga bo'lgandagi qoldiq nechaga teng?",
+          "options": [
+            "5",
+            "1",
+            "0",
+            "9"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "45 soni 5 ga qoldiqsiz bo'linadi, shuning uchun qoldiq 0 ga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_5_6969",
+          "text": "Soat nechada to'la bir sutka tugaydi?",
+          "options": [
+            "12:00",
+            "18:00",
+            "24:00",
+            "06:00"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Bir sutka 24 soatdan iborat bo'lib, u 24:00 da yakunlanadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_6_8ffa",
+          "text": "Agar x = 7 bo'lsa, 3 * x + 4 ifodaning qiymatini toping.",
+          "options": [
+            "25",
+            "21",
+            "28",
+            "24"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Avval 3 ni 7 ga ko'paytiramiz (21), so'ng 4 ni qo'shamiz va natija 25 chiqadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_7_389c",
+          "text": "1 tonna necha kilogrammga teng?",
+          "options": [
+            "10 kg",
+            "100 kg",
+            "1000 kg",
+            "10000 kg"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "O'lchov birliklari jadvaliga ko'ra, 1 tonna aniq 1000 kilogrammga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_8_c703",
+          "text": "Qaysi kasr yarimni bildiradi?",
+          "options": [
+            "1/3",
+            "1/4",
+            "1/2",
+            "2/3"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "1/2 kasri butunning yarmisini bildiradi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_9_9d7a",
+          "text": "Doiraning radiusi 4 sm bo'lsa, uning diametri nechaga teng?",
+          "options": [
+            "8 sm",
+            "2 sm",
+            "16 sm",
+            "6 sm"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Diametr radiusdan ikki marta katta: 4 * 2 = 8 sm.",
+          "points": 1000
+        }
+      ],
+      "createdAt": "2026-12-12T15:34:24.311Z",
+      "updatedAt": "2026-12-12T15:34:24.311Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0
+    },
+    {
+      "id": "0005",
+      "numericId": 5,
+      "title": "5 sinf matematika",
+      "subject": "Matematika",
+      "difficulty": "Oson",
+      "description": "KITESTAI tomonidan yaratilgan test (5-sinf uchun oson matematika test, har bir savol 1 balldan, vaqti 10 minut)",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797089664310_0_682e",
+          "text": "125 va 75 sonlarining yig'indisi nechaga teng?",
+          "options": [
+            "190",
+            "200",
+            "210",
+            "180"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "125 va 75 sonlarini qo'shganda 200 hosil bo'ladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_1_99ed",
+          "text": "1000 sonida nechta yuzlik bor?",
+          "options": [
+            "10",
+            "100",
+            "1",
+            "1000"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "1000 soni o'nta yuzlikdan iborat.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_2_c2fb",
+          "text": "To'g'ri to'rtburchakning tomonlari 5 sm va 4 sm. Uning perimetrini toping.",
+          "options": [
+            "9 sm",
+            "18 sm",
+            "20 sm",
+            "16 sm"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Perimetrni topish uchun barcha tomonlar qo'shiladi: (5 + 4) * 2 = 18 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_3_aa15",
+          "text": "Quyidagilardan qaysi biri eng kichik tub son?",
+          "options": [
+            "1",
+            "2",
+            "3",
+            "0"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Eng kichik tub son 2 hisoblanadi, chunki u faqat 1 ga va o'ziga bo'linadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_4_6acc",
+          "text": "45 ni 5 ga bo'lgandagi qoldiq nechaga teng?",
+          "options": [
+            "5",
+            "1",
+            "0",
+            "9"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "45 soni 5 ga qoldiqsiz bo'linadi, shuning uchun qoldiq 0 ga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_5_6969",
+          "text": "Soat nechada to'la bir sutka tugaydi?",
+          "options": [
+            "12:00",
+            "18:00",
+            "24:00",
+            "06:00"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Bir sutka 24 soatdan iborat bo'lib, u 24:00 da yakunlanadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_6_8ffa",
+          "text": "Agar x = 7 bo'lsa, 3 * x + 4 ifodaning qiymatini toping.",
+          "options": [
+            "25",
+            "21",
+            "28",
+            "24"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Avval 3 ni 7 ga ko'paytiramiz (21), so'ng 4 ni qo'shamiz va natija 25 chiqadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_7_389c",
+          "text": "1 tonna necha kilogrammga teng?",
+          "options": [
+            "10 kg",
+            "100 kg",
+            "1000 kg",
+            "10000 kg"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "O'lchov birliklari jadvaliga ko'ra, 1 tonna aniq 1000 kilogrammga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_8_c703",
+          "text": "Qaysi kasr yarimni bildiradi?",
+          "options": [
+            "1/3",
+            "1/4",
+            "1/2",
+            "2/3"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "1/2 kasri butunning yarmisini bildiradi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_9_9d7a",
+          "text": "Doiraning radiusi 4 sm bo'lsa, uning diametri nechaga teng?",
+          "options": [
+            "8 sm",
+            "2 sm",
+            "16 sm",
+            "6 sm"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Diametr radiusdan ikki marta katta: 4 * 2 = 8 sm.",
+          "points": 1000
+        }
+      ],
+      "totalPoints": 10000,
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "createdAt": "2026-12-12T15:34:35.873Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0,
+      "acceptanceRate": 0
+    },
+    {
+      "id": "0006",
+      "numericId": 6,
+      "title": "5 sinf matematika",
+      "subject": "Matematika",
+      "difficulty": "Oson",
+      "description": "KITESTAI tomonidan yaratilgan test (5-sinf uchun oson matematika test, har bir savol 1 balldan, vaqti 10 minut)",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797089664310_0_682e",
+          "text": "125 va 75 sonlarining yig'indisi nechaga teng?",
+          "options": [
+            "190",
+            "200",
+            "210",
+            "180"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "125 va 75 sonlarini qo'shganda 200 hosil bo'ladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_1_99ed",
+          "text": "1000 sonida nechta yuzlik bor?",
+          "options": [
+            "10",
+            "100",
+            "1",
+            "1000"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "1000 soni o'nta yuzlikdan iborat.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_2_c2fb",
+          "text": "To'g'ri to'rtburchakning tomonlari 5 sm va 4 sm. Uning perimetrini toping.",
+          "options": [
+            "9 sm",
+            "18 sm",
+            "20 sm",
+            "16 sm"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Perimetrni topish uchun barcha tomonlar qo'shiladi: (5 + 4) * 2 = 18 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_3_aa15",
+          "text": "Quyidagilardan qaysi biri eng kichik tub son?",
+          "options": [
+            "1",
+            "2",
+            "3",
+            "0"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Eng kichik tub son 2 hisoblanadi, chunki u faqat 1 ga va o'ziga bo'linadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_4_6acc",
+          "text": "45 ni 5 ga bo'lgandagi qoldiq nechaga teng?",
+          "options": [
+            "5",
+            "1",
+            "0",
+            "9"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "45 soni 5 ga qoldiqsiz bo'linadi, shuning uchun qoldiq 0 ga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_5_6969",
+          "text": "Soat nechada to'la bir sutka tugaydi?",
+          "options": [
+            "12:00",
+            "18:00",
+            "24:00",
+            "06:00"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Bir sutka 24 soatdan iborat bo'lib, u 24:00 da yakunlanadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_6_8ffa",
+          "text": "Agar x = 7 bo'lsa, 3 * x + 4 ifodaning qiymatini toping.",
+          "options": [
+            "25",
+            "21",
+            "28",
+            "24"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Avval 3 ni 7 ga ko'paytiramiz (21), so'ng 4 ni qo'shamiz va natija 25 chiqadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_7_389c",
+          "text": "1 tonna necha kilogrammga teng?",
+          "options": [
+            "10 kg",
+            "100 kg",
+            "1000 kg",
+            "10000 kg"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "O'lchov birliklari jadvaliga ko'ra, 1 tonna aniq 1000 kilogrammga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_8_c703",
+          "text": "Qaysi kasr yarimni bildiradi?",
+          "options": [
+            "1/3",
+            "1/4",
+            "1/2",
+            "2/3"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "1/2 kasri butunning yarmisini bildiradi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089664310_9_9d7a",
+          "text": "Doiraning radiusi 4 sm bo'lsa, uning diametri nechaga teng?",
+          "options": [
+            "8 sm",
+            "2 sm",
+            "16 sm",
+            "6 sm"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Diametr radiusdan ikki marta katta: 4 * 2 = 8 sm.",
+          "points": 1000
+        }
+      ],
+      "totalPoints": 10000,
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "createdAt": "2026-12-12T15:34:43.987Z",
+      "totalAttempts": 1,
+      "passedAttempts": 1,
+      "acceptanceRate": 100
+    },
+    {
+      "id": "0007",
+      "numericId": 7,
+      "title": "3-sinf Ingliz tili viktorinasi",
+      "subject": "Ingliz tili",
+      "difficulty": "Oson",
+      "description": "KITESTAI viktorina (3-sinf uchun oson ingliz tili so'zlari va asosiy savollar)",
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "durationMinutes": 10,
+      "passingPercent": 60,
+      "totalPoints": 5000,
+      "acceptanceRate": 100,
+      "submissionsCount": 0,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797089900202_0_9781",
+          "text": "Ingliz tilida \"olma\" mevasi qanday aytiladi?",
+          "options": [
+            "Banana",
+            "Apple",
+            "Orange",
+            "Lemon"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Apple so'zi o'zbek tilida olma degan ma'noni anglatadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089900202_1_3f6e",
+          "text": "\"Cat\" so'zining o'zbekcha tarjimasi nima?",
+          "options": [
+            "It",
+            "Mushuk",
+            "Sigir",
+            "Qush"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Cat so'zi ingliz tilidan tarjima qilinganda mushuk ma'nosini beradi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089900202_2_08da",
+          "text": "Quyidagi ranglardan qaysi biri \"blue\" deb ataladi?",
+          "options": [
+            "Qizil",
+            "Sariq",
+            "Ko'k",
+            "Yashil"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Blue so'zi ingliz tilida ko'k rangni bildiradi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089900202_3_f9b5",
+          "text": "Raqamlarni toping: \"Five\" bu qaysi son?",
+          "options": [
+            "3",
+            "4",
+            "5",
+            "6"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Five so'zi ingliz tilida 5 raqamini anglatadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797089900202_4_d053",
+          "text": "Maktabda o'quv quroli bo'lgan \"pen\" so'zi nimani anglatadi?",
+          "options": [
+            "Qalam",
+            "Ruchka",
+            "Kitob",
+            "Daftar"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Pen so'zi o'zbek tilida ruchka degan ma'noni bildiradi, qalam esa \"pencil\" bo'ladi.",
+          "points": 1000
+        }
+      ],
+      "createdAt": "2026-12-12T15:38:20.212Z",
+      "updatedAt": "2026-12-12T15:38:20.212Z",
+      "quizKey": "quiz_ai_1797089900202_4dc551",
+      "totalAttempts": 0,
+      "passedAttempts": 0
+    },
+    {
+      "id": "0008",
+      "numericId": 8,
+      "title": "Fanlararo Katta Test (10 ta savol)",
+      "subject": "Informatika, Ingliz tili, Kimyo, Biologiya, Matematika",
+      "difficulty": "O'rta",
+      "description": "KITESTAI tomonidan yaratilgan test (Informatika, Ingliz tili, Kimyo, Biologiya va Matematika fanlaridan 10 ta aralash test savollari)",
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "totalPoints": 10000,
+      "acceptanceRate": 100,
+      "submissionsCount": 0,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797135242121_0_4de7",
+          "text": "Kompyuterning asosiy mantiqiy-arifmetik amallarni bajaruvchi qurilmasi qanday nomlanadi?",
+          "options": [
+            "Protsessor",
+            "Operativ xotira",
+            "Qattiq disk",
+            "Plata"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Protsessor (CPU) kompyuterning miya qismi bo'lib, barcha arifmetik va mantiqiy amallarni bajaradi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242121_1_067d",
+          "text": "Ingliz tilida 'to have' fe'lining o'tgan zamondagi (Past Simple) shakli qanday?",
+          "options": [
+            "has",
+            "had",
+            "have",
+            "having"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "'To have' fe'lining o'tgan zamon shakli barcha shaxslar uchun 'had' hisoblanadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_2_3532",
+          "text": "Suv molekulyar formulasi qaysi javobda to'g'ri ko'rsatilgan?",
+          "options": [
+            "CO2",
+            "H2O",
+            "NaCl",
+            "O2"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Suv ikkita vodorod va bitta kislorod atomidan iborat bo'lib, uning formulasi H2O.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_3_43c8",
+          "text": "Hujayraning energetik stansiyasi deb ataluvchi organoid qaysi?",
+          "options": [
+            "Ribosoma",
+            "Mitoxondriya",
+            "Yadro",
+            "Vakuola"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Mitoxondriyalar hujayra uchun kerakli energiya (ATF) hosil qilgani uchun energetik stansiya deyiladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_4_0a0a",
+          "text": "Agar uchburchakning burchaklari 60° va 70° bo'lsa, uchinchi burchagi necha gradusga teng?",
+          "options": [
+            "40°",
+            "50°",
+            "60°",
+            "80°"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Uchburchak ichki burchaklarining yig'indisi 180° ga teng: 180 - (60 + 70) = 50°.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_5_c755",
+          "text": "Quyidagilardan qaysi biri operatsion tizim hisoblanadi?",
+          "options": [
+            "Microsoft Word",
+            "Linux",
+            "Adobe Photoshop",
+            "Google Chrome"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Linux bu keng tarqalgan operatsion tizimlardan biridir, qolganlari ilovalar.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_6_daa3",
+          "text": "Ingliz tilida 'Present Continuous' zamonida fe'lga qanday qo'shimcha qo'shiladi?",
+          "options": [
+            "-ed",
+            "-s",
+            "-ing",
+            "-er"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Hozirgi davom etayotgan zamonda asosiy fe'lga '-ing' qo'shimchasi qo'shiladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_7_96da",
+          "text": "Dmendeyev davriy jadvalida kislorod (O) nechanchi element?",
+          "options": [
+            "6",
+            "7",
+            "8",
+            "9"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Kislorod elementining tartib raqami 8 ga teng.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_8_ed07",
+          "text": "Odam organizmida eng yirik organ qaysi?",
+          "options": [
+            "Jigar",
+            "Yurak",
+            "Teri",
+            "O'pka"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Teri inson tanasining umumiy sirtini qoplab turuvchi eng yirik organ hisoblanadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135242122_9_3376",
+          "text": "Kvadratning tomoni 5 sm bo'lsa, uning yuzi nechiga teng?",
+          "options": [
+            "20 sm²",
+            "25 sm²",
+            "10 sm²",
+            "15 sm²"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Kvadrat yuzini topish uchun tomonini o'ziga ko'paytiramiz: 5 * 5 = 25 sm².",
+          "points": 1000
+        }
+      ],
+      "createdAt": "2026-12-13T04:14:02.123Z",
+      "updatedAt": "2026-12-13T04:14:02.123Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0
+    },
+    {
+      "id": "0009",
+      "numericId": 9,
+      "title": "5-sinf Matematika: Katta Test (10 ball)",
+      "subject": "Matematika",
+      "difficulty": "O'rta",
+      "description": "KITESTAI tomonidan yaratilgan test (Matematika fanidan 5-sinf dasturi bo'yicha 10 ta savol, har bir to'g'ri javob 1 balldan baholanadi.)",
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "totalPoints": 10000,
+      "acceptanceRate": 100,
+      "submissionsCount": 0,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797135293235_0_5911",
+          "text": "Natural sonlar qatorida eng kichik natural son qaysi?",
+          "options": [
+            "0",
+            "1",
+            "2",
+            "10"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Matematikada natural sonlar sanash uchun ishlatiladi va eng kichik natural son 1 dan boshlanadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_1_df94",
+          "text": "Tenglamani yeching: 5x = 45",
+          "options": [
+            "5",
+            "8",
+            "9",
+            "15"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Noma'lum ko'paytuvchini topish uchun ko'paytmani ma'lum ko'paytuvchiga bo'lish kerak: 45 / 5 = 9.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_2_e78f",
+          "text": "To'g'ri to'rtburchakning tomonlari 6 sm va 4 sm. Uning perimetrini toping.",
+          "options": [
+            "20 sm",
+            "24 sm",
+            "10 sm",
+            "12 sm"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "To'g'ri to'rtburchak perimetri uning barcha tomonlari yig'indisiga teng: (6 + 4) * 2 = 20 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_3_4a2c",
+          "text": "Quyidagi sonlardan qaysi biri 9 ga qoldiqsiz bo'linadi?",
+          "options": [
+            "124",
+            "234",
+            "355",
+            "412"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Raqamlar yig'indisi 9 ga bo'linadigan sonlar 9 ga qoldiqsiz bo'linadi. 2+3+4 = 9.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_4_131a",
+          "text": "Oddiy kasrning surat va maxrajini bir xil songa ko'paytirsak yoki bo'lsak, kasrning qiymati o'zgaradimi?",
+          "options": [
+            "O'zgaradi",
+            "O'zgarmaydi",
+            "Kattalashadi",
+            "Kichiklashadi"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Bu kasrning asosiy xossasi bo'lib, surat va maxrajni bir xil songa ko'paytirish yoki bo'lish qiymatni o'zgartirmaydi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_5_4cbe",
+          "text": "3 soat necha minutga teng?",
+          "options": [
+            "120 minut",
+            "150 minut",
+            "180 minut",
+            "210 minut"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "1 soat 60 minutga teng, shuning uchun 3 * 60 = 180 minut.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_6_31fd",
+          "text": "Kvadratning tomoni 7 sm. Uning yuzasini toping.",
+          "options": [
+            "28 sm kv",
+            "49 sm kv",
+            "14 sm kv",
+            "56 sm kv"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Kvadratning yuzasi uning tomonini o'ziga ko'paytirish orqali topiladi: 7 * 7 = 49 sm kvadrat.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_7_518c",
+          "text": "Aralash sonni noto'g'ri kasrga aylantiring: 2 butun 3/4",
+          "options": [
+            "9/4",
+            "11/4",
+            "8/3",
+            "7/4"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Butun qismni maxrajga ko'paytirib, suratga qo'shamiz: (2 * 4 + 3) / 4 = 11/4.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_8_aa93",
+          "text": "Doiraning radiusi 5 sm bo'lsa, uning diametri nechaga teng?",
+          "options": [
+            "2.5 sm",
+            "5 sm",
+            "10 sm",
+            "25 sm"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Diametr radiusdan ikki marta katta: 5 * 2 = 10 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_9_5560",
+          "text": "Hisoblang: 100 - 25 * 3",
+          "options": [
+            "225",
+            "75",
+            "25",
+            "50"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Amallar tartibiga ko'ra avval ko'paytirish bajariladi: 25 * 3 = 75, so'ng ayiriladi: 100 - 75 = 25.",
+          "points": 1000
+        }
+      ],
+      "createdAt": "2026-12-13T04:14:53.235Z",
+      "updatedAt": "2026-12-13T04:14:53.235Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0
+    },
+    {
+      "id": "0010",
+      "numericId": 10,
+      "title": "5-sinf Matematika: Katta Test (10 ball)",
+      "subject": "Matematika",
+      "difficulty": "O'rta",
+      "description": "KITESTAI tomonidan yaratilgan test (Matematika fanidan 5-sinf dasturi bo'yicha 10 ta savol, har bir to'g'ri javob 1 balldan baholanadi.)",
+      "durationMinutes": 20,
+      "passingPercent": 60,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797135293235_0_5911",
+          "text": "Natural sonlar qatorida eng kichik natural son qaysi?",
+          "options": [
+            "0",
+            "1",
+            "2",
+            "10"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Matematikada natural sonlar sanash uchun ishlatiladi va eng kichik natural son 1 dan boshlanadi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_1_df94",
+          "text": "Tenglamani yeching: 5x = 45",
+          "options": [
+            "5",
+            "8",
+            "9",
+            "15"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Noma'lum ko'paytuvchini topish uchun ko'paytmani ma'lum ko'paytuvchiga bo'lish kerak: 45 / 5 = 9.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_2_e78f",
+          "text": "To'g'ri to'rtburchakning tomonlari 6 sm va 4 sm. Uning perimetrini toping.",
+          "options": [
+            "20 sm",
+            "24 sm",
+            "10 sm",
+            "12 sm"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "To'g'ri to'rtburchak perimetri uning barcha tomonlari yig'indisiga teng: (6 + 4) * 2 = 20 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_3_4a2c",
+          "text": "Quyidagi sonlardan qaysi biri 9 ga qoldiqsiz bo'linadi?",
+          "options": [
+            "124",
+            "234",
+            "355",
+            "412"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Raqamlar yig'indisi 9 ga bo'linadigan sonlar 9 ga qoldiqsiz bo'linadi. 2+3+4 = 9.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_4_131a",
+          "text": "Oddiy kasrning surat va maxrajini bir xil songa ko'paytirsak yoki bo'lsak, kasrning qiymati o'zgaradimi?",
+          "options": [
+            "O'zgaradi",
+            "O'zgarmaydi",
+            "Kattalashadi",
+            "Kichiklashadi"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Bu kasrning asosiy xossasi bo'lib, surat va maxrajni bir xil songa ko'paytirish yoki bo'lish qiymatni o'zgartirmaydi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_5_4cbe",
+          "text": "3 soat necha minutga teng?",
+          "options": [
+            "120 minut",
+            "150 minut",
+            "180 minut",
+            "210 minut"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "1 soat 60 minutga teng, shuning uchun 3 * 60 = 180 minut.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_6_31fd",
+          "text": "Kvadratning tomoni 7 sm. Uning yuzasini toping.",
+          "options": [
+            "28 sm kv",
+            "49 sm kv",
+            "14 sm kv",
+            "56 sm kv"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Kvadratning yuzasi uning tomonini o'ziga ko'paytirish orqali topiladi: 7 * 7 = 49 sm kvadrat.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_7_518c",
+          "text": "Aralash sonni noto'g'ri kasrga aylantiring: 2 butun 3/4",
+          "options": [
+            "9/4",
+            "11/4",
+            "8/3",
+            "7/4"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Butun qismni maxrajga ko'paytirib, suratga qo'shamiz: (2 * 4 + 3) / 4 = 11/4.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_8_aa93",
+          "text": "Doiraning radiusi 5 sm bo'lsa, uning diametri nechaga teng?",
+          "options": [
+            "2.5 sm",
+            "5 sm",
+            "10 sm",
+            "25 sm"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Diametr radiusdan ikki marta katta: 5 * 2 = 10 sm.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135293235_9_5560",
+          "text": "Hisoblang: 100 - 25 * 3",
+          "options": [
+            "225",
+            "75",
+            "25",
+            "50"
+          ],
+          "correctOptionIndex": 2,
+          "explanation": "Amallar tartibiga ko'ra avval ko'paytirish bajariladi: 25 * 3 = 75, so'ng ayiriladi: 100 - 75 = 25.",
+          "points": 1000
+        }
+      ],
+      "totalPoints": 10000,
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "createdAt": "2026-12-13T04:15:36.797Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0,
+      "acceptanceRate": 0
+    },
+    {
+      "id": "0011",
+      "numericId": 11,
+      "title": "7-sinf Biologiya: Asosiy tushunchalar",
+      "subject": "Biologiya",
+      "difficulty": "O'rta",
+      "description": "KITESTAI tomonidan yaratilgan test (7-sinf biologiya fanidan qiziqarli va muhim mavzular bo'yicha test)",
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "durationMinutes": 10,
+      "passingPercent": 60,
+      "totalPoints": 5000,
+      "acceptanceRate": 100,
+      "submissionsCount": 0,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797135350893_0_14da",
+          "text": "O'simlik hujayrasini hayvon hujayrasidan farqlovchi asosiy organoid qaysi?",
+          "options": [
+            "Plastidalar",
+            "Mitoxondriya",
+            "Ribosoma",
+            "Yadro"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Plastidalar, jumladan xloroplastlar faqat o'simlik hujayralariga xos bo'lib, fotosintez jarayonini ta'minlaydi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135350893_1_e30f",
+          "text": "Tuban o'simliklarga qaysi guruh kiradi?",
+          "options": [
+            "Qirqquloqlar",
+            "Suv o'tlari",
+            "Ochiq urug'lilar",
+            "Yopiq urug'lilar"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Suv o'tlari tuban o'simliklar hisoblanadi, chunki ularning tanasi to'qima va organlarga bo'linmagan.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135350893_2_2400",
+          "text": "Hasharotlar sinfiga xos bo'lgan oyoqlar soni nechta?",
+          "options": [
+            "6 ta",
+            "8 ta",
+            "4 ta",
+            "10 ta"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Barcha yetuk hasharotlarning ko'krak qismida 3 juft, jami 6 ta oyog'i bo'ladi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135350893_3_5b23",
+          "text": "Qushlarning uchishini yengillashtiruvchi asosiy moslashuvlardan biri nima?",
+          "options": [
+            "Teri bezlarining ko'pligi",
+            "Suyaklarining kovak va havo to'la bo'lishi",
+            "Tishlarning mavjudligi",
+            "Yuragining uch kamerali bo'lishi"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Qushlarning suyaklari ichi kovak (pnevmatik) bo'lib, tana vaznini yengillashtiradi va uchishga yordam beradi.",
+          "points": 1000
+        },
+        {
+          "id": "aiq_1797135350893_4_abe2",
+          "text": "Bakteriyalar qaysi olamga mansub tirik organizmlar?",
+          "options": [
+            "Eukariotlar",
+            "Prokariotlar",
+            "Zamburug'lar",
+            "Viruslar"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Bakteriyalar shakllangan yadroga ega bo'lmagani uchun prokariotlar (yadrosizlar) olamiga kiradi.",
+          "points": 1000
+        }
+      ],
+      "createdAt": "2026-12-13T04:15:50.894Z",
+      "updatedAt": "2026-12-13T04:15:50.894Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0
+    },
+    {
+      "id": "0012",
+      "numericId": 12,
+      "title": "7-sinf Biologiya: Asosiy tushunchalar",
+      "subject": "Biologiya",
+      "difficulty": "O'rta",
+      "description": "KITESTAI tomonidan yaratilgan test (7-sinf biologiya fanidan qiziqarli va muhim mavzular bo'yicha test)",
+      "durationMinutes": 10,
+      "passingPercent": 60,
+      "shuffleQuestions": false,
+      "showExplanations": true,
+      "questions": [
+        {
+          "id": "aiq_1797135350893_0_14da",
+          "text": "O'simlik hujayrasini hayvon hujayrasidan farqlovchi asosiy organoid qaysi?",
+          "options": [
+            "Plastidalar",
+            "Mitoxondriya",
+            "Ribosoma",
+            "Yadro"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Plastidalar, jumladan xloroplastlar faqat o'simlik hujayralariga xos bo'lib, fotosintez jarayonini ta'minlaydi.",
+          "points": 1
+        },
+        {
+          "id": "aiq_1797135350893_1_e30f",
+          "text": "Tuban o'simliklarga qaysi guruh kiradi?",
+          "options": [
+            "Qirqquloqlar",
+            "Suv o'tlari",
+            "Ochiq urug'lilar",
+            "Yopiq urug'lilar"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Suv o'tlari tuban o'simliklar hisoblanadi, chunki ularning tanasi to'qima va organlarga bo'linmagan.",
+          "points": 1
+        },
+        {
+          "id": "aiq_1797135350893_2_2400",
+          "text": "Hasharotlar sinfiga xos bo'lgan oyoqlar soni nechta?",
+          "options": [
+            "6 ta",
+            "8 ta",
+            "4 ta",
+            "10 ta"
+          ],
+          "correctOptionIndex": 0,
+          "explanation": "Barcha yetuk hasharotlarning ko'krak qismida 3 juft, jami 6 ta oyog'i bo'ladi.",
+          "points": 1
+        },
+        {
+          "id": "aiq_1797135350893_3_5b23",
+          "text": "Qushlarning uchishini yengillashtiruvchi asosiy moslashuvlardan biri nima?",
+          "options": [
+            "Teri bezlarining ko'pligi",
+            "Suyaklarining kovak va havo to'la bo'lishi",
+            "Tishlarning mavjudligi",
+            "Yuragining uch kamerali bo'lishi"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Qushlarning suyaklari ichi kovak (pnevmatik) bo'lib, tana vaznini yengillashtiradi va uchishga yordam beradi.",
+          "points": 1
+        },
+        {
+          "id": "aiq_1797135350893_4_abe2",
+          "text": "Bakteriyalar qaysi olamga mansub tirik organizmlar?",
+          "options": [
+            "Eukariotlar",
+            "Prokariotlar",
+            "Zamburug'lar",
+            "Viruslar"
+          ],
+          "correctOptionIndex": 1,
+          "explanation": "Bakteriyalar shakllangan yadroga ega bo'lmagani uchun prokariotlar (yadrosizlar) olamiga kiradi.",
+          "points": 1
+        }
+      ],
+      "totalPoints": 5,
+      "authorId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "authorName": "Behruz Jumaqulov",
+      "authorEmail": "jumaqulovbehruz831@gmail.com",
+      "createdAt": "2026-12-13T04:19:14.202Z",
+      "totalAttempts": 0,
+      "passedAttempts": 0,
+      "acceptanceRate": 0
     }
   ],
   "submissions": [
+    {
+      "id": "sub_1797089774603_918",
+      "testId": "0006",
+      "testTitle": "5 sinf matematika",
+      "subject": "Matematika",
+      "userId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "userName": "Behruz Jumaqulov",
+      "username": "jumaqulovbehruz831",
+      "earnedPoints": 10000,
+      "maxPoints": 10000,
+      "percentage": 100,
+      "grade": "5 (A'lo)",
+      "verdict": "Accepted",
+      "correctCount": 10,
+      "wrongCount": 0,
+      "unansweredCount": 0,
+      "totalQuestions": 10,
+      "timeSpentSeconds": 65,
+      "warningsCount": 0,
+      "submittedReason": "manual",
+      "addedPoints": 100000,
+      "attemptNumber": 1,
+      "isFirstAttempt": true,
+      "submittedAt": "2026-12-12T15:36:14.603Z",
+      "questionResults": [
+        {
+          "questionId": "aiq_1797089664310_0_682e",
+          "selectedOptionIndex": 1,
+          "correctOptionIndex": 1,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "125 va 75 sonlarini qo'shganda 200 hosil bo'ladi."
+        },
+        {
+          "questionId": "aiq_1797089664310_1_99ed",
+          "selectedOptionIndex": 0,
+          "correctOptionIndex": 0,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "1000 soni o'nta yuzlikdan iborat."
+        },
+        {
+          "questionId": "aiq_1797089664310_2_c2fb",
+          "selectedOptionIndex": 1,
+          "correctOptionIndex": 1,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "Perimetrni topish uchun barcha tomonlar qo'shiladi: (5 + 4) * 2 = 18 sm."
+        },
+        {
+          "questionId": "aiq_1797089664310_3_aa15",
+          "selectedOptionIndex": 1,
+          "correctOptionIndex": 1,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "Eng kichik tub son 2 hisoblanadi, chunki u faqat 1 ga va o'ziga bo'linadi."
+        },
+        {
+          "questionId": "aiq_1797089664310_4_6acc",
+          "selectedOptionIndex": 2,
+          "correctOptionIndex": 2,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "45 soni 5 ga qoldiqsiz bo'linadi, shuning uchun qoldiq 0 ga teng."
+        },
+        {
+          "questionId": "aiq_1797089664310_5_6969",
+          "selectedOptionIndex": 2,
+          "correctOptionIndex": 2,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "Bir sutka 24 soatdan iborat bo'lib, u 24:00 da yakunlanadi."
+        },
+        {
+          "questionId": "aiq_1797089664310_6_8ffa",
+          "selectedOptionIndex": 0,
+          "correctOptionIndex": 0,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "Avval 3 ni 7 ga ko'paytiramiz (21), so'ng 4 ni qo'shamiz va natija 25 chiqadi."
+        },
+        {
+          "questionId": "aiq_1797089664310_7_389c",
+          "selectedOptionIndex": 2,
+          "correctOptionIndex": 2,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "O'lchov birliklari jadvaliga ko'ra, 1 tonna aniq 1000 kilogrammga teng."
+        },
+        {
+          "questionId": "aiq_1797089664310_8_c703",
+          "selectedOptionIndex": 2,
+          "correctOptionIndex": 2,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "1/2 kasri butunning yarmisini bildiradi."
+        },
+        {
+          "questionId": "aiq_1797089664310_9_9d7a",
+          "selectedOptionIndex": 0,
+          "correctOptionIndex": 0,
+          "isCorrect": true,
+          "earnedPoints": 1000,
+          "maxPoints": 1000,
+          "explanation": "Diametr radiusdan ikki marta katta: 4 * 2 = 8 sm."
+        }
+      ]
+    },
     {
       "id": "sub_1796743105176_ydl",
       "testId": "0001",
@@ -932,6 +2559,115 @@
   ],
   "notifications": [
     {
+      "id": "notif_1797135554396_bpxf",
+      "title": "📝 Yangi test qo'shildi: 7-sinf Biologiya: Asosiy tushunchalar",
+      "text": "Behruz Jumaqulov tomonidan Biologiya fanidan 5 ta savolli yangi test yaratildi!",
+      "icon": "📝",
+      "tab": "problems",
+      "readBy": [],
+      "createdAt": "2026-12-13T04:19:14.419Z"
+    },
+    {
+      "id": "notif_1797135350902_79bt",
+      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
+      "text": "\"7-sinf Biologiya: Asosiy tushunchalar\" (Biologiya · 5 savol) endi Testlar va KITEST QUIZ da mavjud.",
+      "icon": "🎮",
+      "tab": "tests_list",
+      "readBy": [],
+      "createdAt": "2026-12-13T04:15:50.983Z"
+    },
+    {
+      "id": "notif_1797135336969_j8yi",
+      "title": "📝 Yangi test qo'shildi: 5-sinf Matematika: Katta Test (10 ball)",
+      "text": "Behruz Jumaqulov tomonidan Matematika fanidan 10 ta savolli yangi test yaratildi!",
+      "icon": "📝",
+      "tab": "problems",
+      "readBy": [],
+      "createdAt": "2026-12-13T04:15:36.988Z"
+    },
+    {
+      "id": "notif_1797135293242_hapm",
+      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
+      "text": "\"5-sinf Matematika: Katta Test (10 ball)\" (Matematika · 10 savol) endi Testlar va KITEST QUIZ da mavjud.",
+      "icon": "🎮",
+      "tab": "tests_list",
+      "readBy": [],
+      "createdAt": "2026-12-13T04:14:53.307Z"
+    },
+    {
+      "id": "notif_1797135242131_rh2x",
+      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
+      "text": "\"Fanlararo Katta Test (10 ta savol)\" (Informatika, Ingliz tili, Kimyo, Biologiya, Matematika · 10 savol) endi Testlar va KITEST QUIZ da mavjud.",
+      "icon": "🎮",
+      "tab": "tests_list",
+      "readBy": [],
+      "createdAt": "2026-12-13T04:14:02.219Z"
+    },
+    {
+      "id": "notif_1797089900220_f99w",
+      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
+      "text": "\"3-sinf Ingliz tili viktorinasi\" (Ingliz tili · 5 savol) endi Testlar va KITEST QUIZ da mavjud.",
+      "icon": "🎮",
+      "tab": "tests_list",
+      "readBy": [],
+      "createdAt": "2026-12-12T15:38:20.323Z"
+    },
+    {
+      "id": "notif_1797089774775_0r1e",
+      "userId": "aCJScfpPDoSagiZzL5q16A61nTH2",
+      "title": "🏆 100% Mukammal Natija — 5 sinf matematika",
+      "text": "Tabriklaymiz! Siz \"5 sinf matematika\" testini 100% ga yechdingiz va maxsus sertifikat + mukofotga ega bo'ldingiz!",
+      "icon": "🏆",
+      "tab": "submissions",
+      "readBy": [],
+      "createdAt": "2026-12-12T15:36:14.794Z"
+    },
+    {
+      "id": "notif_1797089684067_y28r",
+      "title": "📝 Yangi test qo'shildi: 5 sinf matematika",
+      "text": "Behruz Jumaqulov tomonidan Matematika fanidan 10 ta savolli yangi test yaratildi!",
+      "icon": "📝",
+      "tab": "problems",
+      "readBy": [],
+      "createdAt": "2026-12-12T15:34:44.084Z"
+    },
+    {
+      "id": "notif_1797089676007_4m0i",
+      "title": "📝 Yangi test qo'shildi: 5 sinf matematika",
+      "text": "Behruz Jumaqulov tomonidan Matematika fanidan 10 ta savolli yangi test yaratildi!",
+      "icon": "📝",
+      "tab": "problems",
+      "readBy": [],
+      "createdAt": "2026-12-12T15:34:36.029Z"
+    },
+    {
+      "id": "notif_1797089664317_p0uj",
+      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
+      "text": "\"5 sinf matematika\" (Matematika · 10 savol) endi Testlar va KITEST QUIZ da mavjud.",
+      "icon": "🎮",
+      "tab": "tests_list",
+      "readBy": [],
+      "createdAt": "2026-12-12T15:34:24.386Z"
+    },
+    {
+      "id": "notif_1797089634908_kuij",
+      "title": "📝 Yangi test qo'shildi: 5 sinf matematika",
+      "text": "Behruz Jumaqulov tomonidan Matematika fanidan 10 ta savolli yangi test yaratildi!",
+      "icon": "📝",
+      "tab": "problems",
+      "readBy": [],
+      "createdAt": "2026-12-12T15:33:54.922Z"
+    },
+    {
+      "id": "notif_1797089624902_vfw2",
+      "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
+      "text": "\"5 sinf matematika\" (Matematika · 10 savol) endi Testlar va KITEST QUIZ da mavjud.",
+      "icon": "🎮",
+      "tab": "tests_list",
+      "readBy": [],
+      "createdAt": "2026-12-12T15:33:44.988Z"
+    },
+    {
       "id": "notif_1797089520225_wtf4",
       "title": "🎮 Yangi KITEST QUIZ Testlar Bo'limiga Qo'shildi!",
       "text": "\"Matematika: Asosiy tushunchalar va masalalar\" (Matematika · 5 savol) endi Testlar va KITEST QUIZ da mavjud.",
@@ -1255,7 +2991,7 @@
       "requestingAmount": 4,
       "note": "Tezkor ayirboshlash: 200 Tanga bera olaman!",
       "status": "active",
-      "createdAt": "2026-12-12T15:31:42.983Z"
+      "createdAt": "2026-12-13T08:30:09.537Z"
     },
     {
       "id": "trade_init_2",
@@ -1269,7 +3005,7 @@
       "requestingAmount": 250,
       "note": "Reyting balimdan 300 ball taqdim etaman!",
       "status": "active",
-      "createdAt": "2026-12-12T15:31:42.983Z"
+      "createdAt": "2026-12-13T08:30:09.537Z"
     }
   ]
 }

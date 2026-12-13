@@ -32,7 +32,7 @@ export async function logPlatformActivity(params: {
   actorAppUserId?: string;
   actorEmail?: string;
   level?: 'info' | 'warn' | 'error';
-  category?: 'platform' | 'ai_studio' | 'quiz' | 'auth' | 'storage';
+  category?: 'platform' | 'ai_studio' | 'quiz' | 'course' | 'auth' | 'storage';
   action: string;
   message?: string;
   details?: Record<string, any>;

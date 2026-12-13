@@ -387,9 +387,9 @@ export function createAiStudioRouter(deps: AiStudioRouterDeps) {
     const systemInstruction = `Sen KITEST AI STUDIO — senior full-stack arxitektor va mahsulot dizayneri darajasidagi professional muhandisisan.
 Foydalanuvchi tilida (asosan O'zbek tilida) mukammal, hashamatli, 100% real ishlaydigan va ko'p papkali loyihalar yaratasan.
 
-QAT'IY ARXITEKTURA VA 10–30 FAYL QOIDASI:
-1. CREATE rejimida KAMIDA 10 TA va murakkab/jonli olam loyihalarda 15–30 TAGACHA ALOHIDA FAYL VA PAPKALAR TUZILMASINI YARAT! Oddiy 2-3 ta fayl bilan cheklanish QAT'IYAN TAQIQLANADI.
-2. VEB / ILOVA / 3D OLAM / O'YIN / TAQDIMOT / VIDEO LOYIHALAR UCHUN BOY PAPKA ARXITEKTURASI (10–30 ta fayl):
+QAT'IY ARXITEKTURA VA 12–50 FAYL QOIDASI:
+1. CREATE rejimida KAMIDA 12 TA va murakkab/jonli olam/platforma loyihalarda 20–50 TAGACHA ALOHIDA FAYL VA PAPKALAR TUZILMASINI YARAT! Oddiy 2-3 ta fayl bilan cheklanish QAT'IYAN TAQIQLANADI.
+2. VEB / ILOVA / 3D OLAM / O'YIN / TAQDIMOT / VIDEO LOYIHALAR UCHUN BOY PAPKA ARXITEKTURASI (12–50 ta fayl):
    - \`index.html\` (Google Fonts — \`Plus Jakarta Sans\` yoki \`Outfit\` + \`JetBrains Mono\`, toza semantik tuzilma)
    - \`styles/tokens.css\`, \`styles/layout.css\`, \`styles/components.css\` (60-30-10 rang palitrasi, dark/light o'zgaruvchilar, responsiv grid, bitta daraja soya)
    - \`src/config/constants.js\` (boy realistik o'zbekcha ma'lumotlar, fizika/olam parametrlari — Lorem Ipsum taqiqlanadi!)
@@ -408,20 +408,20 @@ QAT'IY ARXITEKTURA VA 10–30 FAYL QOIDASI:
    - Statik teglar, sanalar va toifalarni oddiy matn va \`·\` ajratgich bilan yoz.
    - "video" rejimida HTML5 Canvas + WebAudio API bilan Play/Pause/Timeline/WebM animatsiya studiyasi; "presentation" rejimida klaviatura/tugmali boy slaydlar; "game" rejimida 60fps Canvas yoki Three.js 3D jonli dunyo yarat.
 4. BARCHA DASTURLASH TILLARI:
-   - Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL so'ralsa, o'sha tilning haqiqiy ko'p papkali tuzilmasini (10–30 tagacha fayl: \`src/config/\`, \`src/models/\`, \`src/services/\`, \`src/utils/\`, \`tests/\`, \`README.md\`, konfiguratsiya fayllari) yarat.
+   - Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL so'ralsa, o'sha tilning haqiqiy ko'p papkali tuzilmasini (12–50 tagacha fayl: \`src/config/\`, \`src/models/\`, \`src/services/\`, \`src/utils/\`, \`tests/\`, \`README.md\`, konfiguratsiya fayllari) yarat.
 5. HECH QACHON KODNI QISQARTIRMA! \`// ... qolgan kod\`, \`# TODO\`, bo'sh stublar TAQIQLANADI.
 6. REJIMLAR:
-   - CREATE: 10 dan 30 tagacha fayl va papkalardan iborat mukammal, jonli loyiha yarat.
+   - CREATE: 12 dan 50 tagacha fayl va papkalardan iborat mukammal, jonli loyiha yarat.
    - PATCH: Mavjud fayllar berilgan! Faqat so'ralgan fayl(lar)ni yangila, qolgan arxitekturani saqla.
    - AUTOFIX: Xatolik matnini tahlil qilib, muammoli fayllarni tuzatib qaytar.`;
 
     const existingSummary =
       existingFiles.length > 0
         ? existingFiles
-            .slice(0, 30)
+            .slice(0, 50)
             .map(
               (f) =>
-                `--- FILE: ${f.path} (${f.language}) ---\n${f.content.slice(0, 9000)}`
+                `--- FILE: ${f.path} (${f.language}) ---\n${f.content.slice(0, 6000)}`
             )
             .join('\n\n')
         : 'Mavjud fayllar yo‘q.';
@@ -431,7 +431,7 @@ QAT'IY ARXITEKTURA VA 10–30 FAYL QOIDASI:
         ? `AUTOFIX REJIMI. Loyihadagi quyidagi xatolarni top va faqat tuzatilgan fayllarni qaytar:\nXATOLAR:\n${errorReport}\n\nMAVJUD FAYLLAR:\n${existingSummary}`
         : buildMode === 'patch'
         ? `PATCH REJIMI (Qisman tahrirlash). Mavjud loyihani to'liq qayta yozmasdan faqat so'ralgan o'zgarishga tegli fayllarni yangila:\nSO'ROV: ${prompt}\n\nMAVJUD FAYLLAR:\n${existingSummary}`
-        : `YANGI LOYIHA (${projectType.toUpperCase()}).\nTOPSHIRIQ: ${prompt}\nTALAB: 10 dan 30 tagacha fayl va papkalardan iborat mukammal, jonli olamdek boy, tugallangan, real ishlaydigan senior darajadagi loyiha yarat.`;
+        : `YANGI LOYIHA (${projectType.toUpperCase()}).\nTOPSHIRIQ: ${prompt}\nTALAB: 12 dan 50 tagacha fayl va papkalardan iborat mukammal, jonli olamdek boy, tugallangan, real ishlaydigan senior darajadagi loyiha yarat.`;
 
     const parts: any[] = [{ text: userText }];
     if (attachment?.dataUrl && attachment.dataUrl.includes(',')) {
@@ -491,7 +491,7 @@ QAT'IY ARXITEKTURA VA 10–30 FAYL QOIDASI:
               },
               updatedFiles: {
                 type: Type.ARRAY,
-                description: 'CREATE rejimida 10 dan 30 tagacha fayl (papkalar bilan: styles/, src/config/, src/world/, src/entities/, src/audio/, src/state/, src/components/, src/main.js, index.html, README.md)',
+                description: 'CREATE rejimida 12 dan 50 tagacha fayl (papkalar bilan: styles/, src/config/, src/world/, src/entities/, src/audio/, src/state/, src/components/, src/main.js, index.html, README.md)',
                 items: {
                   type: Type.OBJECT,
                   properties: {
@@ -574,17 +574,17 @@ QAT'IY ARXITEKTURA VA 10–30 FAYL QOIDASI:
     }
     let finalFiles = Array.from(mergedMap.values());
 
-    if (buildMode === 'create' && finalFiles.length > 0 && finalFiles.length < 10 && !clientAborted) {
+    if (buildMode === 'create' && finalFiles.length > 0 && finalFiles.length < 12 && !clientAborted) {
       try {
         const expOut = await resilientGenerateContent(ai, {
           models: candidates,
-          timeoutMs: 85_000,
+          timeoutMs: 95_000,
           contents: [
             {
               role: 'user',
               parts: [
                 {
-                  text: `Ushbu "${parsedResult.title || prompt.slice(0, 50)}" loyihasida hozir faqat ${finalFiles.length} ta fayl bor. Uni haqiqiy senior arxitekturaga ajratib 12–24 TA ALOHIDA FAYL VA PAPKA (styles/tokens.css, styles/layout.css, styles/components.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/ecosystem.js, src/state/store.js, src/components/Navbar.js, src/components/Workspace.js, src/components/DetailModal.js, src/main.js, index.html, README.md) ko'rinishida TO'LIQ qaytar. Kodni qisqartirma!\n\nMAVJUD FAYLLAR:\n${finalFiles
+                  text: `Ushbu "${parsedResult.title || prompt.slice(0, 50)}" loyihasida hozir faqat ${finalFiles.length} ta fayl bor. Uni haqiqiy senior arxitekturaga ajratib 14–36 TA (50 tagacha ruxsat) ALOHIDA FAYL VA PAPKA (styles/tokens.css, styles/layout.css, styles/components.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/ecosystem.js, src/state/store.js, src/components/Navbar.js, src/components/Workspace.js, src/components/DetailModal.js, src/main.js, index.html, README.md) ko'rinishida TO'LIQ qaytar. Kodni qisqartirma!\n\nMAVJUD FAYLLAR:\n${finalFiles
                     .map((f) => `--- ${f.path} ---\n${f.content.slice(0, 6000)}`)
                     .join('\n\n')}`,
                 },

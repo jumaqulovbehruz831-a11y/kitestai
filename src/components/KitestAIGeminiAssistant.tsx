@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { motion } from 'motion/react';
 import JSZip from 'jszip';
 import {
   Send,
@@ -69,6 +70,7 @@ import {
   bundleProjectFilesToHtml,
   countDistinctFolders,
 } from '../utils/projectBundler';
+import { KitestVideoScenePlayer } from './KitestVideoScenePlayer';
 
 export interface ProjectFileItem {
   path: string;
@@ -142,12 +144,15 @@ export interface WorkflowStepItem {
 }
 
 export interface MediaArtifactItem {
-  mediaType: 'image' | 'video' | 'music';
+  mediaType: 'image' | 'video' | 'music' | 'video_scene';
   url: string;
   mimeType: string;
   title: string;
   prompt?: string;
   lyrics?: string;
+  htmlCode?: string;
+  aspectRatio?: string;
+  durationSec?: number;
 }
 
 interface ChatMessageItem {
@@ -1530,10 +1535,10 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
         return;
       }
 
-      try {
+      const runStreamAttempt = async (attemptHeaders: Record<string, string>) => {
         const res = await fetch('/api/ai/chat-stream', {
           method: 'POST',
-          headers,
+          headers: attemptHeaders,
           signal: controller.signal,
           body: JSON.stringify({
             conversationId: activeConversationId,
@@ -1619,14 +1624,17 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     };
                     openArtifactInCanvas(chatArtifact);
                     void loadStudioProjects();
-                  } else if (act.type === 'media_artifact' && act.url && act.mediaType) {
+                  } else if (act.type === 'media_artifact' && (act.url || act.htmlCode) && act.mediaType) {
                     mediaArtifactsAcc.push({
                       mediaType: act.mediaType,
-                      url: String(act.url),
+                      url: String(act.url || ''),
                       mimeType: String(act.mimeType || 'application/octet-stream'),
                       title: String(act.title || 'AI Media'),
                       prompt: act.prompt ? String(act.prompt) : undefined,
                       lyrics: act.lyrics ? String(act.lyrics) : undefined,
+                      htmlCode: act.htmlCode ? String(act.htmlCode) : undefined,
+                      aspectRatio: act.aspectRatio ? String(act.aspectRatio) : undefined,
+                      durationSec: typeof act.durationSec === 'number' ? act.durationSec : undefined,
                     });
                   } else if (act.type === 'open_platform_test' && act.test) {
                     executedActions.push({
@@ -1657,6 +1665,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     act.type === 'navigate' ||
                     act.type === 'open_blog_post' ||
                     act.type === 'open_3d_book' ||
+                    act.type === 'open_video_course' ||
                     act.type === 'open_chat_room' ||
                     act.type === 'control_ui'
                   ) {
@@ -1677,7 +1686,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   acc = evt.answer || acc;
                   if (evt.confirmedSavedAiMsg) confirmedSaved = true;
                 } else if (evt.type === 'error') {
-                  if (executedActions.length === 0 && !chatArtifact && !quizArtifact) {
+                  if (executedActions.length === 0 && !chatArtifact && !quizArtifact && mediaArtifactsAcc.length === 0) {
                     throw new Error(evt.error || 'AI xatosi');
                   }
                 }
@@ -1691,15 +1700,30 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             streamOk = true;
           }
         }
+      };
+
+      try {
+        await runStreamAttempt(headers);
       } catch (streamErr: any) {
         if (streamErr?.name === 'AbortError' && !timedOut) throw streamErr;
       }
 
+      if (!streamOk && !timedOut) {
+        try {
+          setStreamingStatus("Asosiy AI kanali qayta ulanmoqda...");
+          const refreshedHeaders = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+          await runStreamAttempt(refreshedHeaders);
+        } catch (retryErr: any) {
+          if (retryErr?.name === 'AbortError' && !timedOut) throw retryErr;
+        }
+      }
+
       if (!streamOk) {
         setStreamingStatus('Zaxira kanal orqali javob tayyorlanmoqda...');
+        const fallbackHeaders = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
         const fallbackRes = await fetch('/api/ai/ask-gemini', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: fallbackHeaders,
           signal: timedOut ? undefined : controller.signal,
           body: JSON.stringify({
             prompt: q || (attachCopy ? `${attachCopy.name} faylini tahlil qil` : ''),
@@ -2714,69 +2738,82 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                               </div>
                             </div>
 
-                            {/* IN-CHAT GENERATED MEDIA ARTIFACTS (IMAGE / VIDEO / MUSIC) */}
+                            {/* IN-CHAT GENERATED MEDIA ARTIFACTS (IMAGE / VIDEO SCENE / VIDEO / MUSIC) */}
                             {m.mediaArtifacts && m.mediaArtifacts.length > 0 && (
                               <div className="space-y-3">
-                                {m.mediaArtifacts.map((med, medIdx) => (
-                                  <div
-                                    key={`${m.id}_med_${medIdx}`}
-                                    className={`rounded-2xl border overflow-hidden ${cardBg}`}
-                                  >
-                                    <div className="px-3.5 py-2 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                                      <span className="font-bold inline-flex items-center gap-1.5 truncate">
-                                        {med.mediaType === 'image' ? (
-                                          <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                                        ) : med.mediaType === 'video' ? (
-                                          <Video className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                                        ) : (
-                                          <Music className="w-3.5 h-3.5 text-violet-500 shrink-0" />
-                                        )}
-                                        <span className="truncate">{med.title}</span>
-                                      </span>
-                                      <a
-                                        href={med.url}
-                                        download={`${med.title.replace(/[^a-z0-9-_]+/gi, '_')}.${
-                                          med.mediaType === 'image'
-                                            ? 'png'
-                                            : med.mediaType === 'video'
-                                            ? 'mp4'
-                                            : 'wav'
-                                        }`}
-                                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
-                                      >
-                                        <Download className="w-3 h-3" />
-                                        <span>Yuklab olish</span>
-                                      </a>
-                                    </div>
-                                    <div className="p-3 bg-black/5 dark:bg-black/25 flex flex-col items-center justify-center gap-2">
-                                      {med.mediaType === 'image' && (
-                                        <img
-                                          src={med.url}
-                                          alt={med.title}
-                                          className="max-h-96 w-auto rounded-xl object-contain shadow-sm"
-                                        />
-                                      )}
-                                      {med.mediaType === 'video' && (
-                                        <video
-                                          src={med.url}
-                                          controls
-                                          playsInline
-                                          className="w-full max-h-96 rounded-xl bg-black"
-                                        />
-                                      )}
-                                      {med.mediaType === 'music' && (
-                                        <div className="w-full space-y-2">
-                                          <audio src={med.url} controls className="w-full" />
-                                          {med.lyrics && (
-                                            <div className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-wrap p-2.5 rounded-xl bg-white/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
-                                              {med.lyrics}
-                                            </div>
+                                {m.mediaArtifacts.map((med, medIdx) =>
+                                  med.mediaType === 'video_scene' ? (
+                                    <KitestVideoScenePlayer
+                                      key={`${m.id}_med_${medIdx}`}
+                                      title={med.title}
+                                      url={med.url}
+                                      htmlCode={med.htmlCode}
+                                      aspectRatio={med.aspectRatio}
+                                      durationSec={med.durationSec}
+                                    />
+                                  ) : (
+                                    <div
+                                      key={`${m.id}_med_${medIdx}`}
+                                      className={`rounded-2xl border overflow-hidden ${cardBg}`}
+                                    >
+                                      <div className="px-3.5 py-2 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                        <span className="font-bold inline-flex items-center gap-1.5 truncate">
+                                          {med.mediaType === 'image' ? (
+                                            <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                          ) : med.mediaType === 'video' ? (
+                                            <Video className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                          ) : (
+                                            <Music className="w-3.5 h-3.5 text-violet-500 shrink-0" />
                                           )}
-                                        </div>
-                                      )}
+                                          <span className="truncate">{med.title}</span>
+                                        </span>
+                                        <a
+                                          href={med.url}
+                                          download={`${med.title.replace(/[^a-z0-9-_]+/gi, '_')}.${
+                                            med.mediaType === 'image'
+                                              ? med.mimeType?.includes('svg')
+                                                ? 'svg'
+                                                : 'png'
+                                              : med.mediaType === 'video'
+                                              ? 'mp4'
+                                              : 'wav'
+                                          }`}
+                                          className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                                        >
+                                          <Download className="w-3 h-3" />
+                                          <span>Yuklab olish</span>
+                                        </a>
+                                      </div>
+                                      <div className="p-3 bg-black/5 dark:bg-black/25 flex flex-col items-center justify-center gap-2">
+                                        {med.mediaType === 'image' && (
+                                          <img
+                                            src={med.url}
+                                            alt={med.title}
+                                            className="max-h-96 w-auto rounded-xl object-contain shadow-sm"
+                                          />
+                                        )}
+                                        {med.mediaType === 'video' && (
+                                          <video
+                                            src={med.url}
+                                            controls
+                                            playsInline
+                                            className="w-full max-h-96 rounded-xl bg-black"
+                                          />
+                                        )}
+                                        {med.mediaType === 'music' && (
+                                          <div className="w-full space-y-2">
+                                            <audio src={med.url} controls className="w-full" />
+                                            {med.lyrics && (
+                                              <div className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-wrap p-2.5 rounded-xl bg-white/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                                                {med.lyrics}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
                                     </div>
-                                  </div>
-                                ))}
+                                  )
+                                )}
                               </div>
                             )}
 
@@ -3040,7 +3077,10 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
           {/* SLIDE-IN CANVAS EDITOR & LIVE INSPECTOR (responsive: full tab on <lg, 56% split on lg+) */}
           {canvasOpen && sidebarSection === 'chat' && projectFiles.length > 0 && (
-            <aside
+            <motion.aside
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.25, ease: 'easeOut' }}
               className={`${
                 mobileSplitTab === 'canvas' ? 'flex w-full' : 'hidden lg:flex'
               } lg:w-[56%] border-l flex-col min-h-0 overflow-hidden z-20 ${
@@ -3468,7 +3508,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   {isRefiningCanvas ? '...' : "O'zgartirish"}
                 </button>
               </div>
-            </aside>
+            </motion.aside>
           )}
 
           {/* 2. TASKS & TESTS SECTION */}

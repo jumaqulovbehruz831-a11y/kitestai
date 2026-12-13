@@ -23,6 +23,66 @@ export type QuizQuestionType =
   | 'image_quiz'
   | 'sequence';
 
+export type LiveGameMode =
+  | 'classic'
+  | 'team_battle'
+  | 'speed_blitz'
+  | 'survival'
+  | 'treasure';
+
+const TEAM_CONFIGS = [
+  { id: 'red', name: 'Qizil Burgutlar', color: '#E21B3C', emoji: '🦅' },
+  { id: 'blue', name: "Ko'k Bo'rilar", color: '#1368CE', emoji: '🐺' },
+  { id: 'gold', name: 'Oltin Sherlar', color: '#D89E00', emoji: '🦁' },
+  { id: 'green', name: 'Yashil Qoplonlar', color: '#26890C', emoji: '🐆' },
+] as const;
+
+function normalizeLiveGameMode(val: any): LiveGameMode {
+  const s = String(val || '').trim();
+  if (['classic', 'team_battle', 'speed_blitz', 'survival', 'treasure'].includes(s)) {
+    return s as LiveGameMode;
+  }
+  return 'classic';
+}
+
+function getTreasureMultiplier(pin: string, qIdx: number): number {
+  const multipliers = [1.5, 2, 1.5, 3, 2, 2.5];
+  const seed = pin.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0) + Math.max(0, qIdx) * 7;
+  return multipliers[seed % multipliers.length] || 2;
+}
+
+function computeModePoints(params: {
+  gameMode: LiveGameMode;
+  basePoints: number;
+  speedRatio: number;
+  newStreak: number;
+  isCorrect: boolean;
+  livesBefore: number;
+  pin: string;
+  qIdx: number;
+}): number {
+  if (!params.isCorrect) return 0;
+  if (params.gameMode === 'survival' && params.livesBefore <= 0) {
+    return 0;
+  }
+  const pts = params.basePoints || 1000;
+  if (params.gameMode === 'speed_blitz') {
+    const streakBonus = Math.min(450, (params.newStreak - 1) * 110);
+    return Math.round(pts * (0.45 + 1.05 * params.speedRatio)) + streakBonus;
+  }
+  if (params.gameMode === 'survival') {
+    const streakBonus = Math.min(300, (params.newStreak - 1) * 75);
+    return Math.round(pts * (0.5 + 0.5 * params.speedRatio)) + streakBonus + 250;
+  }
+  if (params.gameMode === 'treasure') {
+    const mult = getTreasureMultiplier(params.pin, params.qIdx);
+    const streakBonus = Math.min(300, (params.newStreak - 1) * 75);
+    return Math.round((Math.round(pts * (0.5 + 0.5 * params.speedRatio)) + streakBonus) * mult);
+  }
+  const streakBonus = Math.min(300, (params.newStreak - 1) * 75);
+  return Math.round(pts * (0.5 + 0.5 * params.speedRatio)) + streakBonus;
+}
+
 export interface KitestLiteQuestion {
   id: string;
   questionType?: QuizQuestionType;
@@ -805,6 +865,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
 
     const rawQuestions = safeJsonParse<KitestLiteQuestion[]>(room.questionsJson, []);
     const settings = safeJsonParse<Record<string, any>>(room.settingsJson, {});
+    const gameMode = normalizeLiveGameMode(settings.gameMode);
     const qIdx = room.currentQuestionIndex;
 
     const sanitizedQuestions = rawQuestions.map((q, idx) => {
@@ -839,14 +900,20 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
           bg: '#4F46E5',
           frame: 'classic',
         });
-        const answeredCount = Object.keys(answeredMap).length;
+        const answeredEntries = Object.values(answeredMap);
+        const answeredCount = answeredEntries.length;
+        const wrongCount = answeredEntries.filter((entry: any) => entry && entry.isCorrect === false).length;
+        const livesLeft = Math.max(0, 3 - wrongCount);
         const accuracyPct =
           answeredCount > 0 ? Math.round((p.correctCount / answeredCount) * 100) : 0;
+        const team = String(avatar.team || '').trim() || undefined;
         return {
           id: p.id,
           participantKey: p.participantKey,
           name: p.name,
           avatar,
+          team,
+          livesLeft,
           score: p.score,
           streak: p.streak,
           correctCount: p.correctCount,
@@ -859,6 +926,22 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         };
       })
       .sort((a, b) => b.score - a.score || b.correctCount - a.correctCount);
+
+    const teamLeaderboard =
+      gameMode === 'team_battle'
+        ? TEAM_CONFIGS.map((tm) => {
+            const members = leaderboard.filter((p) => p.team === tm.id);
+            const totalScore = members.reduce((sum, m) => sum + (m.score || 0), 0);
+            return {
+              id: tm.id,
+              name: tm.name,
+              color: tm.color,
+              emoji: tm.emoji,
+              membersCount: members.length,
+              totalScore,
+            };
+          }).sort((a, b) => b.totalScore - a.totalScore)
+        : [];
 
     const optionCounts = [0, 0, 0, 0];
     if (qIdx >= 0) {
@@ -884,7 +967,10 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       currentQuestionIndex: room.currentQuestionIndex,
       questionStartedAt: room.questionStartedAt,
       isLocked: room.isLocked,
-      settings,
+      settings: { ...settings, gameMode },
+      gameMode,
+      treasureMultiplier: gameMode === 'treasure' && qIdx >= 0 ? getTreasureMultiplier(room.pin, qIdx) : 1,
+      teamLeaderboard,
       questionsCount: sanitizedQuestions.length,
       questions: sanitizedQuestions,
       participants: leaderboard,
@@ -966,6 +1052,13 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
                 }
               }
 
+              const latestSettings = safeJsonParse<Record<string, any>>(latestRoom.settingsJson, {});
+              const gameMode = normalizeLiveGameMode(latestSettings.gameMode);
+              const wrongCountBefore = Object.values(answeredMap).filter(
+                (entry: any) => entry && entry.isCorrect === false
+              ).length;
+              const livesBefore = Math.max(0, 3 - wrongCountBefore);
+
               const isCorrect = evaluateQuestionSubmission(q, {
                 optionIndex: optIdx,
                 selectedIndices: selIndices,
@@ -973,8 +1066,16 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
               });
               const speedRatio = Math.max(0.25, Math.min(0.95, 1 - delay / ((q.timeLimitSec || 20) * 1200)));
               const newStreak = isCorrect ? freshBot.streak + 1 : 0;
-              const streakBonus = isCorrect ? Math.min(300, (newStreak - 1) * 75) : 0;
-              const pointsEarned = isCorrect ? Math.round((q.points || 1000) * (0.5 + 0.5 * speedRatio)) + streakBonus : 0;
+              const pointsEarned = computeModePoints({
+                gameMode,
+                basePoints: q.points || 1000,
+                speedRatio,
+                newStreak,
+                isCorrect,
+                livesBefore,
+                pin,
+                qIdx: qIndex,
+              });
 
               answeredMap[String(qIndex)] = {
                 optionIndex: optIdx,
@@ -1314,6 +1415,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     if (!pin) pin = String(Date.now()).slice(-6);
 
     const mode = req.body?.mode === 'homework' ? 'homework' : 'live';
+    const gameMode = normalizeLiveGameMode(req.body?.gameMode);
     await sqlDb.insert(kitestLiteRooms).values({
       pin,
       title: quiz.title,
@@ -1328,6 +1430,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       settingsJson: JSON.stringify({
         enableMiniGames: req.body?.enableMiniGames !== false,
         enableMusic: req.body?.enableMusic !== false,
+        gameMode,
         quizKey,
       }),
       isLocked: false,
@@ -1454,6 +1557,7 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       enableMusic: req.body?.enableMusic !== false,
       shuffleOptions: Boolean(req.body?.shuffleOptions),
       pointsMultiplier: Math.max(1, Number(req.body?.pointsMultiplier) || 1),
+      gameMode: normalizeLiveGameMode(req.body?.gameMode),
     };
 
     try {
@@ -1537,9 +1641,20 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       .limit(1);
 
     const authUser = await resolveTeacherCaller(req);
+    const roomSettings = safeJsonParse<Record<string, any>>(room.settingsJson, {});
+    const gameMode = normalizeLiveGameMode(roomSettings.gameMode);
     const rawAvatar = req.body?.avatar || { emoji: '🦊', bg: '#4F46E5', accessory: 'crown' };
+    let chosenTeam = String(req.body?.team || rawAvatar?.team || '').trim();
+    if (gameMode === 'team_battle' && !TEAM_CONFIGS.some((t) => t.id === chosenTeam)) {
+      const existingAll = await sqlDb
+        .select({ id: kitestLiteParticipants.id })
+        .from(kitestLiteParticipants)
+        .where(eq(kitestLiteParticipants.roomPin, pin));
+      chosenTeam = TEAM_CONFIGS[existingAll.length % TEAM_CONFIGS.length].id;
+    }
     const avatarPayload = {
       ...rawAvatar,
+      ...(chosenTeam ? { team: chosenTeam } : {}),
       ...(authUser?.id ? { appUserId: authUser.id } : {}),
     };
 
@@ -1635,10 +1750,10 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
         .where(eq(kitestLiteParticipants.roomPin, pin));
       const existingKeys = new Set(existingParts.map((p) => p.participantKey));
       const sampleBots = [
-        { key: 'bot_alisher', name: 'Alisher (AI)', avatar: { emoji: '🤖', bg: '#1368CE', accessory: '⚡' } },
-        { key: 'bot_madina', name: 'Madina (AI)', avatar: { emoji: '🦉', bg: '#9333EA', accessory: '👑' } },
-        { key: 'bot_sardor', name: 'Sardor (AI)', avatar: { emoji: '🦁', bg: '#26890C', accessory: '🔥' } },
-        { key: 'bot_zarina', name: 'Zarina (AI)', avatar: { emoji: '🐼', bg: '#D89E00', accessory: '🎓' } },
+        { key: 'bot_alisher', name: 'Alisher (AI)', avatar: { emoji: '🤖', bg: '#1368CE', accessory: '⚡', team: 'red' } },
+        { key: 'bot_madina', name: 'Madina (AI)', avatar: { emoji: '🦉', bg: '#9333EA', accessory: '👑', team: 'blue' } },
+        { key: 'bot_sardor', name: 'Sardor (AI)', avatar: { emoji: '🦁', bg: '#26890C', accessory: '🔥', team: 'gold' } },
+        { key: 'bot_zarina', name: 'Zarina (AI)', avatar: { emoji: '🐼', bg: '#D89E00', accessory: '🎓', team: 'green' } },
       ];
       for (const b of sampleBots) {
         if (!existingKeys.has(b.key)) {
@@ -1826,6 +1941,13 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
       });
     }
 
+    const roomSettings = safeJsonParse<Record<string, any>>(room.settingsJson, {});
+    const gameMode = normalizeLiveGameMode(roomSettings.gameMode);
+    const wrongCountBefore = Object.values(answeredMap).filter(
+      (entry: any) => entry && entry.isCorrect === false
+    ).length;
+    const livesBefore = Math.max(0, 3 - wrongCountBefore);
+
     const isCorrect = evaluateQuestionSubmission(q, {
       optionIndex,
       selectedIndices,
@@ -1837,10 +1959,16 @@ export function createKitestLiteRouter(deps: KitestLiteRouterDeps) {
     const maxMs = (q.timeLimitSec || 20) * 1000;
     const speedRatio = Math.max(0.15, Math.min(1, 1 - elapsedMs / (maxMs * 1.4)));
     const newStreak = isCorrect ? part.streak + 1 : 0;
-    const streakBonus = isCorrect ? Math.min(300, (newStreak - 1) * 75) : 0;
-    const pointsEarned = isCorrect
-      ? Math.round((q.points || 1000) * (0.5 + 0.5 * speedRatio)) + streakBonus
-      : 0;
+    const pointsEarned = computeModePoints({
+      gameMode,
+      basePoints: q.points || 1000,
+      speedRatio,
+      newStreak,
+      isCorrect,
+      livesBefore,
+      pin,
+      qIdx: questionIndex,
+    });
 
     answeredMap[String(questionIndex)] = {
       optionIndex,

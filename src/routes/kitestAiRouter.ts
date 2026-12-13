@@ -71,7 +71,9 @@ export interface KitestAiRouterDeps {
     passingPercent?: number;
     description?: string;
     questions?: any[];
-  }) => { ok: boolean; error?: string; forbidden?: boolean; test?: any };
+  }) =>
+    | Promise<{ ok: boolean; error?: string; forbidden?: boolean; test?: any }>
+    | { ok: boolean; error?: string; forbidden?: boolean; test?: any };
   saveCourseToDb?: (course: {
     title: string;
     subject: string;
@@ -1247,8 +1249,8 @@ KITEST PLATFORMASI FUNKSIYALARI HAQIDA:
 DASTURLASH, JONLI OLAM (3D / O'YIN) VA MEDIA BO'YICHA SIFAT QOIDALARI (JUDA MUHIM!):
 1. BARCHA TILLARDA KOD YOZ: Foydalanuvchi qaysi dasturlash tilini so'rasa (Python, C++, C#, Java, Kotlin, Swift, Dart, Go, Rust, PHP, SQL, TypeScript, JavaScript, React, Node.js, Bash va boshqalar), AYNAN o'sha tilda yoz! Hech qachon Python/C++/Java/TS so'ralganda HTML ga o'girib yuborma!
 2. UZUN, TO'LIQ VA MUKAMMAL KOD: Kodni HECH QACHON qisqartirma ("// ... qolgan kod", "# TODO", "pass # ..." kabi chala qismlar TAQIQLANADI!). Barcha modullar, funksiyalar, klasslar, edge-case tekshiruvlari va aniq izohlar bilan to'liq tugallangan kod ber.
-3. SPLIT-OYNA (30 FAYLGACHA JONLI OLAM VA PLATFORMALAR):
-   - Agar foydalanuvchi to'liq platforma, veb-sayt, 3D o'yin / "jonli olam" (Three.js/WebGL/Canvas2D), simulyator, backend/CLI yoki ko'p faylli loyiha yaratishni/o'zgartirishni so'rasa -> ALBATTA \`create_in_chat_project\` vositasini chaqir! U 10 tadan 30 tagacha papka va fayl yaratib, jonli previewda ishga tushiradi.
+3. SPLIT-OYNA (50 FAYLGACHA JONLI OLAM VA PLATFORMALAR):
+   - Agar foydalanuvchi to'liq platforma, veb-sayt, 3D o'yin / "jonli olam" (Three.js/WebGL/Canvas2D), simulyator, backend/CLI yoki ko'p faylli loyiha yaratishni/o'zgartirishni so'rasa -> ALBATTA \`create_in_chat_project\` vositasini chaqir! U 12 tadan 50 tagacha papka va fayl yaratib, yon oynada ko'z oldida jonli ishga tushiradi.
    - O'yin va simulyatsiyalar HECH QACHON oddiy kubik yoki bo'sh sahna bo'lmasin — tirik tabiat, yorug'lik, soyalar, atmosfera, harakatlanuvchi jonzotlar/NPC, WebAudio ovoz effekti, boshqaruv va HUD bilan haqiqiy jonli olam qilib yoz.
 4. RASM, VIDEO VA MUSIQA HAR DOIM ISHLAYDI:
    - Foydalanuvchi rasm so'rasa -> ALBATTA \`generate_image\` vositasini chaqir!
@@ -1308,7 +1310,7 @@ QAT'IY QOIDALAR:
       userParts.push({ text: combinedUserPrompt });
       contents.push({ role: 'user', parts: userParts });
 
-      // Configure SSE headers
+      // Configure SSE headers & flush 2KB proxy-bypass padding so external domains stream smoothly
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
@@ -1316,10 +1318,23 @@ QAT'IY QOIDALAR:
       if (typeof (res as any).flushHeaders === 'function') {
         (res as any).flushHeaders();
       }
+      try {
+        res.write(`: ${' '.repeat(2048)}\n\n`);
+      } catch {}
 
       let streamClosed = false;
+      const sseKeepAlive = setInterval(() => {
+        if (streamClosed || res.writableEnded) return;
+        try {
+          res.write(`: ping\n\n`);
+        } catch {}
+      }, 3000);
       req.on('close', () => {
         streamClosed = true;
+        clearInterval(sseKeepAlive);
+      });
+      res.on('finish', () => {
+        clearInterval(sseKeepAlive);
       });
 
       const sendEvent = (payload: Record<string, any>) => {
@@ -1860,22 +1875,22 @@ QAT'IY QOIDALAR:
               );
             const existingWorkspaceBlock =
               activeWorkspace && Array.isArray(activeWorkspace.files) && activeWorkspace.files.length > 0
-                ? `\nMAVJUD LOYIHA FAYLLARI (SHUNI YANGILANG VA PAPKA TUZILMASINI SAQLAB QOLING, 30 FAYLGACHA KENGAYTIRISH MUMKIN):\n${activeWorkspace.files
-                    .slice(0, 30)
+                ? `\nMAVJUD LOYIHA FAYLLARI (SHUNI YANGILANG VA PAPKA TUZILMASINI SAQLAB QOLING, 50 FAYLGACHA KENGAYTIRISH MUMKIN):\n${activeWorkspace.files
+                    .slice(0, 50)
                     .map(
                       (f) =>
-                        `--- ${f.path} ---\n${String(f.content || '').slice(0, 4000)}`
+                        `--- ${f.path} ---\n${String(f.content || '').slice(0, 3200)}`
                     )
                     .join('\n\n')}\n`
                 : '';
 
             const buildPrompt = isNonWebCodeProject
-              ? `Foydalanuvchi uchun "${resolvedLang || projType}" da to'liq, uzun, modulli va senior darajadagi ko'p papkali dasturiy loyiha yarat yoki yangila.\nNomi: ${projTitle}\nTil / Stek: ${resolvedLang || projType}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nQOIDALAR:\n1. 10 TADAN 26 TAGACHA (maksimal 30 tagacha) ALOHIDA FAYL VA PAPKALAR YARAT! Masalan Python uchun: README.md, requirements.txt, pyproject.toml, src/__init__.py, src/config/settings.py, src/models/entities.py, src/models/world_state.py, src/repositories/storage.py, src/services/engine.py, src/services/simulation.py, src/services/analytics.py, src/utils/validators.py, src/utils/formatters.py, src/cli/commands.py, src/main.py, tests/test_engine.py, tests/test_models.py.\n2. SOXTA index.html YARATMA (faqat foydalanuvchi alohida veb interfeys so'ragan bo'lmasa).\n3. Har bir faylning "content" maydonida toza ko'p qatorli format (haqiqiy yangi qatorlar va standart indentatsiya) ishlating.\n4. KODNI HECH QACHON QISQARTIRMA! "// ... qolgan kod", "# TODO", "pass" kabi bo'sh joylar taqiqlanadi.`
-              : `Foydalanuvchi uchun senior mahsulot muhandisi va dunyo quruvchi (world-builder) darajasida hashamatli, tirik va chuqur ishlaydigan ko'p papkali ${projType} yarat yoki yangila.\nNomi: ${projTitle}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nMAJBURIY ARXITEKTURA (12 TADAN 30 TAGACHA MODULLI FAYL VA PAPKALAR):\n- Agar oddiy ilova/sayt bo'lsa kamida 12-18 ta fayl, agar 3D/O'yin/Simulyator/Katta platforma bo'lsa 18-30 tagacha fayl yoz!\nPapka namunasi:\n1. index.html — Google Fonts (Plus Jakarta Sans / Outfit + JetBrains Mono), semantik HTML va barcha CSS/JS bog'lanishlar.\n2. styles/tokens.css — 60-30-10 neytral-ustuvor rang palitrasi, dark/light o'zgaruvchilar, soya tokenlari.\n3. styles/layout.css — 1440px dan 375px mobilgacha moslashuvchan grid/canvas layout.\n4. styles/components.css — yagona darajali kartalar, HUD overlay, tugmalar, jadvallar (tabular-nums), modallar.\n5. src/config/constants.js — boy o'zbekcha ma'lumotlar, fizika/olam parametrlari, darajalar.\n6. src/config/presets.js — kun/tun va mavzu/biome sozlamalari.\n7. src/utils/helpers.js — formatlash, vektor/rang matematikasi, localStorage, xavfsiz escape.\n8. src/audio/soundEngine.js — WebAudio API orqali nol tashqi MP3 talab qiladigan jonli protsedural ambient musiqa va interaktiv SFX (yoqish/o'chirish tugmasi bilan).\n9. src/state/store.js — reaktiv holat, ball, inventar, yutuqlar va saqlash.\n10. ${wants3DOrLivingWorld ? 'src/world/terrain.js, src/world/atmosphere.js, src/world/lighting.js — jonli relef, osmon/yulduz/bulut, dinamik quyosh/soyalar, suv/shamol shader yoki animatsiya' : 'src/services/dataService.js, src/services/analytics.js — real hisob-kitoblar va filtrlar'}\n11. ${wants3DOrLivingWorld ? 'src/entities/player.js, src/entities/npcEcosystem.js, src/entities/particles.js — boshqariladigan qahramon/kamera, mustaqil harakatlanadigan jonli NPC/hayvonlar/transportlar, yomg‘ir/chang/uchqun zarralari!' : 'src/components/Navbar.js, src/components/Sidebar.js, src/components/Workspace.js, src/components/Charts.js'}\n12. ${wants3DOrLivingWorld ? 'src/engine/physics.js, src/engine/loop.js, src/ui/hud.js, src/components/Navbar.js, src/components/Modal.js' : 'src/components/Modal.js, src/components/Toast.js, src/ui/shortcuts.js'}\n13. src/main.js — barcha modullarni bog‘lash, WASD/strelka/sichqoncha/touch boshqaruvi, kamera rejimi.\n14. README.md — arxitektura tavsifi.\n(Barcha JS fayllarda toza ES \`import\`/\`export\` yoki \`window.App = window.App || {};\` global namespace ishlating — ikkisi ham jonli previewda to'liq ishlaydi.)\n\nJONLI OLAM VA DIZAYN QOIDALARI:\n- ${wants3DOrLivingWorld ? 'THREE.JS (https://unpkg.com/three@0.160.0/build/three.min.js) yoki 60fps Retina Canvas2D orqali HAQIQIY TIRIK OLAM qur! Oddiy bo‘sh tekislik va 1 ta kubik QAT’IYAN TAQIQLANADI! Quyidagilar majburiy: ko‘p qatlamli relef/muhit, osmon gradienti + quyosh/oy dinamikasi, soyalar (PCFSoftShadowMap), harakatlanuvchi bulutlar/daraxtlar/suv to‘lqini, o‘zaro ta’sir qiluvchi obyektlar/NPClar/zarralar, silliq kamera orbit/follow, WebAudio muhit tovushi, aniq boshqaruv yo‘riqnomasi va jonli HUD.' : 'Oddiy siyohrang AI shablonlaridan voz kech! Statik teg/sanalarni oddiy matn va · ajratgich bilan yoz (pill-badge quticha qilma), karta ichiga karta qo‘yma, qalin chap chiziq (border-left) ishlatma.'}\n- Har bir fayl haqiqiy, to‘liq, xatosiz va boy mazmunli bo‘lsin. Qisqartirish va TODO qat'iyan taqiqlanadi.`;
+              ? `Foydalanuvchi uchun "${resolvedLang || projType}" da to'liq, uzun, modulli va senior darajadagi ko'p papkali dasturiy loyiha yarat yoki yangila.\nNomi: ${projTitle}\nTil / Stek: ${resolvedLang || projType}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nQOIDALAR:\n1. 12 TADAN 50 TAGACHA (murakkab platformalar uchun 25-50 ta) ALOHIDA FAYL VA PAPKALAR YARAT! Masalan Python/TS/C++/Java/Go uchun: README.md, konfiguratsiya fayllari, src/config/, src/models/, src/repositories/, src/services/, src/controllers/, src/utils/, src/engine/, src/cli/, src/main.*, tests/.\n2. SOXTA index.html YARATMA (faqat foydalanuvchi alohida veb interfeys so'ragan bo'lmasa).\n3. Har bir faylning "content" maydonida toza ko'p qatorli format (haqiqiy yangi qatorlar va standart indentatsiya) ishlating.\n4. KODNI HECH QACHON QISQARTIRMA! "// ... qolgan kod", "# TODO", "pass" kabi bo'sh joylar taqiqlanadi.`
+              : `Foydalanuvchi uchun senior mahsulot muhandisi va dunyo quruvchi (world-builder) darajasida hashamatli, tirik va chuqur ishlaydigan ko'p papkali ${projType} yarat yoki yangila.\nNomi: ${projTitle}\nTalablar: ${requirements}\n${existingWorkspaceBlock}\nMAJBURIY ARXITEKTURA (14 TADAN 50 TAGACHA MODULLI FAYL VA PAPKALAR):\n- Oddiy ilova/sayt bo'lsa 14-24 ta fayl, katta platforma / 3D O'yin / Simulyator / EdTech / SaaS bo'lsa 25-50 tagacha alohida papkali fayl yoz!\nPapka namunasi:\n1. index.html — Google Fonts (Plus Jakarta Sans / Outfit + JetBrains Mono), semantik HTML va barcha CSS/JS bog'lanishlar.\n2. styles/tokens.css, styles/layout.css, styles/components.css, styles/animations.css — 60-30-10 rang palitrasi, dark/light o'zgaruvchilar, silliq GPU animatsiyalar, responsive grid/canvas.\n3. src/config/constants.js, src/config/presets.js, src/config/i18n.js — boy o'zbekcha ma'lumotlar, fizika/olam/platforma parametrlari.\n4. src/utils/helpers.js, src/utils/validators.js, src/utils/math.js — formatlash, vektor/rang matematikasi, localStorage, xavfsiz escape.\n5. src/audio/soundEngine.js — WebAudio API orqali nol tashqi MP3 talab qiladigan jonli protsedural ambient musiqa va interaktiv SFX (yoqish/o'chirish tugmasi bilan).\n6. src/state/store.js, src/state/actions.js — reaktiv holat, ball, inventar, yutuqlar va saqlash.\n7. ${wants3DOrLivingWorld ? 'src/world/terrain.js, src/world/atmosphere.js, src/world/lighting.js, src/world/weather.js — jonli relef, osmon/yulduz/bulut, dinamik quyosh/soyalar, suv/shamol animatsiyasi' : 'src/services/dataService.js, src/services/analytics.js, src/services/exportService.js — real hisob-kitoblar, qidiruv va filtrlar'}\n8. ${wants3DOrLivingWorld ? 'src/entities/player.js, src/entities/npcEcosystem.js, src/entities/particles.js, src/entities/items.js — boshqariladigan qahramon/kamera, mustaqil harakatlanadigan jonli NPC/hayvonlar/transportlar, zarralar!' : 'src/components/Navbar.js, src/components/Sidebar.js, src/components/Workspace.js, src/components/Charts.js, src/components/Cards.js'}\n9. ${wants3DOrLivingWorld ? 'src/engine/physics.js, src/engine/loop.js, src/ui/hud.js, src/components/Navbar.js, src/components/Modal.js' : 'src/components/Modal.js, src/components/Toast.js, src/components/Table.js, src/ui/shortcuts.js'}\n10. src/main.js — barcha modullarni bog'lash, boshqaruv va ishga tushirish.\n11. README.md — arxitektura tavsifi.\n(Barcha JS fayllarda toza ES \`import\`/\`export\` yoki \`window.App = window.App || {};\` global namespace ishlating — ikkisi ham jonli previewda to'liq ishlaydi.)\n\nJONLI OLAM VA DIZAYN QOIDALARI:\n- ${wants3DOrLivingWorld ? 'THREE.JS (https://unpkg.com/three@0.160.0/build/three.min.js) yoki 60fps Retina Canvas2D orqali HAQIQIY TIRIK OLAM qur! Oddiy bo‘sh tekislik va 1 ta kubik QAT’IYAN TAQIQLANADI! Quyidagilar majburiy: ko‘p qatlamli relef/muhit, osmon gradienti + quyosh/oy dinamikasi, soyalar (PCFSoftShadowMap), harakatlanuvchi bulutlar/daraxtlar/suv to‘lqini, o‘zaro ta’sir qiluvchi obyektlar/NPClar/zarralar, silliq kamera orbit/follow, WebAudio muhit tovushi, aniq boshqaruv yo‘riqnomasi va jonli HUD.' : 'Oddiy siyohrang AI shablonlaridan voz kech! Statik teg/sanalarni oddiy matn va · ajratgich bilan yoz (pill-badge quticha qilma), karta ichiga karta qo‘yma, qalin chap chiziq (border-left) ishlatma.'}\n- Har bir fayl haqiqiy, to‘liq, xatosiz va boy mazmunli bo‘lsin. Qisqartirish va TODO qat'iyan taqiqlanadi.`;
 
             const genOut = await resilientGenerateContent(ai, {
               preferredModel: 'gemini-4-hydrogen',
-              timeoutMs: 150_000,
+              timeoutMs: 180_000,
               contents: [
                 {
                   role: 'user',
@@ -1884,7 +1899,7 @@ QAT'IY QOIDALAR:
               ],
               config: {
                 systemInstruction:
-                  "Sen senior full-stack arxitektor, 3D grafik muhandis va mahsulot dizaynerisan. Kerak bo'lganda 12 tadan 30 tagacha papka va fayldan iborat chuqur modulli loyihalar yarat. O'yin va simulyatsiyalarda har doim tirik muhit, atmosfera, dinamik yorug'lik, zarralar, WebAudio ovoz va silliq boshqaruvga ega haqiqiy 'jonli olam' qur. Hech qachon kodni qisqartirma.",
+                  "Sen senior full-stack arxitektor, 3D grafik muhandis va mahsulot dizaynerisan. Kerak bo'lganda 14 tadan 50 tagacha papka va fayldan iborat chuqur modulli loyihalar yarat. O'yin va simulyatsiyalarda har doim tirik muhit, atmosfera, dinamik yorug'lik, zarralar, WebAudio ovoz va silliq boshqaruvga ega haqiqiy 'jonli olam' qur. Hech qachon kodni qisqartirma.",
                 maxOutputTokens: 65536,
                 thinkingConfig: { thinkingLevel: deepReasoning ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM },
                 responseMimeType: 'application/json',
@@ -1895,7 +1910,7 @@ QAT'IY QOIDALAR:
                     summary: { type: Type.STRING },
                     files: {
                       type: Type.ARRAY,
-                      description: '10 tadan 30 tagacha modulli fayl (styles/*, src/config/*, src/utils/*, src/audio/*, src/world/*, src/entities/*, src/engine/*, src/state/*, src/components/*, src/main.js, index.html, README.md)',
+                      description: '14 tadan 50 tagacha modulli fayl (styles/*, src/config/*, src/utils/*, src/audio/*, src/world/*, src/entities/*, src/engine/*, src/state/*, src/components/*, src/main.js, index.html, README.md)',
                       items: {
                         type: Type.OBJECT,
                         properties: {
@@ -1941,7 +1956,7 @@ QAT'IY QOIDALAR:
 
           let files: Array<{ path: string; language: string; content: string; isEntry: boolean }> =
             Array.isArray(parsed.files) && parsed.files.length > 0
-              ? parsed.files.slice(0, 30).map((f: any, i: number) => ({
+              ? parsed.files.slice(0, 50).map((f: any, i: number) => ({
                   path: String(
                     f.path || (i === 0 ? (isNonWebCodeProject ? 'main.txt' : 'index.html') : `file_${i}.txt`)
                   )
@@ -1953,22 +1968,22 @@ QAT'IY QOIDALAR:
                 }))
               : [];
 
-          // If model produced fewer than 10 files on a fresh creation, ask for architectural expansion into 12-24 modular files
-          if (files.length > 0 && files.length < 10 && !activeWorkspace?.files?.length) {
+          // If model produced fewer than 12 files on a fresh creation, expand into 16-36 modular files
+          if (files.length > 0 && files.length < 12 && !activeWorkspace?.files?.length) {
             try {
               sendEvent({
                 type: 'status',
-                text: `Arxitektura kengaytirilmoqda (${files.length} → 14+ papka/fayl)...`,
+                text: `Arxitektura kengaytirilmoqda (${files.length} → 16+ papka/fayl)...`,
               });
               const expandOut = await resilientGenerateContent(ai, {
                 preferredModel: 'gemini-3.5-flash-lite',
-                timeoutMs: 90_000,
+                timeoutMs: 110_000,
                 contents: [
                   {
                     role: 'user',
                     parts: [
                       {
-                        text: `Quyidagi "${projTitle}" loyihasida hozir faqat ${files.length} ta fayl bor. Uni haqiqiy senior va jonli olam arxitekturasiga ajratib 12 TADAN 24 TAGACHA ALOHIDA FAYL VA PAPKA (masalan: styles/tokens.css, styles/layout.css, styles/components.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/actors.js, src/state/store.js, src/components/Navbar.js, src/components/Workspace.js, src/components/Modal.js, src/main.js, index.html, README.md) ko'rinishida TO'LIQ qaytar. Funksionallik, tirik muhit, ovoz va dizaynni yanada boyit, kodni qisqartirma!\n\nHOZIRGI FAYLLAR:\n${files
+                        text: `Quyidagi "${projTitle}" loyihasida hozir faqat ${files.length} ta fayl bor. Uni haqiqiy senior va jonli olam arxitekturasiga ajratib 16 TADAN 36 TAGACHA (50 tagacha ruxsat) ALOHIDA FAYL VA PAPKA (masalan: styles/tokens.css, styles/layout.css, styles/components.css, styles/animations.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/actors.js, src/state/store.js, src/components/Navbar.js, src/components/Workspace.js, src/components/Modal.js, src/main.js, index.html, README.md) ko'rinishida TO'LIQ qaytar. Funksionallik, tirik muhit, ovoz va dizaynni yanada boyit, kodni qisqartirma!\n\nHOZIRGI FAYLLAR:\n${files
                           .map((f) => `--- ${f.path} ---\n${f.content.slice(0, 5000)}`)
                           .join('\n\n')}`,
                       },
@@ -2005,7 +2020,7 @@ QAT'IY QOIDALAR:
                 .trim();
               const expParsed = JSON.parse(expText);
               if (Array.isArray(expParsed?.files) && expParsed.files.length >= files.length) {
-                files = expParsed.files.slice(0, 30).map((f: any, i: number) => ({
+                files = expParsed.files.slice(0, 50).map((f: any, i: number) => ({
                   path: String(f.path || `src/module_${i}.js`).trim().replace(/^\/+/, ''),
                   language: String(f.language || resolvedLang || 'text'),
                   content: normalizeFileContent(f.content),
@@ -2800,7 +2815,7 @@ QAT'IY QOIDALAR:
           const isDraftOnly = !caller;
 
           if (caller && deps.editPlatformTestInDb) {
-            const editRes = deps.editPlatformTestInDb({
+            const editRes = await deps.editPlatformTestInDb({
               testId: matched.id,
               actorId: caller.appUserId || caller.sqlUser.uid,
               actorEmail: caller.sqlUser.email,
@@ -3345,17 +3360,19 @@ QAT'IY QOIDALAR:
               }
             }
           } catch (liteToolErr: any) {
-            console.warn('[KITESTAI Plain Fallback]:', liteToolErr?.message);
+            console.warn('[KITESTAI Tool-Preserving Non-Stream Fallback]:', liteToolErr?.message);
             const { response: plainResp, usedModel: plainModel } =
               await resilientGenerateContent(ai, {
                 preferredModel: 'gemini-3.5-flash-lite',
-                timeoutMs: 50_000,
+                timeoutMs: 55_000,
                 contents,
                 config: {
                   systemInstruction,
+                  tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
                 },
               });
             usedModelName = plainModel;
+            collectChunkParts(plainResp);
             const piece = plainResp?.text || '';
             if (piece) {
               if (!fullAnswer) {
@@ -3367,18 +3384,20 @@ QAT'IY QOIDALAR:
             }
           }
         } else {
-          // gemini-3.5-flash-lite already tried streaming with tools; run a lightweight plain non-stream call once
+          // gemini-3.5-flash-lite already tried streaming with tools; keep tools active on non-stream retry!
           const { response: plainResp, usedModel: plainModel } =
             await resilientGenerateContent(ai, {
               preferredModel: 'gemini-3.5-flash-lite',
               maxRetriesPerModel: 2,
-              timeoutMs: 50_000,
+              timeoutMs: 55_000,
               contents,
               config: {
-                systemInstruction: systemInstruction.slice(0, 6000),
+                systemInstruction: systemInstruction.slice(0, 9000),
+                tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
               },
             });
           usedModelName = plainModel;
+          collectChunkParts(plainResp);
           const piece = plainResp?.text || '';
           if (piece) {
             if (!fullAnswer) {

@@ -581,15 +581,36 @@ export interface Contest {
 
 export type VideoSizePreset = 'sm' | 'md' | 'lg' | 'full' | 'custom';
 
+export interface CourseMaterialItem {
+  id: string;
+  title: string;
+  url: string;
+  type?: 'pdf' | 'doc' | 'link' | 'code';
+}
+
+export interface CourseUserProgress {
+  completedLessonIds: string[];
+  lastLessonId?: string;
+  lastPositionSec?: number;
+  percent?: number;
+  updatedAt?: string;
+  certificateSerial?: string;
+}
+
 export interface CourseLessonPart {
   id: string;
   partNumber: number;
+  moduleTitle?: string;
   title: string;
+  durationMin?: number;
   videoUrl: string;
   videoSizePreset: VideoSizePreset;
   customWidthPx?: number;
   aspectRatio?: '16:9' | '4:3' | '21:9' | '9:16';
   authorMessage: string;
+  subtitlesText?: string;
+  materials?: CourseMaterialItem[];
+  isPreviewFree?: boolean;
   attachedTestId?: string;
   inlineQuestions?: QuizQuestion[];
 }
@@ -598,17 +619,26 @@ export interface CourseItem {
   id: string;
   title: string;
   subject: string;
+  category?: string;
+  level?: 'Boshlangich' | "O'rta" | 'Pro' | 'Olimpiada';
+  durationLabel?: string;
   description: string;
   coverColor?: string;
+  coverImageUrl?: string;
   authorId: string;
   authorName: string;
   authorEmail: string;
   authorAvatarUrl?: string;
+  instructorBio?: string;
+  rating?: number;
+  isFeatured?: boolean;
+  certificateEnabled?: boolean;
   createdAt: string;
   lessons: CourseLessonPart[];
   attachedTestId?: string;
   viewsCount: number;
   completedUserIds: string[];
+  progressMap?: Record<string, CourseUserProgress>;
   requiresApproval?: boolean;
   enrolledUserIds?: string[];
   pendingEnrollmentUserIds?: string[];

@@ -440,6 +440,8 @@ export default function App() {
     test: TestItem;
     nonce: number;
   } | null>(null);
+  const [editingTest, setEditingTest] = useState<TestItem | null>(null);
+  const [aiSelectedCourseId, setAiSelectedCourseId] = useState<string | null>(null);
   const [isQuizCurtainActive, setIsQuizCurtainActive] = useState<boolean>(false);
   const [quizCurtainPhase, setQuizCurtainPhase] = useState<'expanding' | 'fading'>('expanding');
   const [sectionPulseSeq, setSectionPulseSeq] = useState<number>(0);
@@ -1609,6 +1611,7 @@ export default function App() {
             mode: (detail.projectType || 'website') as any,
             prompt: String(detail.title || ''),
             htmlCode: String(htmlFile.content),
+            files: detail.files,
             authorId: currentUser?.id || '',
             authorName: currentUser?.name || 'KITESTAI',
             viewsCount: 0,
@@ -1629,18 +1632,37 @@ export default function App() {
             : [createdTest, ...prev]
         );
         closeSideDrawerOnSmallScreen();
-        void fetchPlatformState();
+        if (!detail.isDraftOnly) {
+          void fetchPlatformState();
+        }
         if (detail.liveBuild) {
           setSelectedTest(null);
+          setEditingTest(detail.editMode ? createdTest : null);
           setAiLiveTestDraft({ test: createdTest, nonce: Date.now() });
           navigateTab('create_test');
         } else {
           setAiLiveTestDraft(null);
+          setEditingTest(null);
           navigateTab('tests_list');
           if (detail.autoOpen !== false) {
             setSelectedTest(createdTest);
           }
         }
+        return;
+      }
+
+      if (detail.type === 'open_video_course' && detail.course) {
+        const newCourse = detail.course as CourseItem;
+        setCourses((prev) => [
+          newCourse,
+          ...prev.filter((c) => c.id !== newCourse.id),
+        ]);
+        setAiSelectedCourseId(newCourse.id);
+        closeSideDrawerOnSmallScreen();
+        if (!detail.isDraftOnly) {
+          void fetchPlatformState();
+        }
+        navigateTab('courses');
         return;
       }
 
@@ -2860,8 +2882,18 @@ export default function App() {
                         isAdminUnlocked={isAdminUnlocked}
                         externalSearchQuery={globalSearchQuery}
                         onSelectTest={handleSelectTest}
+                        onEditTest={(testToEdit) => {
+                          setSelectedTest(null);
+                          setAiLiveTestDraft(null);
+                          setEditingTest(testToEdit);
+                          navigateTab('create_test');
+                        }}
                         onPlayTestAsQuiz={(test, mode) => handlePlayTestAsQuiz(test, mode)}
-                        onOpenCreateTest={() => navigateTab('create_test')}
+                        onOpenCreateTest={() => {
+                          setEditingTest(null);
+                          setAiLiveTestDraft(null);
+                          navigateTab('create_test');
+                        }}
                       />
                     ) : currentTab === 'courses' ? (
                       <CoursesView
@@ -2871,6 +2903,11 @@ export default function App() {
                         isAdminUnlocked={isAdminUnlocked}
                         adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
+                        focusedCourseId={aiSelectedCourseId}
+                        onClearFocusedCourse={() => setAiSelectedCourseId(null)}
+                        onOpenAiCourseCreator={(promptText) =>
+                          launchKitestAiStudio(promptText, 'app')
+                        }
                         onRefreshState={fetchPlatformState}
                         onSelectTest={handleSelectTest}
                         onRequireLogin={() => openDedicatedAuthPage('login')}
@@ -2993,14 +3030,17 @@ export default function App() {
                         isAdminUnlocked={isAdminUnlocked}
                         adminPasscode={adminSessionToken}
                         soundEnabled={soundEnabled}
+                        editingTest={editingTest}
                         aiLiveDraft={aiLiveTestDraft}
                         onAiLiveDraftComplete={(completedTest) => {
                           setAiLiveTestDraft(null);
+                          setEditingTest(null);
                           setCurrentTab('tests_list');
                           setSelectedTest(completedTest);
                         }}
                         onTestCreated={(newTest) => {
                           setAiLiveTestDraft(null);
+                          setEditingTest(null);
                           setTests((prev) => [
                             newTest,
                             ...prev.filter((t) => t.id !== newTest.id),
@@ -3009,8 +3049,19 @@ export default function App() {
                           setCurrentTab('problems');
                           setSelectedTest(newTest);
                         }}
+                        onTestUpdated={(updatedTest) => {
+                          setAiLiveTestDraft(null);
+                          setEditingTest(null);
+                          setTests((prev) =>
+                            prev.map((t) => (t.id === updatedTest.id ? updatedTest : t))
+                          );
+                          void fetchPlatformState();
+                          setCurrentTab('tests_list');
+                          setSelectedTest(updatedTest);
+                        }}
                         onCancel={() => {
                           setAiLiveTestDraft(null);
+                          setEditingTest(null);
                           navigateTab('problems');
                         }}
                       />
@@ -3325,9 +3376,16 @@ export default function App() {
               <ProblemDetail
                 test={selectedTest}
                 currentUser={currentUser}
+                isAdminUnlocked={isAdminUnlocked}
                 submissions={submissions}
                 soundEnabled={soundEnabled}
                 onBack={() => setSelectedTest(null)}
+                onEditTest={(testToEdit) => {
+                  setSelectedTest(null);
+                  setAiLiveTestDraft(null);
+                  setEditingTest(testToEdit);
+                  navigateTab('create_test');
+                }}
                 onRequireLogin={() => openDedicatedAuthPage('login')}
                 onOpenCertificate={(cert) => setActiveCertificate(cert)}
                 onOpenCertificatesStore={() => setIsCertificatesStoreOpen(true)}

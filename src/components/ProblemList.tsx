@@ -15,6 +15,7 @@ import {
   Shuffle,
   BookOpen,
   Gamepad2,
+  Pencil,
 } from 'lucide-react';
 
 interface ProblemListProps {
@@ -25,6 +26,7 @@ interface ProblemListProps {
   mode?: 'problems' | 'tests_list';
   externalSearchQuery?: string;
   onSelectTest: (test: TestItem) => void;
+  onEditTest?: (test: TestItem) => void;
   onOpenCreateTest: () => void;
   onPlayTestAsQuiz?: (test: TestItem, mode: 'solo' | 'bots' | 'live' | 'minigame') => void;
 }
@@ -37,6 +39,7 @@ export const ProblemList: React.FC<ProblemListProps> = ({
   mode = 'problems',
   externalSearchQuery = '',
   onSelectTest,
+  onEditTest,
   onOpenCreateTest,
   onPlayTestAsQuiz,
 }) => {
@@ -443,6 +446,30 @@ export const ProblemList: React.FC<ProblemListProps> = ({
                         <span>Quiz</span>
                       </button>
                     )}
+
+                    {onEditTest &&
+                      (isAdminUnlocked ||
+                        currentUser?.role === 'admin' ||
+                        (currentUser?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+                        (currentUser &&
+                          ((t.authorId && t.authorId === currentUser.id) ||
+                            (t.authorEmail &&
+                              currentUser.email &&
+                              t.authorEmail.toLowerCase() ===
+                                currentUser.email.toLowerCase())))) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditTest(t);
+                          }}
+                          title="Testni tahrirlash"
+                          className="py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Tahrirlash</span>
+                        </button>
+                      )}
                   </div>
                 </div>
               );

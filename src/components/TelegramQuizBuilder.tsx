@@ -29,9 +29,11 @@ interface TelegramQuizBuilderProps {
   isAdminUnlocked?: boolean;
   adminPasscode?: string;
   soundEnabled?: boolean;
+  editingTest?: TestItem | null;
   aiLiveDraft?: { test: TestItem; nonce: number } | null;
   onAiLiveDraftComplete?: (test: TestItem) => void;
   onTestCreated: (newTest: TestItem) => void;
+  onTestUpdated?: (updatedTest: TestItem) => void;
   onCancel: () => void;
 }
 
@@ -77,9 +79,11 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
   isAdminUnlocked = false,
   adminPasscode = '',
   soundEnabled = true,
+  editingTest = null,
   aiLiveDraft = null,
   onAiLiveDraftComplete,
   onTestCreated,
+  onTestUpdated,
   onCancel,
 }) => {
   // Test metadata: Test nomi, Vaqt, 1 savolga ball
@@ -185,15 +189,20 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
     const doneTid = window.setTimeout(() => {
       if (cancelled) return;
       playKitestSound('finish', soundEnabled);
+      const isDraftOnly = Boolean((t as any).isDraftOnly);
       setAiBuildStatus({
         active: true,
-        stepLabel: `Tayyor! "${t.title}" (${total} ta savol) bazaga saqlandi va Testlar bo'limiga joylandi.`,
+        stepLabel: isDraftOnly
+          ? `Tayyor! "${t.title}" (${total} ta savol) qoralama sifatida tuzildi.`
+          : `Tayyor! "${t.title}" (${total} ta savol) bazaga saqlandi va Testlar bo'limiga joylandi.`,
         progress: total,
         total,
         completed: true,
       });
       setSuccessNotice(
-        `KITESTAI "${t.title}" testini yaratib Testlar bo'limiga saqladi (${total} ta savol).`
+        isDraftOnly
+          ? `KITESTAI "${t.title}" testini jonli tuzdi (${total} ta savol). Bazaga saqlash uchun tizimga kiring.`
+          : `KITESTAI "${t.title}" testini yaratib Testlar bo'limiga saqladi (${total} ta savol).`
       );
       const navTid = window.setTimeout(() => {
         if (!cancelled) {
@@ -210,9 +219,59 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
     };
   }, [aiLiveDraft?.nonce]);
 
-  // Keyin hamma ham test yarata olmasin: faqat Admin, Creator, ruxsat olganlar yoki VIP Premium (yoki AI live demonstration)
+  // Populate form when editing an existing test
+  React.useEffect(() => {
+    if (!editingTest || aiLiveDraft?.test) return;
+    setError('');
+    setSuccessNotice('');
+    setAiBuildStatus(null);
+    setTitle(editingTest.title || '');
+    setSubject(editingTest.subject || SUBJECT_LIST[0]);
+    setDifficulty(editingTest.difficulty || "O'rta");
+    setDurationMinutes(editingTest.durationMinutes || 30);
+    setPassingPercent(editingTest.passingPercent || 60);
+    setDescription(editingTest.description || '');
+    setShuffleQuestions(Boolean(editingTest.shuffleQuestions));
+    setShowExplanations(
+      editingTest.showExplanations !== undefined ? Boolean(editingTest.showExplanations) : true
+    );
+    const qs = Array.isArray(editingTest.questions) ? editingTest.questions : [];
+    setDefaultQuestionPoints(qs[0]?.points || 1);
+    setQuestionCards(
+      qs.length > 0
+        ? qs.map((q) => ({
+            id: q.id || `q_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            text: q.text || '',
+            showCodeField: Boolean(q.codeSnippet),
+            codeSnippet: q.codeSnippet || '',
+            imageUrl: q.imageUrl,
+            options:
+              Array.isArray(q.options) && q.options.length >= 2
+                ? [...q.options]
+                : ['', '', '', ''],
+            correctOptionIndex: Math.max(0, Number(q.correctOptionIndex) || 0),
+            explanation: q.explanation || '',
+            points: Math.max(1, Number(q.points) || 1),
+          }))
+        : [createEmptyQuestionCard(1)]
+    );
+    setActivePreviewIdx(0);
+    setPreviewSelectedOption(null);
+  }, [editingTest?.id, aiLiveDraft?.test]);
+
+  const isEditingOwner = Boolean(
+    editingTest &&
+      currentUser &&
+      ((editingTest.authorId && editingTest.authorId === currentUser.id) ||
+        (editingTest.authorEmail &&
+          currentUser.email &&
+          editingTest.authorEmail.toLowerCase() === currentUser.email.toLowerCase()))
+  );
+
+  // Keyin hamma ham test yarata olmasin: faqat Admin, Creator, ruxsat olganlar, VIP Premium, muallif yoki AI live demonstration
   const isAuthorized = Boolean(
     aiLiveDraft?.test ||
+      isEditingOwner ||
       (currentUser &&
         (currentUser.role === 'admin' ||
           currentUser.role === 'creator' ||
@@ -451,8 +510,12 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
         'x-user-email': currentUser?.email || ADMIN_EMAIL,
         ...(isAdminUnlocked && adminPasscode ? { 'x-admin-session': adminPasscode } : {}),
       });
-      const res = await fetch('/api/tests', {
-        method: 'POST',
+      const isUpdatingExisting = Boolean(editingTest && !(editingTest as any).isDraftOnly);
+      const endpoint = isUpdatingExisting
+        ? `/api/tests/${encodeURIComponent(editingTest!.id)}`
+        : '/api/tests';
+      const res = await fetch(endpoint, {
+        method: isUpdatingExisting ? 'PUT' : 'POST',
         headers,
         body: JSON.stringify({
           title: effectiveTitle,
@@ -479,7 +542,11 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
       }
 
       playKitestSound('finish', soundEnabled);
-      onTestCreated(data.test);
+      if (isUpdatingExisting && onTestUpdated) {
+        onTestUpdated(data.test);
+      } else {
+        onTestCreated(data.test);
+      }
     } catch {
       setError('Server bilan bog‘lanishda xatolik yuz berdi');
     } finally {
@@ -566,7 +633,9 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
               <span>Yaratuvchi: {currentUser?.name}</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              Yangi Test Yaratish ({questionCards.length} ta savol)
+              {editingTest
+                ? `Testni Tahrirlash (#${editingTest.id} · ${questionCards.length} savol)`
+                : `Yangi Test Yaratish (${questionCards.length} ta savol)`}
             </h1>
           </div>
         </div>
@@ -599,6 +668,8 @@ export const TelegramQuizBuilder: React.FC<TelegramQuizBuilderProps> = ({
             <span>
               {isSubmitting
                 ? 'Saqlanmoqda...'
+                : editingTest
+                ? `💾 O'zgarishlarni Saqlash (${questionCards.length} savol · ${totalPoints} ball)`
                 : `💾 Saqlash va Nashr Qilish (${questionCards.length} savol · ${totalPoints} ball)`}
             </span>
           </motion.button>

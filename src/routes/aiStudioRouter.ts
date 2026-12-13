@@ -29,6 +29,7 @@ import {
   extractReadableGeminiError,
   resilientGenerateContent,
 } from '../services/geminiResilientService.ts';
+import { bundleProjectFilesToHtml } from '../utils/projectBundler.ts';
 
 export interface AiStudioRouterDeps {
   getGeminiClient: () => GoogleGenAI | null;
@@ -48,94 +49,6 @@ export interface AiStudioRouterDeps {
     authorName: string;
     authorUsername?: string;
   }) => void;
-}
-
-function bundleProjectFilesToHtml(files: ProjectFilePayload[], title: string): string {
-  const htmlFile =
-    files.find((f) => f.path.toLowerCase() === 'index.html') ||
-    files.find((f) => f.language === 'html' || f.path.endsWith('.html'));
-
-  const cssFiles = files.filter((f) => f.language === 'css' || f.path.endsWith('.css'));
-  const jsFiles = files.filter(
-    (f) =>
-      f.language === 'javascript' ||
-      f.language === 'js' ||
-      f.path.endsWith('.js')
-  );
-  const tsxFiles = files.filter(
-    (f) =>
-      f.language === 'tsx' ||
-      f.language === 'jsx' ||
-      f.language === 'typescript' ||
-      f.path.endsWith('.tsx') ||
-      f.path.endsWith('.jsx')
-  );
-
-  const combinedCss = cssFiles.map((c) => `/* ${c.path} */\n${c.content}`).join('\n\n');
-  const combinedJs = jsFiles.map((j) => `/* ${j.path} */\n${j.content}`).join('\n\n');
-
-  if (htmlFile) {
-    let html = htmlFile.content || '';
-    if (combinedCss && !html.includes(combinedCss.slice(0, 40))) {
-      const styleTag = `<style>\n${combinedCss}\n</style>`;
-      html = html.includes('</head>')
-        ? html.replace('</head>', `${styleTag}\n</head>`)
-        : `${styleTag}\n${html}`;
-    }
-    if (combinedJs && !html.includes(combinedJs.slice(0, 40))) {
-      const scriptTag = `<script>\n${combinedJs}\n</script>`;
-      html = html.includes('</body>')
-        ? html.replace('</body>', `${scriptTag}\n</body>`)
-        : `${html}\n${scriptTag}`;
-    }
-    return html;
-  }
-
-  if (tsxFiles.length > 0) {
-    const codePreview = tsxFiles
-      .map((f) => `// === ${f.path} ===\n${f.content}`)
-      .join('\n\n');
-    return `<!DOCTYPE html>
-<html lang="uz">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>${title.replace(/</g, '&lt;')}</title>
-<style>${combinedCss || 'body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;margin:0;padding:24px;}'}</style>
-</head>
-<body>
-<div id="root"></div>
-<script type="module">
-${combinedJs}
-</script>
-<pre style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:16px;overflow:auto;font-size:12px;color:#93c5fd;">${codePreview
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')}</pre>
-</body>
-</html>`;
-  }
-
-  // Non-web multi-language project summary preview
-  const fileCards = files
-    .map(
-      (f) =>
-        `<div style="background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-bottom:14px;">
-          <div style="font-family:monospace;font-size:12px;color:#38bdf8;margin-bottom:8px;">${f.path.replace(/</g, '&lt;')} (${f.language})</div>
-          <pre style="margin:0;overflow:auto;font-size:12px;color:#e2e8f0;white-space:pre-wrap;">${f.content
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')}</pre>
-        </div>`
-    )
-    .join('');
-
-  return `<!DOCTYPE html>
-<html lang="uz">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/</g, '&lt;')}</title></head>
-<body style="margin:0;padding:24px;font-family:system-ui,sans-serif;background:#020617;color:#f8fafc;">
-  <h1 style="font-size:20px;margin:0 0 16px;">${title.replace(/</g, '&lt;')}</h1>
-  ${fileCards}
-</body>
-</html>`;
 }
 
 export function createAiStudioRouter(deps: AiStudioRouterDeps) {
@@ -471,33 +384,44 @@ export function createAiStudioRouter(deps: AiStudioRouterDeps) {
       clientAborted = true;
     });
 
-    const systemInstruction = `Sen KITEST AI STUDIO — senior full-stack va tizim dasturchisi darajasidagi professional AI muhandisisan.
-Foydalanuvchining tilida (asosan O'zbek tilida) mukammal, real ishlaydigan, uzun va to'liq tugallangan ko'p faylli loyihalar yaratasan (kod ichiga keraksiz muallif shiorlari qo'shma).
+    const systemInstruction = `Sen KITEST AI STUDIO — senior full-stack arxitektor va mahsulot dizayneri darajasidagi professional muhandisisan.
+Foydalanuvchi tilida (asosan O'zbek tilida) mukammal, hashamatli, 100% real ishlaydigan va ko'p papkali loyihalar yaratasan.
 
-QOIDALAR:
-1. BARCHA DASTURLASH TILLARI QOIDASI (JUDA MUHIM!):
-   - Agar foydalanuvchi Python, C++, C#, Java, Kotlin/Android, Go, Rust, PHP, SQL, TypeScript, React, Node.js/Express, CLI dastur, backend API yoki kutubxona so'rasa, AYNAN o'sha tilda toza, modulli, ko'p faylli, uzun va to'liq ishlaydigan kod yoz (masalan: \`main.py\`, \`models.py\`, \`services.py\`, \`requirements.txt\`, \`README.md\` yoki \`main.cpp\`, \`engine.hpp\`, \`engine.cpp\`, \`CMakeLists.txt\` yoki \`src/App.tsx\`, \`server.ts\`, \`schema.sql\`).
-   - Backend/CLI/C++/Python/Java kabi tizimli loyihalarga soxta \`index.html\` qo'shishga MAJBUR EMASSAN (faqat foydalanuvchi web UI yoki vizual preview ham so'ragan bo'lsa qo'sh).
-2. VEB / O'YIN / TAQDIMOT / VIDEO LOYIHALAR:
-   - Agar projectType "website", "app", "game", "design", "presentation", yoki "video" bo'lsa va foydalanuvchi web frontend so'rasa:
-   - Brauzer sandbox iframe ichida darhol ishga tushadigan toza modulli fayllar yoz: masalan \`index.html\`, \`styles.css\`, \`app.js\`.
-   - "video" rejimida HTML5 Canvas + WebAudio API yordamida Play/Pause, timeline, sahnalar va animatsiyali real interaktiv video pleyer/montaj studiyasi yarat.
-   - "presentation" rejimida klaviatura/tugma bilan slayd almashadigan, dizayni boy interaktiv taqdimot yarat.
-   - "game" rejimida 60fps HTML5 Canvas yoki Three.js 3D o'yin yarat (ball, boshqaruv, ovoz/effektlar, qayta boshlash).
-3. UZUNLIK VA SIFAT (QAT'IY):
-   - HECH QACHON kodni qisqartirma! \`// ... qolgan qismi\`, \`# TODO\`, \`pass # keyinroq\` kabi chala joylar QAT'IYAN TAQIQLANADI.
-   - Har bir faylni to'liq, edge-case tekshiruvlari, tiplar, validatsiya va aniq tuzilma bilan yoz.
-4. REJIMLAR:
-   - CREATE rejimi: Noldan to'liq arxitektura va ko'p faylli loyiha yarat.
-   - PATCH rejimi: Mavjud fayllar berilgan! Faqat kerakli fayl(lar)ni yangilab updatedFiles ichida qaytar, boshqa qismlarni buzma.
-   - AUTOFIX rejimi: Xatolik matnini tahlil qilib, muammoli fayllarni tuzatib qaytar.`;
+QAT'IY ARXITEKTURA VA 10–30 FAYL QOIDASI:
+1. CREATE rejimida KAMIDA 10 TA va murakkab/jonli olam loyihalarda 15–30 TAGACHA ALOHIDA FAYL VA PAPKALAR TUZILMASINI YARAT! Oddiy 2-3 ta fayl bilan cheklanish QAT'IYAN TAQIQLANADI.
+2. VEB / ILOVA / 3D OLAM / O'YIN / TAQDIMOT / VIDEO LOYIHALAR UCHUN BOY PAPKA ARXITEKTURASI (10–30 ta fayl):
+   - \`index.html\` (Google Fonts — \`Plus Jakarta Sans\` yoki \`Outfit\` + \`JetBrains Mono\`, toza semantik tuzilma)
+   - \`styles/tokens.css\`, \`styles/layout.css\`, \`styles/components.css\` (60-30-10 rang palitrasi, dark/light o'zgaruvchilar, responsiv grid, bitta daraja soya)
+   - \`src/config/constants.js\` (boy realistik o'zbekcha ma'lumotlar, fizika/olam parametrlari — Lorem Ipsum taqiqlanadi!)
+   - \`src/utils/helpers.js\`, \`src/utils/math.js\` (formatlash, vektor/shovqin/interpolatsiya matematikasi, CSV/JSON eksport)
+   - \`src/audio/soundEngine.js\` (WebAudio API yordamida tirik atrof-muhit tovushlari, shamol, qadam, effektlar sintezatori)
+   - \`src/world/lighting.js\`, \`src/world/environment.js\`, \`src/world/terrain.js\` (jonli olam so'ralganda: osmon, suv, ob-havo, tun/kun sikli, dinamik yorug'lik va soyalar)
+   - \`src/entities/player.js\`, \`src/entities/ecosystem.js\`, \`src/entities/particles.js\` (mustaqil harakatlanuvchi jonzotlar/NPC/zarralar tizimi)
+   - \`src/state/store.js\` (\`localStorage\` saqlash, qidiruv/filtr/tartiblash)
+   - \`src/components/Navbar.js\`, \`src/components/Workspace.js\`, \`src/components/DetailModal.js\`, \`src/ui/hud.js\`
+   - \`src/main.js\` (ishga tushirish, 60fps delta-time tsikli, klaviatura/sichqoncha boshqaruvi)
+   - \`README.md\`
+   * Barcha JS fayllarda \`window.App = window.App || {};\` yoki toza ES \`import\`/\`export\` ishlating.
+3. "JONLI OLAM" (LIVING WORLD) VA SENIOR DIZAYN QOIDALARI:
+   - O'yin, 3D dunyo, simulyatsiya yoki interaktiv olam so'ralganda: Three.js (https://unpkg.com/three@0.160.0/build/three.min.js) yoki yuqori aniqlikdagi 60fps HTML5 Canvas orqali HAQIQIY JONLI OLAM yarat — dinamik quyosh/oy va yumshoq soyalar, shamolda tebranuvchi daraxtlar yoki to'lqinlanuvchi suv, mustaqil AI xulq-atvorli personajlar/qushlar/zarralar, kun-tun almashinuvi, birinchi shaxs yoki orbit kamera, WebAudio fon ovozlari va jonli HUD paneli!
+   - Oddiy AI shablonlaridan (hamma joyda siyohrang gradient, bo'sh statistik qutichalar, statik metadata atrofida pill-badge qutichalar, matn yonida bezak pulsatsiya nuqtalar, \`border-left: 4px\`, karta ichida karta) MUTLAQO VOZ KECH!
+   - Statik teglar, sanalar va toifalarni oddiy matn va \`·\` ajratgich bilan yoz.
+   - "video" rejimida HTML5 Canvas + WebAudio API bilan Play/Pause/Timeline/WebM animatsiya studiyasi; "presentation" rejimida klaviatura/tugmali boy slaydlar; "game" rejimida 60fps Canvas yoki Three.js 3D jonli dunyo yarat.
+4. BARCHA DASTURLASH TILLARI:
+   - Python, C++, Java, Kotlin, TypeScript, React, Node.js, Go, Rust, SQL so'ralsa, o'sha tilning haqiqiy ko'p papkali tuzilmasini (10–30 tagacha fayl: \`src/config/\`, \`src/models/\`, \`src/services/\`, \`src/utils/\`, \`tests/\`, \`README.md\`, konfiguratsiya fayllari) yarat.
+5. HECH QACHON KODNI QISQARTIRMA! \`// ... qolgan kod\`, \`# TODO\`, bo'sh stublar TAQIQLANADI.
+6. REJIMLAR:
+   - CREATE: 10 dan 30 tagacha fayl va papkalardan iborat mukammal, jonli loyiha yarat.
+   - PATCH: Mavjud fayllar berilgan! Faqat so'ralgan fayl(lar)ni yangila, qolgan arxitekturani saqla.
+   - AUTOFIX: Xatolik matnini tahlil qilib, muammoli fayllarni tuzatib qaytar.`;
 
     const existingSummary =
       existingFiles.length > 0
         ? existingFiles
+            .slice(0, 30)
             .map(
               (f) =>
-                `--- FILE: ${f.path} (${f.language}) ---\n${f.content.slice(0, 12000)}`
+                `--- FILE: ${f.path} (${f.language}) ---\n${f.content.slice(0, 9000)}`
             )
             .join('\n\n')
         : 'Mavjud fayllar yo‘q.';
@@ -506,8 +430,8 @@ QOIDALAR:
       buildMode === 'autofix'
         ? `AUTOFIX REJIMI. Loyihadagi quyidagi xatolarni top va faqat tuzatilgan fayllarni qaytar:\nXATOLAR:\n${errorReport}\n\nMAVJUD FAYLLAR:\n${existingSummary}`
         : buildMode === 'patch'
-        ? `PATCH REJIMI (Qisman tahrirlash). Mavjud loyihani to'liq qayta yozmasdan faqat so'ralgan o'zgarishga tegishli fayllarni yangila:\nSO'ROV: ${prompt}\n\nMAVJUD FAYLLAR:\n${existingSummary}`
-        : `YANGI LOYIHA (${projectType.toUpperCase()}).\nTOPSHIRIQ: ${prompt}`;
+        ? `PATCH REJIMI (Qisman tahrirlash). Mavjud loyihani to'liq qayta yozmasdan faqat so'ralgan o'zgarishga tegli fayllarni yangila:\nSO'ROV: ${prompt}\n\nMAVJUD FAYLLAR:\n${existingSummary}`
+        : `YANGI LOYIHA (${projectType.toUpperCase()}).\nTOPSHIRIQ: ${prompt}\nTALAB: 10 dan 30 tagacha fayl va papkalardan iborat mukammal, jonli olamdek boy, tugallangan, real ishlaydigan senior darajadagi loyiha yarat.`;
 
     const parts: any[] = [{ text: userText }];
     if (attachment?.dataUrl && attachment.dataUrl.includes(',')) {
@@ -533,10 +457,10 @@ QOIDALAR:
       }
     }
 
-    const allowedModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const allowedModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     const candidates = [
       allowedModels.includes(preferredModel) ? preferredModel : 'gemini-4-hydrogen',
-      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash-lite',
     ].filter((v, i, a) => a.indexOf(v) === i);
 
     let parsedResult: any = null;
@@ -547,9 +471,10 @@ QOIDALAR:
       const result = await resilientGenerateContent(ai, {
         models: candidates,
         contents: [{ role: 'user', parts }],
-        timeoutMs: 85_000,
+        timeoutMs: 150_000,
         config: {
           systemInstruction,
+          maxOutputTokens: 65536,
           thinkingConfig: {
             thinkingLevel: buildMode === 'create' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
           },
@@ -566,6 +491,7 @@ QOIDALAR:
               },
               updatedFiles: {
                 type: Type.ARRAY,
+                description: 'CREATE rejimida 10 dan 30 tagacha fayl (papkalar bilan: styles/, src/config/, src/world/, src/entities/, src/audio/, src/state/, src/components/, src/main.js, index.html, README.md)',
                 items: {
                   type: Type.OBJECT,
                   properties: {
@@ -621,6 +547,14 @@ QOIDALAR:
       });
     }
 
+    const normalizeFileContent = (rawContent: string): string => {
+      let text = String(rawContent ?? '');
+      if (text.length > 80 && text.split('\n').length <= 2 && text.includes('\\n')) {
+        text = text.replace(/\\n/g, '\n').replace(/\\t/g, '  ');
+      }
+      return text;
+    };
+
     // Merge updatedFiles into existingFiles when in patch/autofix mode
     const mergedMap = new Map<string, ProjectFilePayload>();
     if (buildMode === 'patch' || buildMode === 'autofix') {
@@ -634,11 +568,71 @@ QOIDALAR:
       mergedMap.set(cleanPath, {
         path: cleanPath,
         language: String(uf.language || 'text'),
-        content: String(uf.content ?? ''),
+        content: normalizeFileContent(uf.content),
         isEntry: Boolean(uf.isEntry),
       });
     }
-    const finalFiles = Array.from(mergedMap.values());
+    let finalFiles = Array.from(mergedMap.values());
+
+    if (buildMode === 'create' && finalFiles.length > 0 && finalFiles.length < 10 && !clientAborted) {
+      try {
+        const expOut = await resilientGenerateContent(ai, {
+          models: candidates,
+          timeoutMs: 85_000,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Ushbu "${parsedResult.title || prompt.slice(0, 50)}" loyihasida hozir faqat ${finalFiles.length} ta fayl bor. Uni haqiqiy senior arxitekturaga ajratib 12–24 TA ALOHIDA FAYL VA PAPKA (styles/tokens.css, styles/layout.css, styles/components.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/ecosystem.js, src/state/store.js, src/components/Navbar.js, src/components/Workspace.js, src/components/DetailModal.js, src/main.js, index.html, README.md) ko'rinishida TO'LIQ qaytar. Kodni qisqartirma!\n\nMAVJUD FAYLLAR:\n${finalFiles
+                    .map((f) => `--- ${f.path} ---\n${f.content.slice(0, 6000)}`)
+                    .join('\n\n')}`,
+                },
+              ],
+            },
+          ],
+          config: {
+            maxOutputTokens: 65536,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                updatedFiles: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      path: { type: Type.STRING },
+                      language: { type: Type.STRING },
+                      content: { type: Type.STRING },
+                      isEntry: { type: Type.BOOLEAN },
+                    },
+                    required: ['path', 'language', 'content'],
+                  },
+                },
+              },
+              required: ['updatedFiles'],
+            },
+          },
+        });
+        const expRaw = String(expOut.response?.text || '{}')
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/```$/i, '')
+          .trim();
+        const expParsed = JSON.parse(expRaw);
+        if (Array.isArray(expParsed?.updatedFiles) && expParsed.updatedFiles.length >= finalFiles.length) {
+          finalFiles = expParsed.updatedFiles.map((uf: any, i: number) => ({
+            path: String(uf.path || `src/module_${i}.js`).trim().replace(/^\/+/, ''),
+            language: String(uf.language || 'text'),
+            content: normalizeFileContent(uf.content),
+            isEntry: Boolean(uf.isEntry || i === 0),
+          }));
+        }
+      } catch (expErr: any) {
+        console.warn('[AI Studio] 10-file expansion skipped:', expErr?.message);
+      }
+    }
 
     let savedProjectBundle: any = null;
     if (caller && finalFiles.length > 0) {

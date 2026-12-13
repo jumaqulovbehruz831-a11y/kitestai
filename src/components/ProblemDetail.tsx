@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
-import { TestItem, User, Submission, QuizQuestion, CertificateData } from '../types';
+import { TestItem, User, Submission, QuizQuestion, CertificateData, ADMIN_EMAIL } from '../types';
 import { KitestEmblem, playKitestSound } from './KitestEmblem';
 import { KitestAiAvatar } from './KitestAiEmblem';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
@@ -31,15 +31,18 @@ import {
   Lock,
   Image as ImageIcon,
   Gamepad2,
+  Pencil,
 } from 'lucide-react';
 import { KitestRotatingActionLoader } from './KitestRotatingActionLoader';
 
 interface ProblemDetailProps {
   test: TestItem;
   currentUser: User | null;
+  isAdminUnlocked?: boolean;
   submissions?: Submission[];
   soundEnabled?: boolean;
   onBack: () => void;
+  onEditTest?: (test: TestItem) => void;
   onRequireLogin: () => void;
   onOpenCertificate?: (cert: CertificateData) => void;
   onOpenCertificatesStore?: () => void;
@@ -56,9 +59,11 @@ type ExamStage = 'pre_exam' | 'active_exam' | 'result_protocol';
 export const ProblemDetail: React.FC<ProblemDetailProps> = ({
   test,
   currentUser,
+  isAdminUnlocked = false,
   submissions = [],
   soundEnabled = true,
   onBack,
+  onEditTest,
   onRequireLogin,
   onOpenCertificate,
   onOpenCertificatesStore,
@@ -508,13 +513,34 @@ KITEST Rasmiy Tekshiruv Tizimi tomonidan tasdiqlangan.
         animate={{ opacity: 1, y: 0 }}
         className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-4"
       >
-        <button
-          onClick={onBack}
-          className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Testlar ro&apos;yxatiga qaytish</span>
-        </button>
+        <div className="flex items-center justify-between gap-3">
+          <button
+            onClick={onBack}
+            className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Testlar ro&apos;yxatiga qaytish</span>
+          </button>
+
+          {onEditTest &&
+            (isAdminUnlocked ||
+              currentUser?.role === 'admin' ||
+              (currentUser?.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+              (currentUser &&
+                ((test.authorId && test.authorId === currentUser.id) ||
+                  (test.authorEmail &&
+                    currentUser.email &&
+                    test.authorEmail.toLowerCase() === currentUser.email.toLowerCase())))) && (
+              <button
+                type="button"
+                onClick={() => onEditTest(test)}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-sky-300 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Testni Tahrirlash</span>
+              </button>
+            )}
+        </div>
 
         {/* STRICT 1ST ATTEMPT SCORING BANNER */}
         {hasSolvedBefore ? (

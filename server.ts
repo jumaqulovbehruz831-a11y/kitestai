@@ -3675,7 +3675,7 @@ app.post("/api/ai/ask-gemini", async (req, res) => {
     const isCodingPrompt = /\b(kod|code|python|c\+\+|cpp|java|kotlin|javascript|typescript|react|next|node|express|sql|postgres|rust|golang|go|php|c#|csharp|swift|dart|flutter|bash|script|algoritm|dastur|sayt|loyiha|api|backend|frontend|bug|error|debug|refactor|class|function)\b/i.test(cleanPrompt);
     const response = await callGeminiAi(ai, {
       contents,
-      preferredModel: "gemini-4-hydrogen",
+      preferredModel: isCodingPrompt ? "gemini-4-hydrogen" : "gemini-3.5-flash-lite",
       timeoutMs: isCodingPrompt ? 75_000 : 45_000,
       config: {
         thinkingConfig: { thinkingLevel: isCodingPrompt ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW },
@@ -9197,6 +9197,26 @@ const handleUpdateTestRoute = async (req: express.Request, res: express.Response
     return res.status(404).json({ error: "Test topilmadi!" });
   }
 
+  const isAdmin = isValidAdminSession(req);
+  const caller = resolveSessionUser(req);
+  const reqEmail = String(req.headers["x-user-email"] || caller?.email || "")
+    .trim()
+    .toLowerCase();
+  const isOwnerById = Boolean(
+    caller?.id && (test as any).authorId && String((test as any).authorId) === String(caller.id)
+  );
+  const isOwnerByEmail = Boolean(
+    reqEmail && test.authorEmail && test.authorEmail.trim().toLowerCase() === reqEmail
+  );
+  const isGlobalAdmin =
+    isAdmin || caller?.role === "admin" || reqEmail === ADMIN_EMAIL.toLowerCase();
+
+  if (!isGlobalAdmin && !isOwnerById && !isOwnerByEmail) {
+    return res.status(403).json({
+      error: "Faqat test yaratuvchisi yoki Bosh Admin ushbu testni tahrirlay oladi!",
+    });
+  }
+
   const {
     title,
     subject,
@@ -9204,6 +9224,8 @@ const handleUpdateTestRoute = async (req: express.Request, res: express.Response
     description,
     durationMinutes,
     passingPercent,
+    shuffleQuestions,
+    showExplanations,
     questions,
   } = req.body || {};
 
@@ -9225,11 +9247,18 @@ const handleUpdateTestRoute = async (req: express.Request, res: express.Response
   if (passingPercent !== undefined) {
     test.passingPercent = Math.min(100, Math.max(10, Number(passingPercent) || 60));
   }
+  if (shuffleQuestions !== undefined) {
+    test.shuffleQuestions = Boolean(shuffleQuestions);
+  }
+  if (showExplanations !== undefined) {
+    test.showExplanations = Boolean(showExplanations);
+  }
   if (Array.isArray(questions) && questions.length > 0) {
     test.questions = questions.map((q: any, idx: number) => ({
       id: q.id || `q_edit_${Date.now()}_${idx}`,
       text: String(q.text || "").trim(),
       codeSnippet: q.codeSnippet ? String(q.codeSnippet).trim() : undefined,
+      imageUrl: q.imageUrl ? String(q.imageUrl).trim() : undefined,
       options: Array.isArray(q.options)
         ? q.options.map((o: any) => String(o).trim()).filter(Boolean)
         : ["Variant A", "Variant B", "Variant C", "Variant D"],
@@ -9241,10 +9270,10 @@ const handleUpdateTestRoute = async (req: express.Request, res: express.Response
   }
 
   (test as any).updatedAt = new Date().toISOString();
-  (test as any).updatedAt = new Date().toISOString();
   await upsertPlatformTestToSql(test);
   saveDb(true);
   await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
+  broadcastWs({ type: "tests:updated", tests: db.tests });
 
   res.json({
     success: true,
@@ -9255,6 +9284,7 @@ const handleUpdateTestRoute = async (req: express.Request, res: express.Response
 };
 
 app.put("/api/tests/:id", handleUpdateTestRoute);
+app.patch("/api/tests/:id", handleUpdateTestRoute);
 app.put("/api/admin/tests/:id", handleUpdateTestRoute);
 
 const handleDeleteTestRoute = async (req: express.Request, res: express.Response) => {
@@ -9375,6 +9405,7 @@ app.post("/api/courses", (req, res) => {
     description,
     lessons,
     attachedTestId,
+    requiresApproval,
   } = req.body;
 
   if (!title || !String(title).trim()) {
@@ -9413,6 +9444,9 @@ app.post("/api/courses", (req, res) => {
     authorAvatarUrl: creator?.avatarUrl || undefined,
     lessons: sanitizedLessons,
     attachedTestId: attachedTestId ? String(attachedTestId).trim() : undefined,
+    requiresApproval: Boolean(requiresApproval),
+    enrolledUserIds: creator?.id ? [creator.id] : [],
+    pendingEnrollmentUserIds: [],
     comments: [],
     viewsCount: 1,
     createdAt: new Date().toISOString(),
@@ -9439,10 +9473,11 @@ app.put("/api/courses/:id", (req, res) => {
     return res.status(404).json({ error: "Kurs topilmadi!" });
   }
 
-  const { title, subject, description, lessons, attachedTestId } = req.body;
+  const { title, subject, description, lessons, attachedTestId, requiresApproval } = req.body;
   if (title !== undefined && String(title).trim()) course.title = String(title).trim();
   if (subject !== undefined && String(subject).trim()) course.subject = String(subject).trim();
   if (description !== undefined) course.description = String(description).trim();
+  if (requiresApproval !== undefined) course.requiresApproval = Boolean(requiresApproval);
   if (attachedTestId !== undefined) {
     course.attachedTestId = attachedTestId ? String(attachedTestId).trim() : undefined;
   }
@@ -11578,6 +11613,118 @@ app.use(
     getAppUsers: () => db.users,
     getAppTests: () => db.tests,
     saveCustomTestToDb: saveCustomQuizAsPlatformTest,
+    editPlatformTestInDb: async (editPayload) => {
+      const targetId = String(editPayload.testId || "").trim();
+      const test = db.tests.find(
+        (t) => t.id === targetId || String(t.numericId) === targetId
+      );
+      if (!test) return { ok: false, error: "Test topilmadi!" };
+
+      const actorEmail = String(editPayload.actorEmail || "").trim().toLowerCase();
+      const actorId = String(editPayload.actorId || "").trim();
+      const isGlobalAdmin =
+        Boolean(editPayload.isAdmin) || actorEmail === ADMIN_EMAIL.toLowerCase();
+      const isOwner =
+        (actorId && (test as any).authorId && String((test as any).authorId) === actorId) ||
+        (actorEmail && test.authorEmail && test.authorEmail.trim().toLowerCase() === actorEmail);
+
+      if (!isGlobalAdmin && !isOwner) {
+        return {
+          ok: false,
+          forbidden: true,
+          error: "Faqat shu testni yaratgan muallif yoki admin uni tahrirlashi mumkin!",
+        };
+      }
+
+      if (editPayload.title && String(editPayload.title).trim()) {
+        test.title = String(editPayload.title).trim();
+      }
+      if (editPayload.subject && String(editPayload.subject).trim()) {
+        test.subject = String(editPayload.subject).trim();
+      }
+      if (editPayload.difficulty) {
+        test.difficulty = editPayload.difficulty;
+      }
+      if (editPayload.description !== undefined) {
+        test.description = String(editPayload.description).trim();
+      }
+      if (editPayload.durationMinutes !== undefined) {
+        test.durationMinutes = Math.max(1, Number(editPayload.durationMinutes) || test.durationMinutes);
+      }
+      if (Array.isArray(editPayload.questions) && editPayload.questions.length > 0) {
+        test.questions = editPayload.questions.map((q: any, idx: number) => ({
+          id: q.id || `q_ai_edit_${Date.now()}_${idx + 1}`,
+          text: String(q.text || "").trim(),
+          codeSnippet: q.codeSnippet ? String(q.codeSnippet).trim() : undefined,
+          imageUrl: q.imageUrl ? String(q.imageUrl).trim() : undefined,
+          options: Array.isArray(q.options) && q.options.length >= 2
+            ? q.options.map((o: any) => String(o).trim()).filter(Boolean)
+            : ["Variant A", "Variant B", "Variant C", "Variant D"],
+          correctOptionIndex: Math.max(0, Number(q.correctOptionIndex ?? q.correctIndex ?? 0)),
+          explanation: q.explanation ? String(q.explanation).trim() : undefined,
+          points: Math.max(1, Number(q.points) || 10),
+        }));
+        test.totalPoints = test.questions.reduce((acc, q) => acc + q.points, 0);
+      }
+      (test as any).updatedAt = new Date().toISOString();
+      await upsertPlatformTestToSql(test);
+      saveDb(true);
+      await flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
+      broadcastWs({ type: "tests:updated", tests: db.tests });
+      return { ok: true, test };
+    },
+    saveCourseToDb: (courseData) => {
+      const author = db.users.find((u) => u.id === String(courseData.authorId || ""));
+      const sanitizedLessons: StoredCourseLessonPart[] = (Array.isArray(courseData.lessons) ? courseData.lessons : []).map(
+        (part: any, idx: number) => ({
+          id: part.id || `part_${Date.now()}_${idx + 1}`,
+          partNumber: idx + 1,
+          title: part.title && String(part.title).trim() ? String(part.title).trim() : `${idx + 1}-qism`,
+          videoUrl: String(part.videoUrl || "").trim(),
+          videoSizePreset: "lg" as VideoSizePreset,
+          customWidthPx: 920,
+          aspectRatio: "16:9",
+          authorMessage: String(part.authorMessage || "").trim(),
+          attachedTestId: part.attachedTestId ? String(part.attachedTestId).trim() : undefined,
+          inlineQuestions: Array.isArray(part.inlineQuestions)
+            ? part.inlineQuestions.map((q: any, qIdx: number) => ({
+                id: q.id || `inline_ai_${Date.now()}_${idx}_${qIdx}`,
+                text: String(q.text || "").trim(),
+                options: Array.isArray(q.options) ? q.options.map(String) : [],
+                correctOptionIndex: Math.max(0, Number(q.correctOptionIndex ?? q.correctIndex ?? 0)),
+                explanation: q.explanation ? String(q.explanation).trim() : undefined,
+                points: Math.max(1, Number(q.points) || 10),
+              }))
+            : undefined,
+        })
+      );
+      const newCourse: StoredCourse = {
+        id: `crs_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        title: String(courseData.title || "KITEST Video Kurs").trim(),
+        subject: String(courseData.subject || "Umumiy fanlar").trim(),
+        description: String(courseData.description || "").trim(),
+        authorId: author?.id || String(courseData.authorId || "admin"),
+        authorName: author?.name || String(courseData.authorName || "KITESTAI Ustoz"),
+        authorEmail: author?.email || String(courseData.authorEmail || ADMIN_EMAIL),
+        authorAvatarUrl: author?.avatarUrl || undefined,
+        lessons: sanitizedLessons,
+        attachedTestId: courseData.attachedTestId ? String(courseData.attachedTestId).trim() : undefined,
+        comments: [],
+        viewsCount: 1,
+        createdAt: new Date().toISOString(),
+      };
+      db.courses.unshift(newCourse);
+      void upsertVideoCourseToSql(newCourse);
+      saveDb(true);
+      broadcastWs({ type: "courses:updated", courses: db.courses });
+      createPlatformNotification({
+        title: `🎬 Yangi Video Kurs: ${newCourse.title}`,
+        text: `${newCourse.authorName} (${newCourse.lessons.length} qism) yangi video kurs joyladi!`,
+        icon: "🎬",
+        tab: "courses",
+      });
+      return newCourse;
+    },
     deleteCustomTestFromDb: deleteCustomQuizPlatformTest,
     awardUserQuizBonus: awardUserQuizBonusToDb,
     createNotification: createPlatformNotification,

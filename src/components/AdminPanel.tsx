@@ -5839,7 +5839,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
                 >
                   <option value="gemini-4-hydrogen">gemini-4-hydrogen (Asosiy)</option>
-                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Tezkor)</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Tezkor)</option>
                 </select>
 
                 <button

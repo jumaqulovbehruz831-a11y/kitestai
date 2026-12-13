@@ -482,9 +482,11 @@ export interface TestItem {
   passingPercent: number;
   totalPoints: number;
   description: string;
+  authorId?: string;
   authorName: string;
   authorEmail: string;
   createdAt: string;
+  updatedAt?: string;
   questions: QuizQuestion[];
   totalAttempts: number;
   passedAttempts: number;
@@ -932,6 +934,7 @@ export interface PublishedAiApp {
   appType?: AiBuildMode;
   mode?: AiBuildMode;
   htmlCode: string;
+  files?: Array<{ path: string; language: string; content: string; isEntry?: boolean }>;
   authorId: string;
   authorName: string;
   authorUsername?: string;

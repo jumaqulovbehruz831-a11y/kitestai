@@ -19,6 +19,7 @@ import {
   Brain,
   Trash2,
   LayoutGrid,
+  Square,
 } from 'lucide-react';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
@@ -39,6 +40,8 @@ interface ChatMessage {
   confirmedSaved?: boolean;
   queuedOffline?: boolean;
   retrievedCount?: number;
+  isError?: boolean;
+  retryPrompt?: string;
 }
 
 interface DrawerMemoryItem {
@@ -158,9 +161,11 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   onNavigateToFullTab,
   onNavigateTab,
 }) => {
+  const storageKey = `${STORAGE_KEY}_${currentUser?.id || 'guest'}`;
+
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -188,6 +193,28 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [showQuickExplorer, setShowQuickExplorer] = useState<boolean>(false);
   const drawerScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const drawerAbortRef = useRef<AbortController | null>(null);
+  const conversationIdRef = useRef<number | null>(conversationId);
+  const skipAutoRestoreRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    conversationIdRef.current = conversationId;
+  }, [conversationId]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setMessages(parsed);
+          return;
+        }
+      }
+    } catch {}
+    setMessages([createWelcomeMessage(currentUser?.name)]);
+    setConversationId(null);
+  }, [storageKey, currentUser?.name]);
 
   const refreshDrawerMemoriesAndConv = React.useCallback(async () => {
     if (!currentUser || currentUser.isIncognito) {
@@ -213,7 +240,12 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         if (typeof data.enabledMemoryCount === 'number') {
           setEnabledMemoryCount(data.enabledMemoryCount);
         }
-        if (!conversationId && Array.isArray(data.conversations) && data.conversations.length > 0) {
+        if (
+          !conversationIdRef.current &&
+          !skipAutoRestoreRef.current &&
+          Array.isArray(data.conversations) &&
+          data.conversations.length > 0
+        ) {
           const latestId = data.conversations[0].id;
           const msgRes = await fetch(`/api/ai/conversations/${latestId}/messages`, { headers });
           const msgData = await msgRes.json();
@@ -236,13 +268,13 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         }
       }
     } catch {}
-  }, [currentUser, conversationId]);
+  }, [currentUser]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages.slice(-40)));
+      localStorage.setItem(storageKey, JSON.stringify(messages.slice(-40)));
     } catch {}
-  }, [messages]);
+  }, [messages, storageKey]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -297,6 +329,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     const textToSend = (customText || input).trim();
     if (!textToSend || isLoading) return;
 
+    skipAutoRestoreRef.current = false;
     setInput('');
     playKitestSound('click', soundEnabled);
 
@@ -313,7 +346,6 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
     setStreamingText('');
-    setStreamingStatus('KITESTAI ulanmoqda...');
     setStreamingStatus('KITESTAI ulanmoqda...');
 
     const historyPayload = messages
@@ -371,6 +403,8 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
       }
 
       const streamController = new AbortController();
+      drawerAbortRef.current = streamController;
+      let userAborted = false;
       let streamTimeoutId = 0;
       const armDrawerWatchdog = () => {
         window.clearTimeout(streamTimeoutId);
@@ -390,7 +424,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             history: historyPayload,
             useRag: true,
             allowAutoMemory,
-            preferredModel: 'gemini-4-hydrogen',
+            preferredModel: 'gemini-3.5-flash-lite',
             clientMutationId,
           }),
         });
@@ -447,7 +481,9 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                     accumulated = evt.answer || accumulated;
                     if (evt.confirmedSavedAiMsg) confirmedSaved = true;
                   } else if (evt.type === 'error') {
-                    throw new Error(evt.error || 'AI xatosi');
+                    if (executedActions.length === 0) {
+                      throw new Error(evt.error || 'AI xatosi');
+                    }
                   }
                 } catch (parseErr: any) {
                   if (parseErr?.message && parseErr.message !== 'Unexpected end of JSON input') {
@@ -457,18 +493,30 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
               }
             }
           }
-          if (accumulated.trim()) {
+          if (accumulated.trim() || executedActions.length > 0) {
+            if (!accumulated.trim() && executedActions.length > 0) {
+              accumulated = executedActions
+                .map((a) => a.label)
+                .filter(Boolean)
+                .join('\n') || "So'rovingiz bo'yicha amallar bajarildi!";
+            }
             streamSucceeded = true;
           }
         }
-      } catch {
-        // Fallback smoothly to REST endpoint below
+      } catch (sErr: any) {
+        if (sErr?.name === 'AbortError') {
+          userAborted = true;
+        }
       } finally {
         window.clearTimeout(streamTimeoutId);
         window.clearTimeout(maxDrawerTimeoutId);
       }
 
-      if (!streamSucceeded) {
+      if (userAborted && !accumulated.trim()) {
+        return;
+      }
+
+      if (!streamSucceeded && !userAborted) {
         setStreamingStatus('Tezkor javob tayyorlanmoqda...');
         accumulated = await askGeminiRestFallback(textToSend, historyPayload);
       }
@@ -492,6 +540,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         },
       ]);
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       let queued = false;
       if (currentUser && !currentUser.isIncognito) {
         await enqueueMemoryMutation({
@@ -514,8 +563,10 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         {
           id: `err_${Date.now()}`,
           role: 'model',
+          isError: true,
+          retryPrompt: textToSend,
           queuedOffline: queued,
-          text: `Xatolik: ${err?.message || "Server bilan bog'lanib bo'lmadi."}${queued ? '\n\n(Xabaringiz oflayn xotira navbatiga saqlandi va ulanish tiklanishi bilan bazaga yoziladi.)' : ''}`,
+          text: `Xatolik: ${err?.message || "Server bilan bog'lanib bo'lmadi."}${queued ? '\n\n(Xabaringiz oflayn xotira navbatiga saqlandi.)' : ''}`,
           timestamp: new Date().toLocaleTimeString('uz-UZ', {
             hour: '2-digit',
             minute: '2-digit',
@@ -523,6 +574,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
         },
       ]);
     } finally {
+      drawerAbortRef.current = null;
       setIsLoading(false);
       setStreamingText('');
       setStreamingStatus('');
@@ -538,12 +590,110 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
   const handleClearChat = () => {
     playKitestSound('click', soundEnabled);
+    drawerAbortRef.current?.abort();
+    skipAutoRestoreRef.current = true;
     setConversationId(null);
+    setStreamingText('');
+    setStreamingStatus('');
     const fresh = [createWelcomeMessage(currentUser?.name)];
     setMessages(fresh);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+      localStorage.setItem(storageKey, JSON.stringify(fresh));
     } catch {}
+  };
+
+  const renderDrawerMarkdown = (raw: string) => {
+    return raw.split(/(```[\s\S]*?```)/g).map((seg, sIdx) => {
+      if (seg.startsWith('```') && seg.endsWith('```')) {
+        const codeLines = seg.slice(3, -3).split('\n');
+        const lang = (codeLines[0] || '').trim() || 'code';
+        const body = codeLines.slice(1).join('\n');
+        return (
+          <div
+            key={sIdx}
+            className="rounded-lg overflow-hidden border border-slate-700/70 bg-slate-950 text-slate-100 text-[11px] my-1.5"
+          >
+            <div className="px-2.5 py-1 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+              <span className="font-mono text-sky-300">{lang}</span>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard?.writeText(body)}
+                className="text-slate-300 hover:text-white cursor-pointer"
+              >
+                Nusxalash
+              </button>
+            </div>
+            <pre className="p-2.5 overflow-x-auto font-mono whitespace-pre leading-relaxed">
+              {body}
+            </pre>
+          </div>
+        );
+      }
+
+      const lines = seg.split('\n');
+      return (
+        <div key={sIdx} className="space-y-1">
+          {lines.map((line, lIdx) => {
+            if (!line.trim()) return <div key={lIdx} className="h-1" />;
+            const isBullet = /^\s*[-*•]\s+/.test(line);
+            const numMatch = /^\s*(\d+)\.\s+(.*)$/.exec(line);
+            const cleanLine = isBullet
+              ? line.replace(/^\s*[-*•]\s+/, '')
+              : numMatch
+              ? numMatch[2]
+              : line;
+
+            const tokens = cleanLine.split(/(\*\*.*?\*\*|`[^`]+`)/g).map((tok, tIdx) => {
+              if (tok.startsWith('**') && tok.endsWith('**')) {
+                return (
+                  <strong key={tIdx} className="font-bold">
+                    {tok.slice(2, -2)}
+                  </strong>
+                );
+              }
+              if (tok.startsWith('`') && tok.endsWith('`')) {
+                return (
+                  <code
+                    key={tIdx}
+                    className="px-1 py-0.5 rounded bg-slate-200/75 dark:bg-slate-800 font-mono text-[11px] text-indigo-700 dark:text-sky-300"
+                  >
+                    {tok.slice(1, -1)}
+                  </code>
+                );
+              }
+              return <React.Fragment key={tIdx}>{tok}</React.Fragment>;
+            });
+
+            if (/^#{2,4}\s+/.test(line)) {
+              return (
+                <div key={lIdx} className="font-bold text-xs sm:text-sm pt-1">
+                  {line.replace(/^#{2,4}\s+/, '')}
+                </div>
+              );
+            }
+            if (numMatch) {
+              return (
+                <div key={lIdx} className="flex items-start gap-1.5">
+                  <span className="font-bold text-indigo-600 dark:text-sky-400 tabular-nums shrink-0">
+                    {numMatch[1]}.
+                  </span>
+                  <span>{tokens}</span>
+                </div>
+              );
+            }
+            if (isBullet) {
+              return (
+                <div key={lIdx} className="flex items-start gap-1.5">
+                  <span className="font-bold text-indigo-600 dark:text-sky-400 shrink-0">•</span>
+                  <span>{tokens}</span>
+                </div>
+              );
+            }
+            return <p key={lIdx}>{tokens}</p>;
+          })}
+        </div>
+      );
+    });
   };
 
   const handleOpenFeature = (tabId: string) => {
@@ -578,30 +728,35 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           transition={{ type: 'spring', damping: 26, stiffness: 260 }}
           className="fixed top-0 right-0 bottom-0 z-50 w-full sm:w-[460px] md:w-[500px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl text-slate-900 dark:text-slate-100"
         >
-          <header className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3">
+          <header className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
               <KitestAiAvatar size="md" variant="squircle" surface="auto" />
 
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-1.5">
-                  <span>KITESTAI Yordamchi</span>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                  KITESTAI Yordamchi
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                  <Database className="w-3 h-3 text-emerald-500" />
+                <button
+                  type="button"
+                  onClick={() => setShowMemoryPanel((s) => !s)}
+                  className="text-xs text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
+                  title="Shaxsiy xotirani boshqarish"
+                >
+                  <Brain className="w-3 h-3 text-emerald-500 shrink-0" />
                   <span>
                     {enabledMemoryCount > 0
-                      ? `${enabledMemoryCount} ta shaxsiy xotira faol`
-                      : 'Cheksiz xotira tizimi'}
+                      ? `${enabledMemoryCount} ta xotira faol`
+                      : 'Xotira paneli'}
                   </span>
-                </p>
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowQuickExplorer((s) => !s)}
-                title="Bo'limlarga tezkor o'tish"
+                title="Platforma bo'limlari"
                 className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                   showQuickExplorer
                     ? 'bg-indigo-600 text-white'
@@ -610,29 +765,6 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Bo&apos;limlar</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleOpenFeature('memory_core')}
-                title="Memory Core Boshqaruv Markazi"
-                className="p-2 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <Database className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowMemoryPanel((s) => !s)}
-                title="Shaxsiy Xotira Markazi"
-                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                  showMemoryPanel
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Brain className="w-3.5 h-3.5" />
-                <span>{memoriesList.length}</span>
               </button>
 
               <button
@@ -857,39 +989,8 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                       )}
                     </button>
 
-                    <div className="space-y-2 break-words pr-6">
-                      {msg.text.split(/(```[\s\S]*?```)/g).map((seg, sIdx) => {
-                        if (seg.startsWith('```') && seg.endsWith('```')) {
-                          const codeLines = seg.slice(3, -3).split('\n');
-                          const lang = (codeLines[0] || '').trim() || 'code';
-                          const body = codeLines.slice(1).join('\n');
-                          return (
-                            <div
-                              key={sIdx}
-                              className="rounded-lg overflow-hidden border border-slate-700/70 bg-slate-950 text-slate-100 text-[11px]"
-                            >
-                              <div className="px-2.5 py-1 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
-                                <span className="font-mono text-sky-300">{lang}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => navigator.clipboard?.writeText(body)}
-                                  className="text-slate-300 hover:text-white cursor-pointer"
-                                >
-                                  Nusxalash
-                                </button>
-                              </div>
-                              <pre className="p-2.5 overflow-x-auto font-mono whitespace-pre leading-relaxed">
-                                {body}
-                              </pre>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div key={sIdx} className="whitespace-pre-wrap">
-                            {seg}
-                          </div>
-                        );
-                      })}
+                    <div className="space-y-1.5 break-words pr-6">
+                      {renderDrawerMarkdown(msg.text)}
                     </div>
 
                     {(metaParts.length > 0 || (msg.executedActions && msg.executedActions.length > 0)) && (
@@ -923,7 +1024,18 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                         isUser ? 'text-indigo-100 justify-end' : 'text-slate-400 dark:text-slate-500'
                       }`}
                     >
-                      {!isUser && currentUser && !currentUser.isIncognito && msg.id !== 'msg_welcome' && (
+                      {!isUser && msg.isError && msg.retryPrompt && (
+                        <button
+                          type="button"
+                          disabled={isLoading}
+                          onClick={() => void handleSend(msg.retryPrompt)}
+                          className="inline-flex items-center gap-1 font-sans text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Qayta urinish</span>
+                        </button>
+                      )}
+                      {!isUser && currentUser && !currentUser.isIncognito && msg.id !== 'msg_welcome' && !msg.isError && (
                         <button
                           type="button"
                           disabled={savedMemIds[msg.id]}
@@ -972,8 +1084,10 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                 <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-white dark:bg-slate-800 border border-amber-300/80 dark:border-amber-400/50 shrink-0 shadow-xs">
                   <KitestAnimatedRibbonEmblem size={24} loop />
                 </span>
-                <div className="max-w-[85%] py-2.5 px-4 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">
-                  {streamingText || streamingStatus || 'KITESTAI javob tayyorlamoqda...'}
+                <div className="max-w-[85%] py-2.5 px-4 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200">
+                  {streamingText
+                    ? renderDrawerMarkdown(streamingText)
+                    : streamingStatus || 'KITESTAI javob tayyorlamoqda...'}
                 </div>
               </div>
             )}
@@ -1018,17 +1132,28 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                 />
               </div>
 
-              <button
-                type="submit"
-                disabled={!input.trim() || isLoading}
-                className={`p-3 rounded-xl font-bold text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                  input.trim() && !isLoading
-                    ? 'bg-indigo-600 hover:bg-indigo-500'
-                    : 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
-                }`}
-              >
-                <Send className="w-4 h-4" />
-              </button>
+              {isLoading ? (
+                <button
+                  type="button"
+                  onClick={() => drawerAbortRef.current?.abort()}
+                  title="To'xtatish"
+                  className="p-3 rounded-xl font-bold text-white bg-rose-600 hover:bg-rose-500 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  className={`p-3 rounded-xl font-bold text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    input.trim()
+                      ? 'bg-indigo-600 hover:bg-indigo-500'
+                      : 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
+                  }`}
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
             </form>
           </div>
         </motion.aside>

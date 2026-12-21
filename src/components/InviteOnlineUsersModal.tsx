@@ -67,14 +67,14 @@ const ACTIVITY_OPTIONS: Array<{
 }> = [
   {
     id: 'voice_call',
-    label: "Ovozli Qo'ng'iroq",
+    label: 'Ovozli Qönğiroq',
     desc: 'Jonli WebRTC ovozli aloqa',
     icon: Phone,
     color: 'from-emerald-600 to-green-600',
   },
   {
     id: 'video_call',
-    label: "Video Qo'ng'iroq",
+    label: 'Video Qönğiroq',
     desc: 'Jonli kamera va ovoz',
     icon: Video,
     color: 'from-sky-600 to-blue-600',
@@ -89,7 +89,7 @@ const ACTIVITY_OPTIONS: Array<{
   {
     id: 'duel',
     label: '1v1 Duel',
-    desc: 'Tezkor algoritm bellashuvi',
+    desc: 'Tezkor algoritm bellaşuvi',
     icon: Swords,
     color: 'from-rose-600 to-orange-600',
   },
@@ -103,21 +103,21 @@ const ACTIVITY_OPTIONS: Array<{
   {
     id: 'kitestgram',
     label: 'KitestGram',
-    desc: 'Tezkor shaxsiy chat',
+    desc: 'Tezkor şaxsiy çat',
     icon: Send,
     color: 'from-sky-500 to-blue-600',
   },
   {
     id: 'test',
-    label: 'Test Yechish',
-    desc: 'Birgalikda test ishlash',
+    label: 'Test Yeçiş',
+    desc: 'Birgalikda test işlaş',
     icon: FileText,
     color: 'from-teal-600 to-emerald-600',
   },
   {
     id: 'trade',
     label: 'P2P Savdo',
-    desc: 'Tanga va yulduz almashish',
+    desc: 'Tanga va yulduz almaşiş',
     icon: ArrowRightLeft,
     color: 'from-amber-500 to-orange-600',
   },
@@ -171,7 +171,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
       if (!uid || uid === 'guest_active' || uid === currentUser?.id) continue;
       map.set(uid, {
         id: uid,
-        name: ou.name || 'Foydalanuvchi',
+        name: ou.name || 'Foydalanuvçi',
         username: ou.username || 'user',
         avatarUrl: ou.avatarUrl,
         avatarEmoji: ou.avatarEmoji,
@@ -202,7 +202,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
           avatarEmoji: u.avatarEmoji,
           role: u.role,
           isOnline: false,
-          activity: u.ratingTitle || 'Ishtirokchi',
+          activity: u.ratingTitle || 'Iştirokçi',
         });
       }
     }
@@ -309,13 +309,13 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
       } else {
         setStatusMsg({
           type: 'err',
-          text: data.error || 'Chaqiruv yuborishda xatolik yuz berdi.',
+          text: data.error || 'Çaqiruv yuborişda xatolik yuz berdi.',
         });
       }
     } catch {
       setStatusMsg({
         type: 'err',
-        text: "Server bilan bog'lanishda xatolik yuz berdi.",
+        text: "Server bilan boğlanişda xatolik yuz berdi.",
       });
     } finally {
       setSendingToId(null);
@@ -333,10 +333,10 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                Qo&apos;ng&apos;iroq va Jonli Chaqiruv
+                Qönğiroq va Jonli Çaqiruv
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                To&apos;g&apos;ridan-to&apos;g&apos;ri ovozli/video qo&apos;ng&apos;iroq qiling yoki faoliyatga taklif yuboring
+                Töğridan-töğri ovozli/video qönğiroq qiling yoki faoliyatga taklif yuboring
               </p>
             </div>
           </div>
@@ -354,7 +354,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
           {/* Activity Type Picker */}
           <div className="space-y-2">
             <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-              Nima uchun chaqirmoqchisiz?
+              Nima uçun çaqirmoqçisiz?
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {ACTIVITY_OPTIONS.map((opt) => {
@@ -440,7 +440,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Ism yoki @username bo'yicha qidirish..."
+              placeholder="Ism yoki @username böyiça qidiriş..."
               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-10 pr-4 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
             />
           </div>
@@ -450,7 +450,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
             {combinedDirectory.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 <Sparkles className="w-6 h-6 mx-auto mb-2 text-slate-400" />
-                Hozircha boshqa foydalanuvchilar topilmadi.
+                Hozirça boşqa foydalanuvçilar topilmadi.
               </div>
             ) : (
               combinedDirectory.map((person) => {
@@ -505,7 +505,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
                             type="button"
                             onClick={() => triggerDirectCall(person, 'voice')}
                             className="p-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-600 text-emerald-700 dark:text-emerald-300 hover:text-white transition-colors cursor-pointer"
-                            title={`${person.name}ga ovozli qo'ng'iroq qilish`}
+                            title={`${person.name}ga ovozli qönğiroq qiliş`}
                           >
                             <Phone className="w-3.5 h-3.5" />
                           </button>
@@ -513,7 +513,7 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
                             type="button"
                             onClick={() => triggerDirectCall(person, 'video')}
                             className="p-2 rounded-xl border border-sky-500/30 bg-sky-500/10 hover:bg-sky-600 text-sky-700 dark:text-sky-300 hover:text-white transition-colors cursor-pointer"
-                            title={`${person.name}ga video qo'ng'iroq qilish`}
+                            title={`${person.name}ga video qönğiroq qiliş`}
                           >
                             <Video className="w-3.5 h-3.5" />
                           </button>
@@ -546,12 +546,12 @@ export const InviteOnlineUsersModal: React.FC<InviteOnlineUsersModalProps> = ({
                             ) : (
                               <Phone className="w-3.5 h-3.5" />
                             )}
-                            <span>Qo&apos;ng&apos;iroq</span>
+                            <span>Qönğiroq</span>
                           </>
                         ) : (
                           <>
                             <UserPlus className="w-3.5 h-3.5" />
-                            <span>Chaqirish</span>
+                            <span>Çaqiriş</span>
                           </>
                         )}
                       </button>

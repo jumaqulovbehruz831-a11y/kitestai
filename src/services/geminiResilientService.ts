@@ -1,8 +1,9 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const PRIMARY_MODELS = [
-  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
+  'gemini-helium',
+  'gemini-4-hydrogen',
 ] as const;
 const EMERGENCY_FALLBACK_MODELS = [] as const;
 
@@ -10,7 +11,7 @@ const EMERGENCY_FALLBACK_MODELS = [] as const;
 const modelCooldownUntil = new Map<string, number>();
 let lastHealthyModel: { name: string; ts: number } | null = null;
 
-export function markModelCooldown(modelName: string, cooldownMs = 60_000): void {
+export function markModelCooldown(modelName: string, cooldownMs = 120_000): void {
   if (!modelName) return;
   const nextUntil = Date.now() + Math.max(5_000, cooldownMs);
   const prevUntil = modelCooldownUntil.get(modelName) || 0;
@@ -34,9 +35,9 @@ function getCooldownMsForError(err: any): number {
     msg.includes('quota') ||
     msg.includes('rate limit')
   ) {
-    return 90_000;
+    return 300_000;
   }
-  return 45_000;
+  return 90_000;
 }
 
 function isFastFailoverStatus(err: any): boolean {
@@ -150,9 +151,8 @@ export function buildModelCandidateList(preferredModel?: string, explicitModels?
   for (const m of EMERGENCY_FALLBACK_MODELS) pushUnique(m);
 
   const now = Date.now();
-  // Move recently healthy model to the front if preferred/first model is currently in cooldown
   const healthyName =
-    lastHealthyModel && now - lastHealthyModel.ts < 60_000 ? lastHealthyModel.name : null;
+    lastHealthyModel && now - lastHealthyModel.ts < 300_000 ? lastHealthyModel.name : null;
 
   const ready: string[] = [];
   const cooled: string[] = [];
@@ -162,11 +162,8 @@ export function buildModelCandidateList(preferredModel?: string, explicitModels?
     else ready.push(m);
   }
 
-  if (healthyName && ready.includes(healthyName) && ready[0] !== healthyName) {
-    // Only prioritize lastHealthyModel when at least one primary model is cooled down
-    if (cooled.length > 0) {
-      return [healthyName, ...ready.filter((m) => m !== healthyName), ...cooled];
-    }
+  if (healthyName && ready.includes(healthyName) && ready[0] !== healthyName && cooled.length > 0) {
+    return [healthyName, ...ready.filter((m) => m !== healthyName), ...cooled];
   }
 
   return [...ready, ...cooled];

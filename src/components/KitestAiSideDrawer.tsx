@@ -46,10 +46,16 @@ import {
   PanelRightClose,
   Gamepad2,
   FlaskConical,
+  Mic,
+  AudioLines,
 } from 'lucide-react';
 import { User } from '../types';
+import { triggerScreenEmotionBurst, triggerSantaFlightNow } from './NewYearOverlay';
+import { VoiceAiModal } from './VoiceAiModal';
 import { playKitestSound } from './KitestEmblem';
 import { KitestAiAvatar, KitestAnimatedRibbonEmblem } from './KitestAiEmblem';
+import { WinterFrostComposer } from './WinterFrostComposer';
+import { AiQuillWritingIndicator, PencilRevealBlock } from './AiQuillWritingIndicator';
 import { KitestVideoScenePlayer } from './KitestVideoScenePlayer';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
 import {
@@ -453,15 +459,22 @@ const DrawerInlineQuizCard: React.FC<{
   );
 };
 
-const createWelcomeMessage = (userName?: string): ChatMessage => ({
-  id: 'msg_welcome',
-  role: 'model',
-  text: `Assalomu alaykum, ${userName || "do'stim"}! Men **KITESTAI** yordamchingizman (yaratuvchi: **Jumaqulov Behruz**).\n\nPlatformaning istalgan joyidan **100 tagacha faylli 3D jonli olam, web platforma**, Python/C++/Java/Rust/Go/TS dasturlar, testlar, rasmlar, video sahnalar va **KITEST QUIZ** savollarini ko'z oldingizda yaratib beraman!`,
-  timestamp: new Date().toLocaleTimeString('uz-UZ', {
-    hour: '2-digit',
-    minute: '2-digit',
-  }),
-});
+const createWelcomeMessage = (userName?: string): ChatMessage => {
+  const newYearOn =
+    typeof window === 'undefined' || localStorage.getItem('kitest_new_year_mode') !== 'false';
+  const greetingPrefix = newYearOn
+    ? `🎄❄️ **Yangi yilingiz muborak bölsin, ${userName || 'döstim'}!** ✨🎉\n\n`
+    : `Assalomu alaykum, ${userName || 'döstim'}! ✨ `;
+  return {
+    id: 'msg_welcome',
+    role: 'model',
+    text: `${greetingPrefix}Men **KITESTAI** yordamçingizman (yaratuvçi: **Jumaqulov Behruz**). Sizga quvonç va ilhom bilan yordam berişga tayyorman! 🚀\n\nPlatformaning istalgan joyidan **100 tagaça faylli 3D jonli olam, web platforma**, Python/C++/Java/Rust/Go/TS dasturlar, testlar, rasmlar, video sahnalar va **KITEST QUIZ** savollarini köz oldingizda yaratib beraman!`,
+    timestamp: new Date().toLocaleTimeString('uz-UZ', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+  };
+};
 
 export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   isOpen,
@@ -491,7 +504,21 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
   const [streamingText, setStreamingText] = useState('');
   const [streamingStatus, setStreamingStatus] = useState('');
   const [streamingSteps, setStreamingSteps] = useState<DrawerWorkflowStep[]>([]);
-  const [deepMode, setDeepMode] = useState(true);
+  const [typingMsgId, setTypingMsgId] = useState<string | null>(null);
+  const [deepMode, setDeepMode] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [newYearOn, setNewYearOn] = useState<boolean>(
+    () => typeof window === 'undefined' || localStorage.getItem('kitest_new_year_mode') !== 'false'
+  );
+  useEffect(() => {
+    const syncNy = () => setNewYearOn(localStorage.getItem('kitest_new_year_mode') !== 'false');
+    window.addEventListener('kitest:newyear-change', syncNy);
+    window.addEventListener('storage', syncNy);
+    return () => {
+      window.removeEventListener('kitest:newyear-change', syncNy);
+      window.removeEventListener('storage', syncNy);
+    };
+  }, []);
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [enabledMemoryCount, setEnabledMemoryCount] = useState<number>(0);
   const [memoriesList, setMemoriesList] = useState<DrawerMemoryItem[]>([]);
@@ -730,9 +757,15 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
-        setPublishMsg(data.error || 'Nashr qilishda xatolik.');
+        setPublishMsg(data.error || 'Naşr qilişda xatolik.');
       } else {
-        setPublishMsg(`Nashr qilindi: kitest.ai.studio/${data.slug}/`);
+        const liveHref =
+          data.prettyPath || `/app/${encodeURIComponent(data.slug)}/`;
+        setPublishMsg(
+          data.brandUrl && /^https?:\/\//i.test(data.brandUrl)
+            ? data.brandUrl
+            : `${window.location.origin}${liveHref}`
+        );
       }
     } catch {
       setPublishMsg("Server bilan bog'lanishda xatolik.");
@@ -818,9 +851,9 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     return hasBuildVerb && hasProjectNoun && !isQuizOrMediaOnly;
   };
 
-  const handleSend = async (customText?: string) => {
+  const handleSend = async (customText?: string, options?: { isVoice?: boolean }): Promise<string> => {
     const textToSend = (customText || input).trim();
-    if (!textToSend || isLoading) return;
+    if (!textToSend || isLoading) return '';
 
     skipAutoRestoreRef.current = false;
     setInput('');
@@ -839,6 +872,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
     setStreamingText('');
+    setTypingMsgId(null);
     setStreamingStatus('KITESTAI ulanmoqda...');
     setStreamingSteps([{ id: 'connect', label: "So'rov tayyorlanmoqda", status: 'in_progress' }]);
 
@@ -927,7 +961,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             }),
           },
         ]);
-        return;
+        return "Internet aloqasi uzilgan. Xabaringiz oflayn xotira navbatiga saqlandi va tarmoq tiklanishi bilan avtomatik sinxronlanadi.";
       }
 
       const streamController = new AbortController();
@@ -960,8 +994,9 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             history: historyPayload,
             useRag: true,
             allowAutoMemory,
-            deepReasoning: deepMode,
-            preferredModel: 'gemini-4-hydrogen',
+            deepReasoning: options?.isVoice ? false : deepMode,
+            isVoice: Boolean(options?.isVoice),
+            preferredModel: options?.isVoice || !deepMode ? 'gemini-3.5-flash-lite' : 'gemini-helium',
             clientMutationId,
             activeWorkspace:
               workspaceOpen && workspaceProject?.files?.length
@@ -982,11 +1017,15 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
           while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
-            armDrawerWatchdog();
-            buffer += decoder.decode(value, { stream: true });
+            if (done) {
+              buffer += decoder.decode();
+              if (buffer.trim()) buffer += '\n\n';
+            } else {
+              armDrawerWatchdog();
+              buffer += decoder.decode(value, { stream: true });
+            }
             const blocks = buffer.split('\n\n');
-            buffer = blocks.pop() || '';
+            buffer = done ? '' : blocks.pop() || '';
 
             for (const block of blocks) {
               const dataLines = block
@@ -1176,6 +1215,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                 }
               }
             }
+            if (done) break;
           }
           if (
             accumulated.trim() ||
@@ -1224,7 +1264,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
       }
 
       if (userAborted && !accumulated.trim() && !nextArtifact) {
-        return;
+        return '';
       }
 
       if (!streamSucceeded && !userAborted) {
@@ -1234,12 +1274,15 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
       playKitestSound('success', soundEnabled);
 
+      const finalVoiceReply = accumulated || 'Javob tayyorlandi!';
+      const newAiMsgId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      setTypingMsgId(newAiMsgId);
       setMessages((prev) => [
         ...prev,
         {
-          id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          id: newAiMsgId,
           role: 'model',
-          text: accumulated || "Javob tayyorlandi!",
+          text: finalVoiceReply,
           artifact: nextArtifact,
           mediaArtifacts: mediaArtifactsAcc.length > 0 ? mediaArtifactsAcc : undefined,
           quizArtifact: nextQuizArtifact,
@@ -1254,8 +1297,9 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           }),
         },
       ]);
+      return finalVoiceReply;
     } catch (err: any) {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError') return '';
       let queued = false;
       if (currentUser && !currentUser.isIncognito) {
         await enqueueMemoryMutation({
@@ -1290,6 +1334,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           }),
         },
       ]);
+      return `Xatolik yuz berdi: ${err?.message || "Server bilan bog'lanib bo'lmadi."}`;
     } finally {
       drawerAbortRef.current = null;
       setIsLoading(false);
@@ -1323,6 +1368,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
     skipAutoRestoreRef.current = true;
     setConversationId(null);
     setStreamingText('');
+    setTypingMsgId(null);
     setStreamingStatus('');
     setStreamingSteps([]);
     const fresh = [createWelcomeMessage(currentUser?.name)];
@@ -1483,23 +1529,29 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           className={`fixed top-0 right-0 bottom-0 z-50 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl text-slate-900 dark:text-slate-100 transition-[width] duration-300 ease-out ${
             showSplitPane
               ? 'w-full sm:w-[min(1240px,96vw)]'
-              : 'w-full sm:w-[460px] md:w-[520px]'
+              : 'w-full sm:w-[500px] md:w-[560px]'
           }`}
         >
           {/* Top Unified Header */}
           <header className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <KitestAiAvatar size="md" variant="squircle" surface="auto" />
+              <KitestAiAvatar size="lg" variant="plain" surface="auto" />
 
               <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                  KITESTAI Yordamchi
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight truncate flex items-center gap-1.5">
+                  <span>KITESTAI Yordamçi</span>
+                  {typeof window !== 'undefined' &&
+                    localStorage.getItem('kitest_new_year_mode') !== 'false' && (
+                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                        {isLoading ? '✨ Ijodda' : '🎄 Bayram'}
+                      </span>
+                    )}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setShowMemoryPanel((s) => !s)}
                   className="text-xs text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
-                  title="Shaxsiy xotirani boshqarish"
+                  title="Şaxsiy xotirani boşqariş"
                 >
                   <Brain className="w-3 h-3 text-emerald-500 shrink-0" />
                   <span>
@@ -1533,6 +1585,16 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                   </span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setVoiceModalOpen(true)}
+                title="Jonli ovozli suhbat"
+                className="px-2.5 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 bg-slate-950 text-white dark:bg-white dark:text-slate-950 hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <AudioLines className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Suhbat</span>
+              </button>
 
               <button
                 type="button"
@@ -1794,10 +1856,10 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                     >
                       {!isUser && (
                         <KitestAiAvatar
-                          size="sm"
-                          variant="squircle"
+                          size="md"
+                          variant="plain"
                           surface="auto"
-                          className="mt-1"
+                          className="mt-0.5"
                         />
                       )}
 
@@ -1822,7 +1884,16 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                         </button>
 
                         <div className="space-y-1.5 break-words pr-6">
-                          {renderDrawerMarkdown(msg.text)}
+                          {!isUser && msg.id === typingMsgId && !msg.isError ? (
+                            <PencilRevealBlock
+                              text={msg.text}
+                              active={true}
+                              renderContent={renderDrawerMarkdown}
+                              onComplete={() => setTypingMsgId((cur) => (cur === msg.id ? null : cur))}
+                            />
+                          ) : (
+                            renderDrawerMarkdown(msg.text)
+                          )}
                         </div>
 
                         {/* Embedded Artifact Summary Card inside Drawer */}
@@ -2050,18 +2121,17 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                 })}
 
                 {isLoading && (
-                  <div className="flex gap-3 items-start">
-                    <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-white dark:bg-slate-800 border border-amber-300/80 dark:border-amber-400/50 shrink-0 shadow-xs">
-                      <KitestAnimatedRibbonEmblem size={24} loop />
-                    </span>
-                    <div className="max-w-[88%] space-y-2 flex-1">
-                      {(streamingSteps.length > 0 || streamingStatus) && (
+                  <div className="flex gap-2.5 items-start">
+                    <AiQuillWritingIndicator
+                      statusText={streamingStatus || 'KITESTAI tayyorlamoqda...'}
+                      showSantaHat={newYearOn}
+                      compact
+                      isWritingText={Boolean(streamingText)}
+                    />
+                    <div className="max-w-[90%] space-y-2 flex-1 min-w-0">
+                      {streamingSteps.length > 0 && !streamingText && (
                         <div className="rounded-xl bg-indigo-50/70 dark:bg-slate-900 border border-indigo-200/80 dark:border-slate-700 px-3 py-2 text-[11px] space-y-1">
-                          <div className="font-bold text-indigo-600 dark:text-sky-400 flex items-center gap-1.5">
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                            <span>{streamingStatus || 'Ishlamoqda...'}</span>
-                          </div>
-                          {streamingSteps.slice(-4).map((st) => (
+                          {streamingSteps.slice(-3).map((st) => (
                             <div key={st.id} className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                               {st.status === 'done' ? (
                                 <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
@@ -2076,9 +2146,18 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                         </div>
                       )}
                       {streamingText && (
-                        <div className="py-2.5 px-3.5 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200">
-                          {renderDrawerMarkdown(streamingText)}
-                        </div>
+                        <motion.div
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.14 }}
+                          className="py-2.5 px-3.5 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200"
+                        >
+                          <PencilRevealBlock
+                            text={streamingText}
+                            active={true}
+                            renderContent={renderDrawerMarkdown}
+                          />
+                        </motion.div>
                       )}
                     </div>
                   </div>
@@ -2102,10 +2181,32 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
 
               {/* Drawer Composer */}
               <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 shrink-0 space-y-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500 dark:text-slate-400 truncate">
-                    100 faylgacha · Barcha tillar · 3D &amp; Testlar
-                  </span>
+                <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                  <div className="flex items-center gap-1">
+                    {['🎉', '❤️', '🔥', '❄️', '😄', '🤩'].map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => triggerScreenEmotionBurst(em, 10)}
+                        title={`Emotsiya: ${em}`}
+                        className="w-6 h-6 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 flex items-center justify-center text-sm transition-transform hover:scale-125 cursor-pointer"
+                      >
+                        {em}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerSantaFlightNow();
+                        triggerScreenEmotionBurst('🎄', 8);
+                      }}
+                      title="Qorboboni uçiriş"
+                      className="px-2 h-6 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <span>🎅</span>
+                      <span className="hidden sm:inline">Qorbobo</span>
+                    </button>
+                  </div>
                   <div className="inline-flex p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold">
                     <button
                       type="button"
@@ -2114,7 +2215,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                         deepMode ? 'bg-indigo-600 text-white' : 'text-slate-500'
                       }`}
                     >
-                      Pro (Chuqur)
+                      Pro (Çuqur)
                     </button>
                     <button
                       type="button"
@@ -2128,29 +2229,45 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                   </div>
                 </div>
 
+                <WinterFrostComposer
+                  isFrozen={!input.trim() && !isLoading}
+                  enabled={newYearOn}
+                >
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     void handleSend();
                   }}
-                  className="flex items-end gap-2"
+                  className={`kitest-rainbow-composer ${
+                    messages.some((m) => m.role === 'user') || isLoading ? 'is-quiet' : ''
+                  }`}
                 >
-                  <div className="flex-1 relative">
-                    <textarea
-                      ref={inputRef}
-                      rows={2}
-                      value={input}
-                      onChange={(e) => setInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleSend();
-                        }
-                      }}
-                      placeholder="Platforma, o'yin, kod, rasm, video kurs yoki savolingizni yozing..."
-                      className="w-full py-2.5 px-3.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 focus:border-indigo-500 text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none resize-none transition-colors"
-                    />
-                  </div>
+                  <div className="flex items-end gap-2 rounded-[0.98rem] bg-white dark:bg-slate-950 p-1.5">
+                    <div className="flex-1 relative">
+                      <textarea
+                        ref={inputRef}
+                        rows={2}
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            void handleSend();
+                          }
+                        }}
+                        placeholder="Platforma, öyin, kod, rasm, video kurs yoki savolingizni yozing..."
+                        className="w-full py-2 px-3 rounded-xl bg-transparent text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none resize-none"
+                      />
+                    </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setVoiceModalOpen(true)}
+                    title="Ovozli suhbat oynasini oçiş"
+                    className="w-10 h-10 rounded-full font-bold text-white bg-slate-950 dark:bg-white dark:text-slate-950 hover:opacity-90 flex items-center justify-center transition-opacity cursor-pointer shrink-0"
+                  >
+                    <AudioLines className="w-4 h-4" />
+                  </button>
 
                   {isLoading ? (
                     <button
@@ -2174,7 +2291,9 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                       <Send className="w-4 h-4" />
                     </button>
                   )}
+                  </div>
                 </form>
+                </WinterFrostComposer>
               </div>
             </div>
 
@@ -2356,8 +2475,28 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
                 </div>
 
                 {publishMsg && (
-                  <div className="mx-3.5 mt-2 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
-                    {publishMsg}
+                  <div className="mx-3.5 mt-2 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center justify-between gap-2">
+                    {publishMsg.startsWith('http') ? (
+                      <>
+                        <a
+                          href={publishMsg}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline truncate hover:text-white"
+                        >
+                          Naşr qilindi: {publishMsg}
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => navigator.clipboard?.writeText(publishMsg)}
+                          className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                        >
+                          Nusxa
+                        </button>
+                      </>
+                    ) : (
+                      <span>{publishMsg}</span>
+                    )}
                   </div>
                 )}
 
@@ -2594,6 +2733,11 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
           </div>
         </motion.aside>
       )}
+      <VoiceAiModal
+        isOpen={voiceModalOpen}
+        onClose={() => setVoiceModalOpen(false)}
+        onVoiceCommand={(spokenText) => handleSend(spokenText, { isVoice: true })}
+      />
     </AnimatePresence>
   );
 };

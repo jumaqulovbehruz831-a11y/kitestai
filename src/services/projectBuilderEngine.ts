@@ -196,20 +196,215 @@ function extractCompletedFilesIncremental(
 
 function summarizeExistingExports(files: BuiltProjectFile[]): string {
   return files
-    .slice(-36)
+    .slice(-40)
     .map((f) => {
       const exportsFound: string[] = [];
-      const esMatches = f.content.matchAll(
-        /export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/g
-      );
-      for (const m of esMatches) exportsFound.push(m[1]);
-      const pyMatches = f.content.matchAll(/^(?:def|class)\s+([A-Za-z_]\w*)/gm);
-      for (const m of pyMatches) exportsFound.push(m[1]);
+      if (f.path.toLowerCase().endsWith('.html')) {
+        const idMatches = f.content.matchAll(/\bid=["']([A-Za-z_][\w-]*)["']/g);
+        for (const m of idMatches) exportsFound.push(`#${m[1]}`);
+      } else {
+        const esMatches = f.content.matchAll(
+          /export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/g
+        );
+        for (const m of esMatches) exportsFound.push(m[1]);
+        const pyMatches = f.content.matchAll(/^(?:async\s+def|def|class)\s+([A-Za-z_]\w*)/gm);
+        for (const m of pyMatches) exportsFound.push(m[1]);
+        const goMatches = f.content.matchAll(/^func\s+(?:\([^)]+\)\s+)?([A-Za-z_]\w*)/gm);
+        for (const m of goMatches) exportsFound.push(m[1]);
+        const rsMatches = f.content.matchAll(/^(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait)\s+([A-Za-z_]\w*)/gm);
+        for (const m of rsMatches) exportsFound.push(m[1]);
+        const jvmMatches = f.content.matchAll(/(?:public|internal|class|interface|object|fun)\s+([A-Za-z_]\w*)/g);
+        for (const m of jvmMatches) {
+          if (!['class', 'interface', 'public', 'internal'].includes(m[1])) {
+            exportsFound.push(m[1]);
+          }
+        }
+      }
+      const uniqueExports = Array.from(new Set(exportsFound)).slice(0, 14);
       return `- ${f.path} (${f.language})${
-        exportsFound.length ? ` -> exports: ${exportsFound.slice(0, 10).join(', ')}` : ''
+        uniqueExports.length ? ` -> ${uniqueExports.join(', ')}` : ''
       }`;
     })
     .join('\n');
+}
+
+function normalizeRequestedLang(raw: string): string {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'py') return 'python';
+  if (s === 'c++') return 'cpp';
+  if (s === 'c#') return 'csharp';
+  if (s === 'golang') return 'go';
+  if (s === 'ts') return 'typescript';
+  if (s === 'js') return 'javascript';
+  return s;
+}
+
+function isCanonicalEntryPath(filePath: string, isNonWeb: boolean): boolean {
+  const p = filePath.toLowerCase();
+  if (!isNonWeb) {
+    return p === 'index.html';
+  }
+  return (
+    /^(src\/|cmd\/[^/]+\/|bin\/|app\/)?(main|app|index|program|server|cli)\.(py|cpp|cc|c|java|kt|cs|go|rs|php|ts|js|rb|swift|dart)$/i.test(
+      p
+    ) || p === 'schema.sql'
+  );
+}
+
+function getNonWebFallbackBatches(lang: string): { stage1: BlueprintPlannedFile[]; stage2: BlueprintPlannedFile[] } {
+  const l = normalizeRequestedLang(lang);
+  if (l === 'cpp' || l === 'c') {
+    const ext = l === 'c' ? 'c' : 'cpp';
+    const hExt = l === 'c' ? 'h' : 'hpp';
+    return {
+      stage1: [
+        { path: 'CMakeLists.txt', language: 'cmake', purpose: 'CMake yig‘ish konfiguratsiyasi' },
+        { path: `include/config.${hExt}`, language: l, purpose: 'Tizim konstantalar va sozlamalar' },
+        { path: `include/engine.${hExt}`, language: l, purpose: 'Asosiy arxitektura sarlavhasi' },
+        { path: `src/utils.${ext}`, language: l, purpose: 'Yordamchi funksiyalar' },
+        { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
+      ],
+      stage2: [
+        { path: `src/engine.${ext}`, language: l, purpose: 'Asosiy dvigatel implementatsiyasi' },
+        { path: `src/main.${ext}`, language: l, purpose: 'Asosiy kirish nuqtasi' },
+        { path: `tests/test_engine.${ext}`, language: l, purpose: 'Birlik testlari' },
+      ],
+    };
+  }
+  if (l === 'java') {
+    return {
+      stage1: [
+        { path: 'pom.xml', language: 'xml', purpose: 'Maven konfiguratsiyasi' },
+        { path: 'src/main/java/com/kitest/app/config/AppConfig.java', language: 'java', purpose: 'Konfiguratsiya' },
+        { path: 'src/main/java/com/kitest/app/model/Entity.java', language: 'java', purpose: 'Model klassi' },
+        { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
+      ],
+      stage2: [
+        { path: 'src/main/java/com/kitest/app/service/CoreService.java', language: 'java', purpose: 'Biznes mantiq' },
+        { path: 'src/main/java/com/kitest/app/Main.java', language: 'java', purpose: 'Kirish nuqtasi' },
+        { path: 'src/test/java/com/kitest/app/CoreServiceTest.java', language: 'java', purpose: 'JUnit testlari' },
+      ],
+    };
+  }
+  if (l === 'kotlin') {
+    return {
+      stage1: [
+        { path: 'build.gradle.kts', language: 'kotlin', purpose: 'Gradle konfiguratsiyasi' },
+        { path: 'src/main/kotlin/config/AppConfig.kt', language: 'kotlin', purpose: 'Sozlamalar' },
+        { path: 'src/main/kotlin/model/Models.kt', language: 'kotlin', purpose: 'Data klasslar' },
+        { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
+      ],
+      stage2: [
+        { path: 'src/main/kotlin/service/CoreService.kt', language: 'kotlin', purpose: 'Asosiy mantiq' },
+        { path: 'src/main/kotlin/Main.kt', language: 'kotlin', purpose: 'Kirish nuqtasi' },
+        { path: 'src/test/kotlin/CoreServiceTest.kt', language: 'kotlin', purpose: 'Birlik testlari' },
+      ],
+    };
+  }
+  if (l === 'rust') {
+    return {
+      stage1: [
+        { path: 'Cargo.toml', language: 'toml', purpose: 'Cargo manifest' },
+        { path: 'src/config.rs', language: 'rust', purpose: 'Konfiguratsiya' },
+        { path: 'src/models.rs', language: 'rust', purpose: 'Struktura va tiplar' },
+        { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
+      ],
+      stage2: [
+        { path: 'src/engine.rs', language: 'rust', purpose: 'Asosiy dvigatel' },
+        { path: 'src/main.rs', language: 'rust', purpose: 'Kirish nuqtasi' },
+        { path: 'tests/integration_test.rs', language: 'rust', purpose: 'Cargo testlari' },
+      ],
+    };
+  }
+  if (l === 'go') {
+    return {
+      stage1: [
+        { path: 'go.mod', language: 'go', purpose: 'Go modul manifesti' },
+        { path: 'internal/config/config.go', language: 'go', purpose: 'Konfiguratsiya' },
+        { path: 'internal/models/models.go', language: 'go', purpose: 'Modellar' },
+        { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
+      ],
+      stage2: [
+        { path: 'internal/service/core.go', language: 'go', purpose: 'Asosiy xizmat' },
+        { path: 'cmd/app/main.go', language: 'go', purpose: 'Kirish nuqtasi' },
+        { path: 'internal/service/core_test.go', language: 'go', purpose: 'Go testlari' },
+      ],
+    };
+  }
+  if (l === 'csharp') {
+    return {
+      stage1: [
+        { path: 'KitestApp.csproj', language: 'xml', purpose: '.NET loyiha fayli' },
+        { path: 'src/Config/AppSettings.cs', language: 'csharp', purpose: 'Sozlamalar' },
+        { path: 'src/Models/DomainModels.cs', language: 'csharp', purpose: 'Modellar' },
+        { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
+      ],
+      stage2: [
+        { path: 'src/Services/CoreService.cs', language: 'csharp', purpose: 'Asosiy xizmat' },
+        { path: 'src/Program.cs', language: 'csharp', purpose: 'Kirish nuqtasi' },
+        { path: 'tests/CoreServiceTests.cs', language: 'csharp', purpose: 'xUnit testlari' },
+      ],
+    };
+  }
+  if (l === 'php') {
+    return {
+      stage1: [
+        { path: 'composer.json', language: 'json', purpose: 'Composer manifest' },
+        { path: 'src/Config/Config.php', language: 'php', purpose: 'Konfiguratsiya' },
+        { path: 'src/Models/Entity.php', language: 'php', purpose: 'Modellar' },
+        { path: 'README.md', language: 'markdown', purpose: 'Hujjat' },
+      ],
+      stage2: [
+        { path: 'src/Services/CoreService.php', language: 'php', purpose: 'Asosiy servis' },
+        { path: 'public/index.php', language: 'php', purpose: 'Kirish nuqtasi' },
+        { path: 'tests/CoreServiceTest.php', language: 'php', purpose: 'PHPUnit testlari' },
+      ],
+    };
+  }
+  if (l === 'sql') {
+    return {
+      stage1: [
+        { path: 'README.md', language: 'markdown', purpose: 'Ma’lumotlar bazasi hujjati' },
+        { path: 'schema.sql', language: 'sql', purpose: 'Asosiy jadvallar va indekslar' },
+        { path: 'migrations/001_init.sql', language: 'sql', purpose: 'Boshlang‘ich migratsiya' },
+      ],
+      stage2: [
+        { path: 'seeds/seed_data.sql', language: 'sql', purpose: 'Namuna ma’lumotlar' },
+        { path: 'queries/main.sql', language: 'sql', purpose: 'Analitik so‘rovlar' },
+        { path: 'tests/verify.sql', language: 'sql', purpose: 'Ma’lumotlar yaxlitligi testlari' },
+      ],
+    };
+  }
+  if (l === 'typescript' || l === 'nodejs' || l === 'express') {
+    return {
+      stage1: [
+        { path: 'package.json', language: 'json', purpose: 'NPM manifest' },
+        { path: 'tsconfig.json', language: 'json', purpose: 'TypeScript konfiguratsiya' },
+        { path: 'src/config/env.ts', language: 'typescript', purpose: 'Sozlamalar' },
+        { path: 'src/types/models.ts', language: 'typescript', purpose: 'Tiplar va modellar' },
+        { path: 'README.md', language: 'markdown', purpose: 'Hujjat' },
+      ],
+      stage2: [
+        { path: 'src/services/coreService.ts', language: 'typescript', purpose: 'Asosiy xizmat' },
+        { path: 'src/main.ts', language: 'typescript', purpose: 'Kirish nuqtasi' },
+        { path: 'tests/core.test.ts', language: 'typescript', purpose: 'Birlik testlari' },
+      ],
+    };
+  }
+  return {
+    stage1: [
+      { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
+      { path: 'requirements.txt', language: 'text', purpose: 'Kutubxonalar ro‘yxati' },
+      { path: 'src/config/settings.py', language: 'python', purpose: 'Sozlamalar' },
+      { path: 'src/models/entities.py', language: 'python', purpose: 'Maʼlumot modellari' },
+      { path: 'src/utils/helpers.py', language: 'python', purpose: 'Yordamchilar' },
+    ],
+    stage2: [
+      { path: 'src/services/core_service.py', language: 'python', purpose: 'Asosiy biznes mantiq' },
+      { path: 'src/main.py', language: 'python', purpose: 'Kirish nuqtasi' },
+      { path: 'tests/test_core.py', language: 'python', purpose: 'Birlik testlari' },
+    ],
+  };
 }
 
 function determineTargetFileRange(
@@ -232,7 +427,7 @@ function determineTargetFileRange(
       combined
     );
   if (megaSignal || deepReasoning) {
-    return { minFiles: 28, targetFiles: 44, maxBatches: 6 };
+    return { minFiles: 28, targetFiles: 46, maxBatches: 6 };
   }
   return { minFiles: 16, targetFiles: 24, maxBatches: 3 };
 }
@@ -258,23 +453,28 @@ export async function runMultiStageProjectBuild(
     onFileProgress,
   } = input;
 
-  const combinedText = `${initialTitle} ${projectType} ${languageHint} ${requirements} ${promptText}`;
+  const combinedText = `${initialTitle} ${languageHint} ${requirements} ${promptText}`;
   const nonWebLangMatch =
-    /\b(python|py|c\+\+|cpp|java|kotlin|csharp|c#|golang|go|rust|php|sql|bash|shell|cli|backend|nodejs|express|fastapi|django|flask|pandas|numpy)\b/i.exec(
-      `${languageHint} ${projectType} ${requirements} ${promptText}`
+    /\b(python|py|c\+\+|cpp|java|kotlin|csharp|c#|golang|go|rust|php|sql|bash|shell|swift|ruby|dart|fastapi|django|flask|pandas|numpy|cmake)\b/i.exec(
+      `${languageHint} ${requirements} ${promptText}`
     );
-  const resolvedLang = (languageHint || (nonWebLangMatch ? nonWebLangMatch[1] : '')).toLowerCase();
-  const isExplicitWeb =
-    ['website', 'game', 'presentation', 'video', 'design', 'web_3d'].includes(projectType) ||
-    ['html', 'web', 'css', 'vanilla', 'threejs', 'javascript'].includes(resolvedLang) ||
-    /\b(3d|three\.?js|webgl|sayt|veb|web|html|o'yin|oyin|game|dashboard|portal)\b/i.test(combinedText);
+  const rawLang = languageHint || (nonWebLangMatch ? nonWebLangMatch[1] : '');
+  const resolvedLang = normalizeRequestedLang(rawLang);
+
+  const nonWebSet = new Set([
+    'python', 'cpp', 'c', 'java', 'kotlin', 'csharp', 'go', 'rust', 'php', 'sql',
+    'bash', 'shell', 'swift', 'ruby', 'dart', 'fastapi', 'django', 'flask', 'pandas',
+    'numpy', 'cmake', 'cli', 'backend', 'data',
+  ]);
+  const explicitWebFrontendSignal =
+    /\b(html|veb[\s-]*sayt|sayt|brauzer|three\.?js|webgl|canvas|tailwind|css|react|next\.?js|frontend)\b/i.test(
+      `${languageHint} ${requirements} ${promptText}`
+    );
+  const isRequestedNonWebLang = Boolean(resolvedLang && nonWebSet.has(resolvedLang));
   const isNonWebCodeProject =
-    !isExplicitWeb &&
-    (projectType === 'code' ||
-      projectType === 'backend' ||
-      projectType === 'cli' ||
-      projectType === 'data' ||
-      Boolean(resolvedLang && !['html', 'web', 'css'].includes(resolvedLang)));
+    isRequestedNonWebLang && !explicitWebFrontendSignal
+      ? true
+      : ['code', 'backend', 'cli', 'data'].includes(projectType) && !explicitWebFrontendSignal;
 
   const is3DWorld =
     !isNonWebCodeProject &&
@@ -431,33 +631,49 @@ ${existingFiles
   );
 
   const threejsStandards = is3DWorld
-    ? `3D JONLI OLAM (LOVABLE DARAJASI) TALABLARI:
+    ? `3D JONLI OLAM (LOVABLE DARAJASI — HECH QACHON QOP-QORA BO'LMASIN!) TALABLARI:
 - index.html va JS modullar zamonaviy ES Module (<script type="module">, import * as THREE from 'three'; import { OrbitControls } from 'three/addons/controls/OrbitControls.js'; import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';) ishlatsin! Bundler importmapni avtomatik ta'minlaydi.
-- QAT'IYAN TAQIQLANADI: tashqi .mp3, .wav, .hdr, .glb, .png URL lari (404 bermasligi uchun hamma tekstura procedural CanvasTexture/DataTexture va hamma audio src/audio/soundEngine.js da WebAudio API sintezida yozilsin).
-- PBR & Lighting: PMREMGenerator + RoomEnvironment, ACESFilmicToneMapping, PCFSoftShadowMap, software-WebGL (SwiftShader) uchun avtomatik pixelRatio/shadow guard, FogExp2 atmosfera, kun/tun quyosh harakati.
+- QOP-QORA EKRANNI OLDINI OLISH (MAJBURIY):
+  1. Sahna foni hech qachon bo'sh/qora qolmasin: scene.background = new THREE.Color(0x87ceeb) (yoki kunduz/kecha gradient CanvasTexture osmon gumbazi + agar kosmos bo'lsa yulduzli osmon + yorqin tumanlik) va scene.fog = new THREE.FogExp2(...) o'rnat!
+  2. Uch qatlamli yorug'lik ALBATTA bo'lsin: HemisphereLight(0xdbeafe, 0x3f6212, 1.15) + DirectionalLight(0xfffbeb, 2.2) + AmbientLight(0xffffff, 0.45) + PMREMGenerator RoomEnvironment (scene.environmentIntensity = 0.8).
+  3. Canvas o'lchami: renderer.setSize(Math.max(window.innerWidth, 320), Math.max(window.innerHeight, 320)) va ResizeObserver / window.addEventListener('resize', ...) bilan ishlasin; HTML/CSS da canvas width:100vw; height:100vh; display:block bo'lsin.
+  4. Darhol ishga tushish: if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', start); else start(); — chunki ES modullar deferred bo'ladi!
+  5. Kamera doim yer sathi (groundHeightAt(x,z) + heightOffset) tepasida, asosiy sahnaga qaragan holda boshlansin va har kadrda renderer.render(scene, camera) chaqirilsin.
+- QAT'IYAN TAQIQLANADI: tashqi .mp3, .wav, .hdr, .glb, .png URL lari (hamma tekstura procedural CanvasTexture/DataTexture va hamma audio src/audio/soundEngine.js da WebAudio API sintezida yozilsin).
 - Kompozit 3D Obyektlar: Har bir qahramon, transport, daraxt va bino 3-12 qismli THREE.Group (ExtrudeGeometry/LatheGeometry/TubeGeometry) bo'lsin, bitta kubik yasama!
 - Tirik Ekotizim: groundHeightAt(x,z) relyef funksiyasi, InstancedMesh daraxt/tosh/o't variatsiyasi, suv to'lqinlari, WASD/strelka bilan boshqariladigan qahramon, mustaqil AI NPC/jonzotlar va zarrachalar tizimi!
 - HUD: Shaffof qora oyna (rgba(2,6,23,0.55) + backdrop-filter:blur(8px)), Oxanium/Plus Jakarta Sans shriftlar, tabulyar sonlar, ovoz tugmasi, pill-badge qutichalarsiz toza ko'rinish.`
     : '';
 
+  const nonWebLanguageRule = isNonWebCodeProject
+    ? `MAJBURIY TIL STANDARTI: Foydalanuvchi "${resolvedLang || projectType}" dasturlash tilini so'radi! BARCHA kod fayllari FAQAT ${(resolvedLang || projectType).toUpperCase()} tilida va uning haqiqiy ekotizimida yozilsin (masalan, .py / .cpp / .java / .kt / .rs / .go / .cs / .php / .sql). Web HTML/CSS yaratma!`
+    : '';
+
+  const verbatimUserRequest = String(promptText || requirements || initialTitle).trim();
+
   const architectPrompt = `Sen Senior Software Architect va 3D Graphics Lead muhandisisisan.
-Quyidagi loyiha uchun TO'LIQ BOSQICHMA-BOSQICH ARXITEKTURA XARITASINI (BLUEPRINT) tuz.
+Quyidagi loyiha uşun TO'LIQ BOSQIÇMA-BOSQIÇ ARXITEKTURA XARITASINI (BLUEPRINT) tuz.
 
 LOYIHA NOMI: ${initialTitle}
 TURI / TIL: ${isNonWebCodeProject ? resolvedLang || projectType : is3DWorld ? 'web_3d (Three.js + WebAudio)' : projectType}
-TALABLAR: ${requirements}
+${nonWebLanguageRule}
+FOYDALANUVÇINING ASLI SO'ROVI (HAR BIR DETALI BAJARILISHI ŞART!):
+${verbatimUserRequest}
+
+QO'ŞIMÇA TALABLAR:
+${requirements}
 
 MIQDOR VA PARTIYA QOIDASI:
 - Kamida ${minFiles} ta, maqsad ${targetFiles} ta (maksimum 100 ta) ALOHIDA modulli fayl rejalashtir!
-- Fayllarni 2 tadan ${maxBatches} tagacha mantiqiy PARTIYALARGA (batches) bo'l. Har bir partiyada 8–12 ta o'zaro bog'liq fayl bo'lsin.
+- Fayllarni 2 tadan ${maxBatches} tagaça mantiqiy PARTIYALARGA (batches) böl. Har bir partiyada 8–12 ta özaro boğliq fayl bölsin.
 - Har bir loyihada ALBATTA:
   ${isNonWebCodeProject
-    ? `* Konfiguratsiya fayllari (requirements.txt / pyproject.toml / Cargo.toml / package.json / CMakeLists.txt va h.k.)
-  * src/config/, src/models/, src/services/, src/repositories/, src/engine/, src/utils/, src/cli/ yoki src/api/
-  * Asosiy kirish nuqtasi (src/main.*)
-  * tests/ papkasida kamida 2–6 ta birlik/integratsiya test fayli (test_*.py, *_test.go, *.test.ts va h.k.)
-  * README.md`
-    : `* index.html va styles/ (tokens.css, layout.css, components.css, animations.css)
+    ? `* Konfiguratsiya fayllari (${resolvedLang} uşun haqiqiy manifest: requirements.txt / CMakeLists.txt / pom.xml / build.gradle.kts / Cargo.toml / go.mod / *.csproj / package.json)
+  * Modulli papkalar (config/, models/, services/, engine/, utils/, cli/ yoki api/)
+  * Asosiy kirish nuqtasi (main.*)
+  * tests/ papkasida kamida 3–6 ta birlik/integratsiya test fayli
+  * README.md (örnatish, işga tuşiriş va test buyruqlari bilan)`
+    : `* index.html (barcha HUD elementlarining aniq id="..." atributlari bilan) va styles/ (tokens.css, layout.css, components.css, animations.css)
   * src/config/ (constants, presets, i18n) va src/utils/ (math, helpers, storage)
   * src/audio/soundEngine.js (WebAudio procedural SFX & ambient)
   ${is3DWorld ? '* src/world/ (terrain, lighting, atmosphere, sky, water, props)\n  * src/entities/ (player, npcs, wildlife, vehicles, particles, collectibles)\n  * src/engine/ (physics, loop, cameraRig, collision)' : '* src/services/ va src/state/ (store, actions, api)'}
@@ -465,7 +681,8 @@ MIQDOR VA PARTIYA QOIDASI:
   * src/main.js
   * tests/ papkasida kamida 2–4 ta modul testi (tests/core.test.js, tests/world.test.js va h.k.)
   * README.md`}
-- "sharedContracts" maydonida barcha partiyalar qat'iy rioya qilishi kerak bo'lgan eksport nomlari, funksiya imzolari, CSS o'zgaruvchilar va holat kalitlarini aniq yozib ber!
+- "sharedContracts" maydonida barcha partiyalar qat'iy rioya qilişi kerak bölgan eksport nomlari, funksiya imzolari, index.html DOM id lari va holat kalitlarini aniq yozib ber!
+- HEÇ QANDAY funksiya yoki sahna elementini "oddiy demo" qilib qisqartirma — foydalanuvçi söragan hamma narsani real amalga oşir!
 ${threejsStandards}`;
 
   let blueprintRaw: any = {};
@@ -546,16 +763,14 @@ ${threejsStandards}`;
 
   // Fallback blueprint if architect returned empty
   if (normalizedBatches.length === 0) {
+    const fallbackNonWeb = isNonWebCodeProject
+      ? getNonWebFallbackBatches(resolvedLang || 'python')
+      : null;
     normalizedBatches.push(
       {
         stageLabel: 'Asosiy konfiguratsiya, dizayn va yordamchi modullar',
-        files: isNonWebCodeProject
-          ? [
-              { path: 'README.md', language: 'markdown', purpose: 'Loyiha hujjati' },
-              { path: 'src/config/settings.py', language: 'python', purpose: 'Sozlamalar' },
-              { path: 'src/models/entities.py', language: 'python', purpose: 'Maʼlumot modellari' },
-              { path: 'src/utils/helpers.py', language: 'python', purpose: 'Yordamchilar' },
-            ]
+        files: fallbackNonWeb
+          ? fallbackNonWeb.stage1
           : [
               { path: 'index.html', language: 'html', purpose: 'Asosiy sahifa' },
               { path: 'styles/tokens.css', language: 'css', purpose: 'Rang va shrift tokenlari' },
@@ -568,12 +783,8 @@ ${threejsStandards}`;
       },
       {
         stageLabel: 'Asosiy dvigatel, komponentlar va testlar',
-        files: isNonWebCodeProject
-          ? [
-              { path: 'src/services/core_service.py', language: 'python', purpose: 'Asosiy biznes mantiq' },
-              { path: 'src/main.py', language: 'python', purpose: 'Kirish nuqtasi' },
-              { path: 'tests/test_core.py', language: 'python', purpose: 'Birlik testlari' },
-            ]
+        files: fallbackNonWeb
+          ? fallbackNonWeb.stage2
           : [
               { path: 'src/world/lighting.js', language: 'javascript', purpose: 'Yorug‘lik va sahna' },
               { path: 'src/entities/actors.js', language: 'javascript', purpose: 'Obyektlar va harakat' },
@@ -627,20 +838,23 @@ ${threejsStandards}`;
 
     const priorManifest = summarizeExistingExports(allBuiltFiles);
     const batchPrompt = `LOYIHA: "${blueprint.title}" (${blueprint.language})
+ASLI FOYDALANUVÇI TALABI:
+${verbatimUserRequest}
+
 BOSQICH: ${bIdx + 1} / ${normalizedBatches.length} — "${batch.stageLabel}"
 UMUMIY SHARTNOMA (CONTRACTS):
 ${blueprint.sharedContracts}
 
 AVVAL YOZILGAN FAYLLAR VA EKSPORTLAR:
-${priorManifest || 'Hali yo‘q (bu birinchi partiya).'}
+${priorManifest || 'Hali yöq (bu birinçi partiya).'}
 
-SHU BOSQICHDA TO'LIQ YOZILISHI KERAK BO'LGAN FAYLLAR (${batch.files.length} ta):
+SHU BOSQIÇDA TÖLIQ YOZILIŞI KERAK BÖLGAN FAYLLAR (${batch.files.length} ta):
 ${batch.files.map((f, i) => `${i + 1}. ${f.path} (${f.language}) — ${f.purpose}`).join('\n')}
 
 QAT'IY MUHANDISLIK QOIDALARI:
-1. Yuqoridagi ro'yxatdagi HAR BIR FAYLNI o'zining aniq "path" nomi bilan TO'LIQ yoz!
-2. Import va eksport nomlari AVVAL YOZILGAN FAYLLAR va UMUMIY SHARTNOMA bilan 100% mos bo'lsin.
-3. KODNI HECH QACHON QISQARTIRMA ("// ... qolgan kod", "# TODO", "pass" QAT'IYAN TAQIQLANADI). Har bir fayl real, xatosiz va ishlaydigan kod bo'lsin!
+1. Yuqoridagi röyxatdagi HAR BIR FAYLNI özining aniq "path" nomi bilan TÖLIQ yoz!
+2. Import va eksport nomlari AVVAL YOZILGAN FAYLLAR va UMUMIY SHARTNOMA bilan 100% mos bölsin.
+3. KODNI HEÇ QACHON QISQARTIRMA ("// ... qolgan kod", "# TODO", "pass" QAT'IYAN TAQIQLANADI). Har bir fayl real, xatosiz va işlaydigan kod bölsin! Foydalanuvçi söragan hamma narsani huddi özidek mukammal bajar!
 4. ${is3DWorld ? threejsStandards : isNonWebCodeProject ? `Haqiqiy ${blueprint.language} standartlari va toza testlar bilan yoz.` : 'Zamonaviy ES modullar, toza Google Fonts, 60-30-10 ranglar, pill-badgelarsiz va karta-ichida-kartasiz senior dizayn.'}`;
 
     const scanState = {
@@ -713,9 +927,7 @@ QAT'IY MUHANDISLIK QOIDALARI:
             path: item.path,
             language: item.language,
             content: item.content,
-            isEntry:
-              item.path.toLowerCase() === 'index.html' ||
-              (builtMap.size === 0 && !isNonWebCodeProject),
+            isEntry: isCanonicalEntryPath(item.path, isNonWebCodeProject),
           };
           builtMap.set(fileObj.path, fileObj);
           batchCompleted.push(fileObj);
@@ -768,7 +980,7 @@ QAT'IY MUHANDISLIK QOIDALARI:
             path: p,
             language: String(item.language || blueprint.language),
             content: normalizeBuiltFileContent(String(item.content || '')),
-            isEntry: p.toLowerCase() === 'index.html',
+            isEntry: isCanonicalEntryPath(p, isNonWebCodeProject),
           };
           builtMap.set(p, fileObj);
           batchCompleted.push(fileObj);
@@ -786,8 +998,12 @@ QAT'IY MUHANDISLIK QOIDALARI:
   // Final normalization and guarantee entry/test visibility
   const finalFiles = Array.from(builtMap.values()).slice(0, 100);
   if (finalFiles.length > 0 && !finalFiles.some((f) => f.isEntry)) {
-    const htmlIdx = finalFiles.findIndex((f) => f.path.toLowerCase() === 'index.html');
-    finalFiles[htmlIdx >= 0 ? htmlIdx : 0].isEntry = true;
+    const entryIdx = finalFiles.findIndex((f) =>
+      isNonWebCodeProject
+        ? /(main|app|index|program|server)\./i.test(f.path)
+        : f.path.toLowerCase() === 'index.html'
+    );
+    finalFiles[entryIdx >= 0 ? entryIdx : 0].isEntry = true;
   }
 
   const totalLines = finalFiles.reduce(

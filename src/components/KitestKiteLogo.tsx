@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { KitestAnimatedRibbonEmblem } from './KitestAiEmblem';
+import { SantaHatSvg } from './NewYearOverlay';
 
 /**
  * Official KITEST Kite Logo matching the design pictures:
@@ -12,16 +13,44 @@ export const KitestKiteLogo: React.FC<{
   size?: number;
   showWordmark?: boolean;
   showSlogan?: boolean;
+  showSantaHat?: boolean;
   variant?: 'flying' | 'faceted' | 'vortex';
 }> = ({
   className = '',
   size = 40,
   showWordmark = false,
   showSlogan = false,
+  showSantaHat,
   variant = 'flying',
 }) => {
+  const [globalNewYear, setGlobalNewYear] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kitest_new_year_mode') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    const sync = () => {
+      try {
+        setGlobalNewYear(localStorage.getItem('kitest_new_year_mode') !== 'false');
+      } catch {}
+    };
+    window.addEventListener('kitest:newyear-change', sync);
+    return () => window.removeEventListener('kitest:newyear-change', sync);
+  }, []);
+
+  const hatActive = typeof showSantaHat === 'boolean' ? showSantaHat : globalNewYear;
+
   return (
-    <div className={`inline-flex items-center gap-3 select-none ${className}`}>
+    <div className={`relative inline-flex items-center gap-3 select-none ${className}`}>
+      {hatActive && (
+        <SantaHatSvg
+          size={Math.max(18, Math.round(size * 0.62))}
+          className="absolute -top-3 -left-2 z-20 -rotate-12"
+        />
+      )}
       {variant === 'flying' && (
         <svg
           width={size}

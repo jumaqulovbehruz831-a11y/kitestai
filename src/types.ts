@@ -780,6 +780,16 @@ export interface ChatMessage {
   isPinned?: boolean;
   imageUrl?: string;
   audioDataUrl?: string;
+  videoUrl?: string;
+  gifUrl?: string;
+  gifLabel?: string;
+  stickerEmoji?: string;
+  stickerLabel?: string;
+  stickerAnim?: string;
+  fileUrl?: string;
+  fileName?: string;
+  fileSize?: string;
+  voiceDurationSec?: number;
   replyTo?: {
     id: string;
     senderName: string;

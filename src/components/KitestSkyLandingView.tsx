@@ -60,10 +60,10 @@ const CATALOG_TRACKS: CatalogTrack[] = [
   {
     id: 'track_fullstack',
     category: 'programming',
-    kicker: 'Dasturlash · Amaliy kurs',
-    title: 'Full-Stack Web Dasturlash va React',
+    kicker: 'Dasturlaş · Amaliy kurs',
+    title: 'Full-Stack Web Dasturlaş va React',
     description:
-      "HTML, CSS, TypeScript va zamonaviy React ilovalarini noldan real loyihalargacha yaratishni o'rganing.",
+      "HTML, CSS, TypeScript va zamonaviy React ilovalarini noldan real loyihalargaça yaratişni örganing.",
     meta: '24 modul · Kod poligoni · Sertifikat',
     image: heroAcademyImg,
     targetTab: 'courses',
@@ -74,7 +74,7 @@ const CATALOG_TRACKS: CatalogTrack[] = [
     kicker: 'Sun’iy Intellekt · Python',
     title: 'Python, Algoritmlar va AI Asoslari',
     description:
-      "Olimpiada algoritmlari, ma'lumotlar tuzilmasi va Python dasturlash tilini amaliy masalalar bilan o'zlashtiring.",
+      "Olimpiada algoritmlari, ma'lumotlar tuzilmasi va Python dasturlaş tilini amaliy masalalar bilan özlaştiring.",
     meta: '18 modul · Python/C++ IDE · AI tahlil',
     image: aiWorkspaceImg,
     targetTab: 'code_arena',
@@ -82,11 +82,11 @@ const CATALOG_TRACKS: CatalogTrack[] = [
   {
     id: 'track_math_chsb',
     category: 'science',
-    kicker: 'Aniq fanlar · CHSB & DTM',
+    kicker: 'Aniq fanlar · ÇSB & DTM',
     title: 'Matematika va Fizika Olimpiada Kursi',
     description:
-      "5–11 sinflar va abituriyentlar uchun mavzulashtirilgan testlar, bosqichma-bosqich yechimlar va AI tushuntirishlar.",
-    meta: 'Testlar bazasi · Tezkor tekshiruv · Tahlil',
+      "5–11 sinflar va abituriyentlar uçun mavzulaştirilgan testlar, bosqiçma-bosqiç yeçimlar va AI tuşuntirişlar.",
+    meta: 'Testlar bazasi · Tezkor tekşiruv · Tahlil',
     image: courseStudyImg,
     targetTab: 'problems',
   },
@@ -96,8 +96,8 @@ const CATALOG_TRACKS: CatalogTrack[] = [
     kicker: 'Ustozlar · Jonli darslar',
     title: 'Raqamli Ustoz va Mentorlik Dasturi',
     description:
-      "Tajribali ustozlar bilan jonli video majlislar, guruh topshiriqlari va shaxsiy o'quv rejasi bo'yicha tayyorgarlik.",
-    meta: 'Video majlis · O’quv rejasi · Reyting',
+      "Tajribali ustozlar bilan jonli video majlislar, guruh topşiriqlari va şaxsiy öquv rejasi böyiça tayyorgarlik.",
+    meta: 'Video majlis · Öquv rejasi · Reyting',
     image: teacherMentorImg,
     targetTab: 'raqamli_ustoz',
   },
@@ -107,7 +107,7 @@ const CATALOG_TRACKS: CatalogTrack[] = [
     kicker: 'Musobaqa · Milliy Reyting',
     title: 'Respublika Olimpiadalari va 1v1 Duellar',
     description:
-      "Real vaqtdagi bilim bellashuvlarida qatnashing, yuqori ball to'plang va rasmiy sertifikatlarga ega bo'ling.",
+      "Real vaqtdagi bilim bellaşuvlarida qatnaşing, yuqori ball töplang va rasmiy sertifikatlarga ega böling.",
     meta: 'Haftalik tanlovlar · 1v1 Duel · Sovrinlar',
     image: arenaTechImg,
     targetTab: 'contests',
@@ -116,10 +116,10 @@ const CATALOG_TRACKS: CatalogTrack[] = [
     id: 'track_books',
     category: 'books',
     kicker: 'Kutubxona · 3D Mutolaa',
-    title: 'Kitobxonlar Uchun Interaktiv Kutubxona',
+    title: 'Kitobxonlar Uçun Interaktiv Kutubxona',
     description:
-      "Dasturlash, matematika va mantiqiy fikrlash bo'yicha saralangan qo'llanmalar hamda elektron darsliklar.",
-    meta: 'Bepul mutolaa · Konspektlar · Bulutda saqlash',
+      "Dasturlaş, matematika va mantiqiy fikrlaş böyiça saralangan qöllanmalar hamda elektron darsliklar.",
+    meta: 'Bepul mutolaa · Konspektlar · Bulutda saqlaş',
     image: certificateImg,
     targetTab: 'books_3d',
   },
@@ -128,19 +128,19 @@ const CATALOG_TRACKS: CatalogTrack[] = [
 const QUICK_AI_PROMPTS = [
   {
     label: 'Python algoritm',
-    prompt: "Python'da ikkilik qidiruv (Binary Search) algoritmini sodda misol bilan tushuntirib ber.",
+    prompt: "Python'da ikkilik qidiruv (Binary Search) algoritmini sodda misol bilan tuşuntirib ber.",
   },
   {
     label: 'Matematika formulasi',
-    prompt: 'Kvadrat tenglamaning diskriminanti va ildizlarini topish formulasini misol bilan izohla.',
+    prompt: 'Kvadrat tenglamaning diskriminanti va ildizlarini topiş formulasini misol bilan izohla.',
   },
   {
     label: 'Fizika qonuni',
-    prompt: "Nyutonning ikkinchi qonuni va kuch formulasini hayotiy misollar bilan tushuntir.",
+    prompt: "Nyutonning ikkinçi qonuni va kuç formulasini hayotiy misollar bilan tuşuntir.",
   },
   {
     label: 'Olimpiada tayyorgarligi',
-    prompt: "Olimpiada masalalarini tez va xatosiz yechish uchun qanday reja bilan shug'ullanish kerak?",
+    prompt: "Olimpiada masalalarini tez va xatosiz yeçiş uçun qanday reja bilan şuğullaniş kerak?",
   },
 ];
 
@@ -191,16 +191,16 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: query,
-          userName: currentUser?.name || "Bo'lajak o'quvchi",
+          userName: currentUser?.name || "Bölajak öquvçi",
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'AI javobini olishda xatolik yuz berdi');
+        throw new Error(data.error || 'AI javobini olişda xatolik yuz berdi');
       }
-      setAiAnswer(data.answer || "Javob tayyorlanmadi, qayta urinib ko'ring.");
+      setAiAnswer(data.answer || "Javob tayyorlanmadi, qayta urinib köring.");
     } catch (err: any) {
-      setAiError(err?.message || "Server bilan bog'lanishda xatolik");
+      setAiError(err?.message || "Server bilan boğlanişda xatolik");
     } finally {
       setAiLoading(false);
     }
@@ -273,7 +273,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
               }
               className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
             >
-              {currentUser ? "Kabinetga o'tish" : 'Kirish'}
+              {currentUser ? "Kabinetga ötiş" : 'Kiriş'}
             </button>
           </div>
         </div>
@@ -286,7 +286,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
             {/* Left Column: Core Proposition */}
             <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
               <p className="text-sm font-semibold text-blue-600 dark:text-sky-400">
-                O&apos;zbekistondagi zamonaviy ta&apos;lim va dasturlash platformasi
+                Özbekistondagi zamonaviy ta&apos;lim va dasturlaş platformasi
               </p>
 
               <h1
@@ -298,12 +298,12 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
               >
                 Zamonaviy kasblar va fanlarni{' '}
                 <span className="text-blue-600 dark:text-sky-400">KITEST</span>{' '}
-                bilan o‘rganing
+                bilan örganing
               </h1>
 
               <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                Video kurslar, avtomatik tekshiriladigan testlar, real vaqtda
-                dasturlash poligoni va 24/7 AI Ustoz — barchasi yagona tizimda.
+                Video kurslar, avtomatik tekşiriladigan testlar, real vaqtda
+                dasturlaş poligoni va 24/7 AI Ustoz — barçasi yagona tizimda.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -315,7 +315,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   <Gamepad2 className="w-4 h-4 shrink-0" />
                   <span>KITEST QUIZ</span>
                   <span className="px-1.5 py-0.5 rounded-md bg-amber-300 text-slate-950 text-[10px] font-black tracking-wide leading-none">
-                    NEW
+                    YANGI
                   </span>
                 </button>
 
@@ -324,7 +324,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   onClick={() => onOpenAuth('register')}
                   className="px-5 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
                 >
-                  <span>Bepul boshlash</span>
+                  <span>Bepul boşlaş</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
 
@@ -333,7 +333,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   onClick={() => onOpenAuth('login')}
                   className="px-5 py-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-semibold text-sm border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Hisobga kirish
+                  Hisobga kiriş
                 </button>
               </div>
 
@@ -352,7 +352,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                         <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
                         <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
                       </svg>
-                      <span>{googleLoading ? 'Google ulanmoqda...' : 'Google bilan kirish'}</span>
+                      <span>{googleLoading ? 'Google ulanmoqda...' : 'Google bilan kiriş'}</span>
                     </button>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                       ·
@@ -365,7 +365,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   className="inline-flex items-center gap-1.5 font-medium hover:text-blue-600 dark:hover:text-sky-400 transition-colors cursor-pointer"
                 >
                   <ScanFace className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                  <span>Face ID bilan kirish</span>
+                  <span>Face ID bilan kiriş</span>
                 </button>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                   ·
@@ -376,7 +376,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   className="inline-flex items-center gap-1.5 font-medium hover:text-blue-600 dark:hover:text-sky-400 transition-colors cursor-pointer"
                 >
                   <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>Accountsiz sinab ko&apos;rish</span>
+                  <span>Accountsiz sinab köriş</span>
                 </button>
               </div>
               {googleError && (
@@ -410,7 +410,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 {Math.max(users.length, 1200).toLocaleString()}+
               </div>
               <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                Faol o&apos;quvchilar va ishtirokchilar
+                Faol öquvçilar va iştirakçilar
               </div>
             </div>
             <div className="space-y-1">
@@ -426,7 +426,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 24/7
               </div>
               <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                KitestAI Pro shaxsiy yordamchi
+                KitestAI Pro şaxsiy yordamçi
               </div>
             </div>
             <div className="space-y-1">
@@ -434,7 +434,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 100%
               </div>
               <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                Cloud SQL &amp; Firebase bulut saqlash
+                Cloud SQL &amp; Firebase bulut saqlaş
               </div>
             </div>
           </div>
@@ -458,7 +458,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 </h2>
                 <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400">
                   Matematika formulalari, Python/C++ kodlari yoki olimpiada
-                  masalalari bo&apos;yicha bir zumda tushuntirish oling.
+                  masalalari böyiça bir zumda tuşuntiriş oling.
                 </p>
               </div>
 
@@ -499,7 +499,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   ) : (
                     <Send className="w-4 h-4" />
                   )}
-                  <span>{aiLoading ? 'Yozmoqda...' : "So'rash"}</span>
+                  <span>{aiLoading ? 'Yozmoqda...' : "Söraş"}</span>
                 </button>
               </div>
 
@@ -529,7 +529,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   }
                   className="text-xs sm:text-sm font-semibold text-blue-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span>To&apos;liq AI oynasini ochish</span>
+                  <span>Töliq AI oynasini oçiş</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -541,7 +541,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 <div className="flex-1 min-h-[240px] bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <img
                     src={aiWorkspaceImg}
-                    alt="Zamonaviy dasturlash va AI ta'lim muhiti"
+                    alt="Zamonaviy dasturlaş va AI ta'lim muhiti"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -551,14 +551,14 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                     Amaliy Code Studio · Python &amp; C++
                   </div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                    Kod yozish, test yechish va AI tahlil bir joyda
+                    Kod yoziş, test yeçiş va AI tahlil bir joyda
                   </h3>
                   <button
                     type="button"
                     onClick={() => onNavigateTab('code_arena')}
                     className="pt-1 text-sm font-semibold text-blue-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <span>Kod poligoniga o&apos;tish</span>
+                    <span>Kod poligoniga ötiş</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -577,19 +577,19 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="space-y-1.5">
               <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                Ommabop yo&apos;nalishlar va kurslar
+                Ommabop yönalişlar va kurslar
               </h2>
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400">
-                Kasbga yo&apos;naltirilgan o&apos;quv dasturlari hamda fanlar
-                bo&apos;yicha chuqurlashtirilgan testlar.
+                Kasbga yönaltirilgan öquv dasturlari hamda fanlar
+                böyiça çuqurlaştirilgan testlar.
               </p>
             </div>
 
             {/* Interactive Category Filter Controls */}
             <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-x-auto">
               {[
-                { id: 'all', label: 'Barchasi' },
-                { id: 'programming', label: 'Dasturlash' },
+                { id: 'all', label: 'Barçasi' },
+                { id: 'programming', label: 'Dasturlaş' },
                 { id: 'science', label: 'Fanlar & Test' },
                 { id: 'olympiad', label: 'Olimpiada' },
                 { id: 'books', label: 'Kutubxona' },
@@ -642,7 +642,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="truncate">{track.meta}</span>
                   <span className="font-semibold text-blue-600 dark:text-sky-400 inline-flex items-center gap-1 shrink-0">
-                    <span>Ochish</span>
+                    <span>Oçiş</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </span>
                 </div>
@@ -664,10 +664,10 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
                   <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                    So&apos;nggi testlar va masalalar
+                    Sönggi testlar va masalalar
                   </h2>
                   <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                    Bilimingizni hoziroq tekshirib ko&apos;ring — natijalar avtomatik
+                    Bilimingizni hoziroq tekşirib köring — natijalar avtomatik
                     hisoblanadi.
                   </p>
                 </div>
@@ -676,7 +676,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                   onClick={() => onNavigateTab('problems')}
                   className="text-sm font-semibold text-blue-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
                 >
-                  <span>Barcha testlarni ko&apos;rish</span>
+                  <span>Barça testlarni köriş</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -701,7 +701,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                       <span>{test.questions?.length || 0} savol</span>
                       <span className="text-blue-600 dark:text-sky-400 font-sans font-semibold inline-flex items-center gap-1">
-                        Yechish <ArrowRight className="w-3.5 h-3.5" />
+                        Yeçiş <ArrowRight className="w-3.5 h-3.5" />
                       </span>
                     </div>
                   </button>
@@ -715,10 +715,10 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
             <div className="lg:col-span-7 space-y-6">
               <div className="space-y-1.5">
                 <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                  Platformada ta&apos;lim qanday tashkil etilgan?
+                  Platformada ta&apos;lim qanday taşkil etilgan?
                 </h2>
                 <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400">
-                  Har bir o&apos;quvchi tizimli reja asosida o&apos;rganadi va
+                  Har bir öquvçi tizimli reja asosida örganadi va
                   natijalarini bulutli profilda saqlaydi.
                 </p>
               </div>
@@ -727,23 +727,23 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
                 {[
                   {
                     num: '01.',
-                    title: "Yo'nalish va kurs tanlang",
-                    desc: "Matematika, dasturlash yoki CHSB fanlaridan o'zingizga mos dasturni oching.",
+                    title: "Yönaliş va kurs tanlang",
+                    desc: "Matematika, dasturlaş yoki ÇSB fanlaridan özingizga mos dasturni oçing.",
                   },
                   {
                     num: '02.',
                     title: 'Amaliyot va kod yozing',
-                    desc: 'Video darslardan keyin avtomatik testlar va Code Studio topshiriqlarini bajaring.',
+                    desc: 'Video darslardan keyin avtomatik testlar va Code Studio topşiriqlarini bajaring.',
                   },
                   {
                     num: '03.',
                     title: 'AI Ustoz bilan tahlil qiling',
-                    desc: "Tushunmagan savollaringizni KitestAI Pro orqali bosqichma-bosqich o'rganing.",
+                    desc: "Tuşunmagan savollaringizni KitestAI Pro orqali bosqiçma-bosqiç örganing.",
                   },
                   {
                     num: '04.',
                     title: 'Sertifikat va reyting oling',
-                    desc: "Ballar to'plang, olimpiadalarda qatnashing va rasmiy sertifikatga ega bo'ling.",
+                    desc: "Ballar töplang, olimpiadalarda qatnaşing va rasmiy sertifikatga ega böling.",
                   },
                 ].map((step) => (
                   <div key={step.num} className="space-y-1.5">
@@ -765,7 +765,7 @@ export const KitestSkyLandingView: React.FC<KitestSkyLandingViewProps> = ({
               <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-[4/3]">
                 <img
                   src={certificateImg}
-                  alt="Rasmiy KITEST bitiruv sertifikati va o'quvchi yutuqlari"
+                  alt="Rasmiy KITEST bitiruv sertifikati va öquvçi yutuqlari"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />

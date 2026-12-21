@@ -19,6 +19,7 @@ import {
   Loader2,
   Megaphone,
   Moon,
+  Phone,
   Pin,
   Play,
   Plus,
@@ -63,7 +64,7 @@ interface HomeViewProps {
   theme?: 'dark' | 'light';
   onToggleTheme?: () => void;
   onOpenInviteModal?: (opts?: {
-    defaultType?: 'quiz' | 'duel' | 'majlis' | 'kitestgram' | 'test' | 'trade' | 'custom';
+    defaultType?: 'quiz' | 'duel' | 'majlis' | 'kitestgram' | 'test' | 'trade' | 'voice_call' | 'video_call' | 'custom';
     pin?: string;
     testId?: string;
     testTitle?: string;
@@ -463,14 +464,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
 
             {onOpenInviteModal && (
-              <button
-                type="button"
-                onClick={() => onOpenInviteModal({ defaultType: 'quiz' })}
-                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer shadow-xs"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>Chaqirish</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenInviteModal({ defaultType: 'voice_call' })}
+                  className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer shadow-xs"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>Qo&apos;ng&apos;iroq</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenInviteModal({ defaultType: 'quiz' })}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer shadow-xs"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Chaqirish</span>
+                </button>
+              </>
             )}
           </div>
         </div>

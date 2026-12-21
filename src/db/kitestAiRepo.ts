@@ -21,24 +21,36 @@ export async function resolveSqlUserRecord(params: {
 }) {
   try {
     const cleanUid = String(params.uid).trim();
-    const cleanEmail = String(params.email).trim().toLowerCase();
+    const cleanEmail = String(params.email || `${cleanUid}@kitest.uz`)
+      .trim()
+      .toLowerCase();
+
     const existingByUid = await db
       .select()
       .from(users)
       .where(eq(users.uid, cleanUid))
       .limit(1);
 
-    if (existingByUid[0]) {
+    const existing =
+      existingByUid[0]
+        ? existingByUid
+        : await db
+            .select()
+            .from(users)
+            .where(eq(users.email, cleanEmail))
+            .limit(1);
+
+    if (existing[0]) {
       const updated = await db
         .update(users)
         .set({
-          email: cleanEmail || existingByUid[0].email,
+          email: cleanEmail || existing[0].email,
           ...(params.name ? { name: params.name } : {}),
           ...(params.role ? { role: params.role } : {}),
           ...(params.avatarUrl ? { avatarUrl: params.avatarUrl } : {}),
           updatedAt: new Date(),
         })
-        .where(eq(users.id, existingByUid[0].id))
+        .where(eq(users.id, existing[0].id))
         .returning();
       return updated[0];
     }
@@ -48,13 +60,23 @@ export async function resolveSqlUserRecord(params: {
         .replace(/[^a-z0-9_]/gi, '_')
         .toLowerCase() || 'user';
 
+    let finalUsername = baseUsername;
+    const collision = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.username, finalUsername))
+      .limit(1);
+    if (collision[0]) {
+      finalUsername = `${baseUsername.slice(0, 40)}_${cleanUid.replace(/[^a-z0-9]/gi, '').slice(-5) || Date.now().toString().slice(-4)}`;
+    }
+
     const inserted = await db
       .insert(users)
       .values({
         uid: cleanUid,
         email: cleanEmail || `${cleanUid}@kitest.uz`,
         name: params.name || cleanEmail.split('@')[0] || 'Foydalanuvchi',
-        username: baseUsername,
+        username: finalUsername,
         role: params.role || 'user',
         avatarUrl: params.avatarUrl || '',
       })

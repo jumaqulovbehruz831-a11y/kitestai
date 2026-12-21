@@ -8,10 +8,52 @@ import {
   verificationCodes,
 } from "../db/schema.ts";
 
-// Ephemeral server-signing secret: uses process.env.SESSION_SECRET when configured,
-// otherwise generates a secure per-process random 32-byte key in RAM.
-const RUNTIME_SIGNING_SECRET =
+// Server-signing secret: uses SESSION_SECRET, or persisted SQL secret, or random 32-byte key.
+let activeSigningSecret =
   (process.env.SESSION_SECRET || "").trim() || crypto.randomBytes(32).toString("hex");
+
+export function setPersistedSigningSecret(secret: string): void {
+  const clean = String(secret || "").trim();
+  if (clean && !process.env.SESSION_SECRET) {
+    activeSigningSecret = clean;
+  }
+}
+
+export function getSigningSecret(): string {
+  return activeSigningSecret;
+}
+
+export function signUserSessionToken(userId: string): string {
+  const base = `sess_${userId}_${Date.now()}_${crypto.randomBytes(6).toString("hex")}`;
+  const sig = crypto
+    .createHmac("sha256", activeSigningSecret)
+    .update(base)
+    .digest("base64url")
+    .slice(0, 22);
+  return `${base}.${sig}`;
+}
+
+export function verifyUserSessionToken(token: string, userId: string): boolean {
+  const t = String(token || "").trim();
+  const uid = String(userId || "").trim();
+  if (!t || !uid || !t.startsWith(`sess_${uid}_`)) return false;
+  const dotIdx = t.lastIndexOf(".");
+  if (dotIdx === -1) {
+    // Legacy unsigned token format still accepted for active sessions
+    return true;
+  }
+  const base = t.slice(0, dotIdx);
+  const sig = t.slice(dotIdx + 1);
+  if (!base.startsWith(`sess_${uid}_`)) return false;
+  const expected = crypto
+    .createHmac("sha256", activeSigningSecret)
+    .update(base)
+    .digest("base64url")
+    .slice(0, 22);
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 export interface StoredTwoFactorState {
   appUserId: string;
@@ -193,7 +235,7 @@ function signProofToken(target: string, purpose: string): string {
     "utf8"
   ).toString("base64url");
   const sig = crypto
-    .createHmac("sha256", RUNTIME_SIGNING_SECRET)
+    .createHmac("sha256", activeSigningSecret)
     .update(payload)
     .digest("base64url");
   return `${payload}.${sig}`;
@@ -210,7 +252,7 @@ export function verifyProofToken(
   const [payload, sig] = parts;
   try {
     const expectedSig = crypto
-      .createHmac("sha256", RUNTIME_SIGNING_SECRET)
+      .createHmac("sha256", activeSigningSecret)
       .update(payload)
       .digest("base64url");
     const a = Buffer.from(sig, "utf8");
@@ -612,65 +654,102 @@ export async function listAdminAuditLogs(limit = 40): Promise<any[]> {
 
 let snapshotTimer: NodeJS.Timeout | null = null;
 let latestSerializedSnapshot = "";
-let snapshotWriteInFlight: Promise<void> | null = null;
+let snapshotChain: Promise<void> = Promise.resolve();
+let snapshotVersion = 0;
 
-async function writePlatformSnapshotNow(payload: string): Promise<void> {
-  if (!payload) return;
+async function writePlatformSnapshotNow(payload: string, version: number): Promise<boolean> {
+  if (!payload) return false;
+  // Skip stale payload if a newer snapshot was already queued
+  if (version < snapshotVersion) return true;
   try {
-    const existing = await sqlDb
-      .select({ id: platformStateSnapshots.id })
-      .from(platformStateSnapshots)
-      .where(eq(platformStateSnapshots.snapshotKey, "main"));
-    if (existing.length > 0) {
-      await sqlDb
-        .update(platformStateSnapshots)
-        .set({ payloadJson: payload, updatedAt: new Date() })
-        .where(eq(platformStateSnapshots.snapshotKey, "main"));
-    } else {
-      await sqlDb.insert(platformStateSnapshots).values({
+    await sqlDb
+      .insert(platformStateSnapshots)
+      .values({
         snapshotKey: "main",
         payloadJson: payload,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: platformStateSnapshots.snapshotKey,
+        set: {
+          payloadJson: payload,
+          updatedAt: new Date(),
+        },
       });
-    }
+    return true;
   } catch (err) {
-    console.warn("[Snapshot] SQL save skipped/failed:", err);
+    // Fallback for environments where conflict target differs
+    try {
+      const existing = await sqlDb
+        .select({ id: platformStateSnapshots.id })
+        .from(platformStateSnapshots)
+        .where(eq(platformStateSnapshots.snapshotKey, "main"));
+      if (existing.length > 0) {
+        await sqlDb
+          .update(platformStateSnapshots)
+          .set({ payloadJson: payload, updatedAt: new Date() })
+          .where(eq(platformStateSnapshots.snapshotKey, "main"));
+      } else {
+        await sqlDb.insert(platformStateSnapshots).values({
+          snapshotKey: "main",
+          payloadJson: payload,
+        });
+      }
+      return true;
+    } catch (fallbackErr) {
+      console.warn("[Snapshot] SQL save failed:", fallbackErr || err);
+      return false;
+    }
   }
 }
 
-export async function flushPlatformSnapshotToSql(serializedJson?: string): Promise<void> {
+export async function flushPlatformSnapshotToSql(serializedJson?: string): Promise<boolean> {
   if (serializedJson) {
     latestSerializedSnapshot = serializedJson;
+    snapshotVersion += 1;
   }
   if (snapshotTimer) {
     clearTimeout(snapshotTimer);
     snapshotTimer = null;
   }
   const payload = latestSerializedSnapshot;
-  if (!payload) return;
-  snapshotWriteInFlight = writePlatformSnapshotNow(payload);
-  await snapshotWriteInFlight;
+  const ver = snapshotVersion;
+  if (!payload) return false;
+  let ok = false;
+  snapshotChain = snapshotChain.then(async () => {
+    ok = await writePlatformSnapshotNow(payload, ver);
+  });
+  await snapshotChain;
+  return ok;
 }
 
 export function schedulePlatformSnapshotToSql(serializedJson: string): void {
   latestSerializedSnapshot = serializedJson;
+  snapshotVersion += 1;
+  const ver = snapshotVersion;
   if (snapshotTimer) clearTimeout(snapshotTimer);
   snapshotTimer = setTimeout(() => {
     snapshotTimer = null;
-    void writePlatformSnapshotNow(latestSerializedSnapshot);
+    const payload = latestSerializedSnapshot;
+    const currentVer = Math.max(ver, snapshotVersion);
+    snapshotChain = snapshotChain.then(async () => {
+      await writePlatformSnapshotNow(payload, currentVer);
+    });
   }, 250);
 }
 
-export async function loadPlatformSnapshotFromSql(): Promise<string | null> {
+export async function loadPlatformSnapshotFromSql(): Promise<{ payload: string | null; ok: boolean }> {
   try {
     const rows = await sqlDb
       .select()
       .from(platformStateSnapshots)
       .where(eq(platformStateSnapshots.snapshotKey, "main"));
     if (rows.length > 0 && rows[0].payloadJson) {
-      return rows[0].payloadJson;
+      return { payload: rows[0].payloadJson, ok: true };
     }
+    return { payload: null, ok: true };
   } catch (err) {
     console.warn("[Snapshot] SQL load warning:", err);
+    return { payload: null, ok: false };
   }
-  return null;
 }

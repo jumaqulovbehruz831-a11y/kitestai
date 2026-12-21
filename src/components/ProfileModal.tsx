@@ -60,11 +60,11 @@ import {
 export async function readAndOptimizeAvatarFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Rasmni o‘qishda xatolik'));
+    reader.onerror = () => reject(new Error('Rasmni öqişda xatolik'));
     reader.onload = () => {
       const rawDataUrl = String(reader.result || '');
       if (!rawDataUrl) {
-        reject(new Error('Bo‘sh rasm'));
+        reject(new Error('Böş rasm'));
         return;
       }
       if (rawDataUrl.length < 350_000) {
@@ -296,17 +296,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     quizStats: d.quizStats || null,
                     aiProjects: Array.isArray(d.aiProjects) ? d.aiProjects : [],
                   });
-                  if (d.isSelfOrAdmin && !user.isIncognito) {
-                    fetch('/api/ai/memories', { headers: hdrs })
-                      .then((mr) => (mr.ok ? mr.json() : null))
-                      .then((md) => {
-                        if (md && Array.isArray(md.memories)) setAiMemories(md.memories);
-                      })
-                      .catch(() => {});
-                  }
                 }
               })
               .catch(() => {});
+
+            if (isOwnProfile && !user.isIncognito) {
+              fetch('/api/ai/memories', { headers: hdrs })
+                .then((mr) => (mr.ok ? mr.json() : null))
+                .then((md) => {
+                  if (md && Array.isArray(md.memories)) setAiMemories(md.memories);
+                })
+                .catch(() => {});
+            }
 
             fetch(`/api/memory-games/overview?userId=${encodeURIComponent(user.id)}`, { headers: hdrs })
               .then((r) => (r.ok ? r.json() : null))
@@ -400,9 +401,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setError('');
     setMessage('');
 
-    if (newPassword && newPassword !== confirmNewPassword) {
-      setError('Yangi parol va tasdiqlash paroli bir-biriga mos emas!');
-      return;
+    const trimmedNewPass = newPassword.trim();
+    const trimmedConfirmPass = confirmNewPassword.trim();
+    if (trimmedNewPass) {
+      if (trimmedNewPass.length < 4) {
+        setError("Yangi parol kamida 4 ta belgidan iborat bölişi kerak!");
+        return;
+      }
+      if (!trimmedConfirmPass || trimmedNewPass !== trimmedConfirmPass) {
+        setError('Yangi parol va tasdiqlaş paroli bir-biriga mos emas!');
+        return;
+      }
     }
 
     setSaving(true);
@@ -418,14 +427,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         github: github.trim(),
         bio: bio.trim(),
         avatarUrl,
-        faceIdDataUrl,
-        faceDescriptor,
-        faceIdEnabled,
       };
+      if (Array.isArray(faceDescriptor) && faceDescriptor.length >= 64) {
+        payload.faceDescriptor = faceDescriptor;
+        payload.faceIdEnabled = true;
+      }
+      if (faceIdDataUrl && faceIdDataUrl.startsWith('data:image')) {
+        payload.faceIdDataUrl = faceIdDataUrl;
+        payload.faceIdEnabled = true;
+      }
 
-      if (newPassword.trim()) {
-        payload.password = newPassword.trim();
-        payload.newPassword = newPassword.trim();
+      if (trimmedNewPass) {
+        payload.password = trimmedNewPass;
+        payload.newPassword = trimmedNewPass;
+        payload.confirmNewPassword = trimmedConfirmPass;
       }
 
       const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
@@ -437,7 +452,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Profilni saqlashda xatolik yuz berdi');
+        setError(data.error || 'Profilni saqlaşda xatolik yuz berdi');
       } else if (data.user) {
         setMessage('✅ Profilingiz muvaffaqiyatli saqlandi!');
         playKitestSound('success', soundEnabled);
@@ -450,7 +465,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         }, 1200);
       }
     } catch {
-      setError("Server bilan bog'lanishda xatolik yuz berdi");
+      setError("Server bilan boğlanişda xatolik yuz berdi");
     } finally {
       setSaving(false);
     }
@@ -615,7 +630,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   ) : (
                     <>
                       <Share2 className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Ulashish</span>
+                      <span>Ulaşiş</span>
                     </>
                   )}
                 </button>
@@ -638,7 +653,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </div>
                   <div className="mt-1 flex items-center gap-1.5">
                     <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      Dasturchi
+                      Dasturçi
                     </span>
                     <span className="text-[10px] text-slate-400">Pupil</span>
                   </div>
@@ -720,7 +735,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   { id: 'ijtimoiy', label: 'Ijtimoiy', icon: Globe },
                   { id: 'faollik', label: 'Faollik', icon: Activity },
                   ...(isOwnProfile
-                    ? [{ id: 'boshqaruv' as const, label: 'Boshqaruv & Tahrirlash', icon: Edit3 }]
+                    ? [{ id: 'boshqaruv' as const, label: 'Boşqaruv & Tahrirlaş', icon: Edit3 }]
                     : []),
                   { id: 'sertifikatlar', label: 'Sertifikatlar', icon: Award },
                 ] as const
@@ -753,17 +768,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <div className="p-5 rounded-2xl bg-[#0f172a]/60 border border-slate-800 space-y-3">
                   <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
                     <FileText className="w-4 h-4 text-cyan-400" />
-                    <span>Foydalanuvchi haqida (Bio)</span>
+                    <span>Foydalanuvçi haqida (Bio)</span>
                   </h3>
                   <p className="text-xs text-slate-300 leading-relaxed">
                     {user.bio ||
-                      "KITEST intellektual dasturlash platformasi a'zosi. Algoritmlar, matematika va fan olimpiadalarida muntazam faol ishtirokchi."}
+                      "KITEST intellektual dasturlaş platformasi a'zosi. Algoritmlar, matematika va fan olimpiadalarida muntazam faol iştirakçi."}
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="p-4 rounded-2xl bg-[#0f172a]/60 border border-slate-800 space-y-2">
-                    <span className="text-xs font-mono text-slate-400">Ro'yxatdan o'tgan sana:</span>
+                    <span className="text-xs font-mono text-slate-400">Röyxatdan ötgan sana:</span>
                     <div className="text-sm font-bold text-white flex items-center gap-2">
                       <Calendar className="w-4 h-4 text-indigo-400" />
                       <span>{new Date(user.createdAt || Date.now()).toLocaleDateString('uz-UZ')}</span>
@@ -774,7 +789,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <span className="text-xs font-mono text-slate-400">Maksimal seriya (Streak):</span>
                     <div className="text-sm font-bold text-amber-400 flex items-center gap-2">
                       <Flame className="w-4 h-4 text-amber-500 fill-amber-500" />
-                      <span>{serverProfile?.quizStats?.winStreak || 0} g&apos;alaba seriyasi</span>
+                      <span>{serverProfile?.quizStats?.winStreak || 0} ğalaba seriyasi</span>
                     </div>
                   </div>
                 </div>
@@ -786,11 +801,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
                       <div>
-                        <span className="text-slate-400 block">O&apos;yinlar</span>
+                        <span className="text-slate-400 block">Öyinlar</span>
                         <strong className="text-white text-base">{serverProfile.quizStats.gamesPlayed || 0}</strong>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">G&apos;alabalar</span>
+                        <span className="text-slate-400 block">Ğalabalar</span>
                         <strong className="text-emerald-400 text-base">{serverProfile.quizStats.winsCount || 0}</strong>
                       </div>
                       <div>
@@ -826,10 +841,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-xs font-extrabold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
                         <Brain className="w-4 h-4 text-indigo-400" />
-                        <span>Xotira O&apos;yinlari Natijalari</span>
+                        <span>Xotira Öyinlari Natijalari</span>
                       </div>
                       <span className="text-[11px] font-mono text-slate-400">
-                        {memoryOverview.stats.totalPlays || 0} o&apos;yin
+                        {memoryOverview.stats.totalPlays || 0} öyin
                       </span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
@@ -838,17 +853,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         <strong className="text-white text-base">{memoryOverview.stats.totalScore || 0}</strong>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">O&apos;rtacha aniqlik</span>
+                        <span className="text-slate-400 block">Örtaça aniqlik</span>
                         <strong className="text-emerald-400 text-base">{memoryOverview.stats.avgAccuracy || 0}%</strong>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">Eng yaxshi ball</span>
+                        <span className="text-slate-400 block">Eng yaxşi ball</span>
                         <strong className="text-amber-400 text-base">{memoryOverview.stats.bestScore || 0}</strong>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">Eng kuchli o&apos;yin</span>
+                        <span className="text-slate-400 block">Eng kuçli öyin</span>
                         <strong className="text-cyan-400 text-xs truncate block mt-1">
-                          {memoryOverview.stats.strongestGame || 'Hali yo‘q'}
+                          {memoryOverview.stats.strongestGame || 'Hali yöq'}
                         </strong>
                       </div>
                     </div>
@@ -869,9 +884,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-xs font-extrabold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
                         <Brain className="w-4 h-4 text-cyan-400" />
-                        <span>Shaxsiy AI Xotira ({aiMemories.length})</span>
+                        <span>Şaxsiy AI Xotira ({aiMemories.length})</span>
                       </div>
-                      <span className="text-[11px] text-slate-400">Faqat sizga ko&apos;rinadi</span>
+                      <span className="text-[11px] text-slate-400">Faqat sizga körinadi</span>
                     </div>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
@@ -885,56 +900,110 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         type="text"
                         value={newProfileMemContent}
                         onChange={(e) => setNewProfileMemContent(e.target.value)}
-                        placeholder="AI eslab qolishi kerak bo'lgan ma'lumot..."
+                        placeholder="AI eslab qolişi kerak bölgan ma'lumot..."
                         className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white"
                       />
                       <button
                         type="button"
                         onClick={async () => {
-                          if (!newProfileMemTitle.trim() || !newProfileMemContent.trim()) return;
-                          const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-                          const res = await fetch('/api/ai/memories', {
-                            method: 'POST',
-                            headers: hdrs,
-                            body: JSON.stringify({
-                              title: newProfileMemTitle.trim(),
-                              category: 'goal',
-                              content: newProfileMemContent.trim(),
-                              isEnabled: true,
-                            }),
-                          });
-                          if (res.ok) {
-                            const d = await res.json();
-                            if (d.memory) setAiMemories((p) => [d.memory, ...p]);
-                            setNewProfileMemTitle('');
-                            setNewProfileMemContent('');
+                          if (!newProfileMemTitle.trim() || !newProfileMemContent.trim()) {
+                            setError('Xotira sarlavhasi va mazmunini kiriting!');
+                            return;
+                          }
+                          setError('');
+                          try {
+                            const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                            const res = await fetch('/api/ai/memories', {
+                              method: 'POST',
+                              headers: hdrs,
+                              body: JSON.stringify({
+                                title: newProfileMemTitle.trim(),
+                                category: 'goal',
+                                content: newProfileMemContent.trim(),
+                                isEnabled: true,
+                              }),
+                            });
+                            const d = await res.json().catch(() => ({}));
+                            if (res.ok && d.memory) {
+                              setAiMemories((p) => [
+                                d.memory,
+                                ...p.filter((x) => x.id !== d.memory.id),
+                              ]);
+                              setNewProfileMemTitle('');
+                              setNewProfileMemContent('');
+                              setMessage('✅ AI xotirasiga muvaffaqiyatli saqlandi!');
+                              playKitestSound('success', soundEnabled);
+                            } else {
+                              setError(d.error || 'Xotirani saqlaşda xatolik yuz berdi.');
+                            }
+                          } catch {
+                            setError("Server bilan boğlanişda xatolik yuz berdi.");
                           }
                         }}
                         className="px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
                       >
-                        Qo&apos;shish
+                        Qöşiş
                       </button>
                     </div>
                     {aiMemories.length > 0 && (
                       <div className="space-y-1.5 max-h-40 overflow-y-auto">
                         {aiMemories.map((m) => (
                           <div key={m.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-xs">
-                            <div className="min-w-0">
+                            <div className={`min-w-0 ${m.isEnabled === false ? 'opacity-50' : ''}`}>
                               <div className="font-bold text-white truncate">{m.title}</div>
                               <div className="text-[11px] text-slate-400 truncate">{m.content}</div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const hdrs = await getKitestAuthHeaders();
-                                const r = await fetch(`/api/ai/memories/${m.id}`, { method: 'DELETE', headers: hdrs });
-                                if (r.ok) setAiMemories((p) => p.filter((x) => x.id !== m.id));
-                              }}
-                              className="p-1 text-rose-400 hover:text-rose-300 cursor-pointer shrink-0"
-                              title="O'chirish"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+                                    const r = await fetch(`/api/ai/memories/${m.id}`, {
+                                      method: 'PATCH',
+                                      headers: hdrs,
+                                      body: JSON.stringify({ isEnabled: m.isEnabled === false }),
+                                    });
+                                    const d = await r.json().catch(() => ({}));
+                                    if (r.ok && d.memory) {
+                                      setAiMemories((p) => p.map((x) => (x.id === m.id ? d.memory : x)));
+                                    } else {
+                                      setError(d.error || 'Xotirani yangilaşda xatolik.');
+                                    }
+                                  } catch {
+                                    setError("Server bilan boğlanişda xatolik.");
+                                  }
+                                }}
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                  m.isEnabled === false
+                                    ? 'bg-slate-800 text-slate-400'
+                                    : 'bg-emerald-500/20 text-emerald-300'
+                                }`}
+                              >
+                                {m.isEnabled === false ? 'Öçiq' : 'Faol'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const hdrs = await getKitestAuthHeaders();
+                                    const r = await fetch(`/api/ai/memories/${m.id}`, { method: 'DELETE', headers: hdrs });
+                                    if (r.ok) {
+                                      setAiMemories((p) => p.filter((x) => x.id !== m.id));
+                                    } else {
+                                      const d = await r.json().catch(() => ({}));
+                                      setError(d.error || 'Xotirani öçirişda xatolik.');
+                                    }
+                                  } catch {
+                                    setError("Server bilan boğlanişda xatolik.");
+                                  }
+                                }}
+                                className="p-1 text-rose-400 hover:text-rose-300 cursor-pointer shrink-0"
+                                title="Öçiriş"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -1018,7 +1087,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         KITEST 365-KUNLIK KALENDAR
                       </div>
                       <h3 className="text-base font-black text-white">
-                        2026-yildagi faollik: {totalContributions} ta mashq
+                        2026-yildagi faollik: {totalContributions} ta maşq
                       </h3>
                     </div>
 
@@ -1035,7 +1104,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       {activityDays.map((d, idx) => (
                         <div
                           key={`act_${idx}`}
-                          title={`${d.dateStr}: ${d.count} ta yechilgan mashq va urinish`}
+                          title={`${d.dateStr}: ${d.count} ta yeçilgan maşq va uriniş`}
                           className={`w-3.5 h-3.5 rounded-xs transition-colors cursor-pointer ${
                             d.count === 0
                               ? 'bg-slate-900/90 border border-slate-800/60 hover:border-slate-600'
@@ -1060,7 +1129,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         <span className="w-3 h-3 rounded-xs bg-emerald-700 inline-block" />
                         <span className="w-3 h-3 rounded-xs bg-emerald-500 inline-block" />
                         <span className="w-3 h-3 rounded-xs bg-emerald-300 inline-block" />
-                        <span>Ko'p</span>
+                        <span>Köp</span>
                       </div>
                     </div>
                   </div>
@@ -1118,7 +1187,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>{uploadingPhoto ? 'Yuklanmoqda...' : 'Fayl tanlash'}</span>
+                      <span>{uploadingPhoto ? 'Yuklanmoqda...' : 'Fayl tanlaş'}</span>
                     </button>
 
                     <button
@@ -1177,7 +1246,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Tuman / Shahar</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Tuman / Şahar</label>
                     <select
                       value={district}
                       onChange={(e) => setDistrict(e.target.value)}
@@ -1199,7 +1268,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       type="text"
                       value={institution}
                       onChange={(e) => setInstitution(e.target.value)}
-                      placeholder="Masalan: Qorako'l tumani 1-sonli IMI (7-sinf)"
+                      placeholder="Masalan: Qoraköl tumani 1-sonli IMI (7-sinf)"
                       className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-400"
                     />
                   </div>
@@ -1227,12 +1296,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </div>
 
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Foydalanuvchi tavsifi (Bio)</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Foydalanuvçi tavsifi (Bio)</label>
                     <textarea
                       rows={2}
                       value={bio}
                       onChange={(e) => setBio(e.target.value)}
-                      placeholder="O'zingiz va qiziqishlaringiz haqida qisqacha ma'lumot..."
+                      placeholder="Özingiz va qiziqişlaringiz haqida qisqaça ma'lumot..."
                       className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-400"
                     />
                   </div>
@@ -1259,7 +1328,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Parolni tasdiqlash</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Parolni tasdiqlaş</label>
                     <div className="relative">
                       <input
                         type={showConfirmPass ? 'text' : 'password'}
@@ -1285,7 +1354,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <div>
                       <h4 className="text-sm font-extrabold text-white flex items-center gap-2">
                         <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                        <span>2-Step Verification (2-Bosqichli Himoya)</span>
+                        <span>2-Step Verification (2-Bosqiçli Himoya)</span>
                       </h4>
                       <p className="text-[11px] text-slate-400 mt-0.5">
                         Email kodi, Telefon SMS kodi, 8-xonali maxfiy kod va Backup Codes orqali hisobingizni himoyalang.
@@ -1300,15 +1369,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     >
                       {twoFaEmailEnabled || twoFaSmsEnabled || twoFaHasPin8 || twoFaBackupRemaining > 0
                         ? 'Faol'
-                        : "O'chirilgan"}
+                        : "Öçirilgan"}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <label className="flex items-center justify-between p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
                       <div>
-                        <div className="font-bold text-white">Email Tasdiqlash Kodi</div>
-                        <div className="text-[11px] text-slate-400">Kirishda 6 xonali kod yuborish</div>
+                        <div className="font-bold text-white">Email Tasdiqlaş Kodi</div>
+                        <div className="text-[11px] text-slate-400">Kirişda 6 xonali kod yuboriş</div>
                       </div>
                       <input
                         type="checkbox"
@@ -1335,7 +1404,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                        Telefon raqami (SMS 2FA uchun)
+                        Telefon raqami (SMS 2FA uçun)
                       </label>
                       <input
                         type="tel"
@@ -1347,7 +1416,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                        8-xonali Qo&apos;shimcha Xavfsizlik Kodi {twoFaHasPin8 ? '(O‘rnatilgan)' : ''}
+                        8-xonali Qöşimça Xavfsizlik Kodi {twoFaHasPin8 ? '(Örnatilgan)' : ''}
                       </label>
                       <div className="flex gap-2">
                         <input
@@ -1375,7 +1444,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                                 : 'bg-slate-800 text-slate-300 border-slate-700'
                             }`}
                           >
-                            {twoFaClearPin8 ? "O'chiriladi" : "O'chirish"}
+                            {twoFaClearPin8 ? "Öçiriladi" : "Öçiriş"}
                           </button>
                         )}
                       </div>
@@ -1402,7 +1471,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           }}
                           className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-black cursor-pointer"
                         >
-                          Nusxalash
+                          Nusxalaş
                         </button>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono text-xs text-amber-100">
@@ -1458,7 +1527,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         }}
                         className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold cursor-pointer disabled:opacity-50"
                       >
-                        10 ta Backup Code yaratish
+                        10 ta Backup Code yaratiş
                       </button>
 
                       <button
@@ -1489,17 +1558,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               setTwoFaStatus('✅ 2-Step Verification sozlamalari saqlandi!');
                               playKitestSound('success', soundEnabled);
                             } else {
-                              setTwoFaStatus(data.error || 'Saqlashda xatolik');
+                              setTwoFaStatus(data.error || 'Saqlaşda xatolik');
                             }
                           } catch {
-                            setTwoFaStatus("Server bilan bog'lanishda xatolik");
+                            setTwoFaStatus("Server bilan boğlanişda xatolik");
                           } finally {
                             setTwoFaBusy(false);
                           }
                         }}
                         className="px-3.5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                       >
-                        {twoFaBusy ? 'Saqlanmoqda...' : '2FA Saqlash'}
+                        {twoFaBusy ? 'Saqlanmoqda...' : '2FA Saqlaş'}
                       </button>
                     </div>
                   </div>
@@ -1513,7 +1582,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     className="py-2.5 px-6 rounded-xl bg-gradient-to-r from-cyan-600 via-indigo-600 to-purple-600 hover:from-cyan-500 hover:to-purple-500 text-white font-black text-xs flex items-center gap-2 shadow-lg shadow-cyan-600/30 cursor-pointer disabled:opacity-50"
                   >
                     <Save className="w-4 h-4" />
-                    <span>{saving ? 'Saqlanmoqda...' : 'Saqlash'}</span>
+                    <span>{saving ? 'Saqlanmoqda...' : 'Saqlaş'}</span>
                   </button>
                 </div>
               </form>
@@ -1530,7 +1599,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     KITEST Rasmiy Sertifikatlari
                   </h3>
                   <p className="text-xs text-slate-300 max-w-md mx-auto">
-                    Test va musobaqalarda 100% natija qayd etganingizda yoki Do'kondan xarid qilganingizda sertifikatlaringiz bu yerda saqlanadi.
+                    Test va musobaqalarda 100% natija qayd etganingizda yoki Dökondan xarid qilganingizda sertifikatlaringiz bu yerda saqlanadi.
                   </p>
                   {onOpenCertificatesStore && (
                     <button
@@ -1542,7 +1611,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 shadow-md shadow-amber-500/20"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>Sertifikatlar Do'koniga O'tish</span>
+                      <span>Sertifikatlar Dökoniga Ötiş</span>
                     </button>
                   )}
                 </div>
@@ -1556,6 +1625,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           <FaceIdScannerModal
             isOpen={isFaceScannerOpen}
             mode="enroll"
+            targetUser={user}
+            initialLogin={user.username || user.email}
             soundEnabled={soundEnabled}
             onClose={() => setIsFaceScannerOpen(false)}
             onEnrolled={(photoDataUrl: string, descriptor?: number[]) => {
@@ -1563,7 +1634,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               setFaceDescriptor(descriptor || []);
               setFaceIdEnabled(true);
               setIsFaceScannerOpen(false);
-              setMessage('✅ Face ID biometrik ma’lumotingiz muvaffaqiyatli saqlandi!');
+              setMessage('✅ Face ID biometrik ma’lumotingiz serverga muvaffaqiyatli saqlandi!');
               playKitestSound('victory', soundEnabled);
             }}
           />

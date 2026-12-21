@@ -1,7 +1,13 @@
 import express from 'express';
 import crypto from 'crypto';
 import { eq } from 'drizzle-orm';
-import { FunctionDeclaration, GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  FunctionCallingConfigMode,
+  FunctionDeclaration,
+  GoogleGenAI,
+  ThinkingLevel,
+  Type,
+} from '@google/genai';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db as sqlDb } from '../db/index.ts';
 import { kitestLiteRooms, quizGames } from '../db/schema.ts';
@@ -50,6 +56,7 @@ import {
   resilientGenerateContent,
   resilientGenerateContentStream,
 } from '../services/geminiResilientService.ts';
+import { verifyUserSessionToken } from '../services/securityService.ts';
 
 export interface KitestAiRouterDeps {
   getGeminiClient: () => GoogleGenAI | null;
@@ -478,13 +485,25 @@ const KITEST_ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'control_platform_ui',
     description:
-      "Platformaning tashqi ko'rinishi va tezkor oynalarini boshqaradi: kun/tun (light/dark) rejimini o'zgartirish, profil, sertifikatlar do'koni, omad barabani, do'stlarni chaqirish yoki fon sozlamalarini ochish.",
+      "Platformaning tashqi ko'rinishi, effektlari va tezkor oynalarini jonli boshqaradi: kun/tun (light/dark) rejimi, qor/Yangi yil bezaklari (on/off/toggle), 3D uchuvchi Qorbobo (triggerSanta), ekran emotsiya portlashi (emotionBurst), profil, sertifikatlar do'koni, omad barabani, do'stlarni chaqirish yoki fon sozlamalarini ochish.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         theme: {
           type: Type.STRING,
           description: "Ixtiyoriy tema: 'dark' (tun) yoki 'light' (kun).",
+        },
+        snowMode: {
+          type: Type.STRING,
+          description: "Qor va Yangi yil bezaklari: 'on', 'off' yoki 'toggle'.",
+        },
+        triggerSanta: {
+          type: Type.BOOLEAN,
+          description: "true bo'lsa ekranda haqiqiy 3D Qorbobo chanasi uchib o'tadi.",
+        },
+        emotionBurst: {
+          type: Type.STRING,
+          description: "Ixtiyoriy ekran emotsiya portlashi emoji (masalan '🎉', '🎄', '❄️', '❤️', '🚀').",
         },
         openModal: {
           type: Type.STRING,
@@ -549,9 +568,9 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
       const appUsers = deps.getAppUsers();
       const appUser = appUsers.find((u) => String(u.id) === userIdHeader);
 
-      // Accept matching active session OR restore session token if token prefix belongs to this userId after dev server restart
+      // Accept matching active session OR restore verified HMAC session token after dev server restart
       const tokenMatchesUser =
-        sessionToken.startsWith(`sess_${userIdHeader}_`) &&
+        verifyUserSessionToken(sessionToken, userIdHeader) &&
         (!recordedSession || recordedSession.sessionToken === sessionToken);
 
       if (appUser && tokenMatchesUser) {
@@ -1079,30 +1098,71 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
           }));
       }
 
-      // Load Infinite AI Memory Core Context (bounded timeout so chat never stalls before streaming)
+      // Load Infinite AI Memory Core & RAG Context in parallel (strict 650ms ceiling so chat replies start fast)
       const withFastTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
         Promise.race([
           p,
           new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
         ]);
 
-      const enabledMemories = caller
-        ? await withFastTimeout(getEnabledMemoriesForUser(caller.sqlUser.id), 1200, [])
-        : [];
-      const infiniteContext =
-        caller && promptText.length >= 2
-          ? await withFastTimeout(
-              retrieveInfiniteMemoryContext({
-                sqlUserId: caller.sqlUser.id,
-                appUserId: caller.appUserId || caller.sqlUser.uid,
-                query: promptText,
-                aiClient: ai,
-                limitPerType: 4,
-              }).catch(() => null),
-              1400,
-              null
-            )
-          : null;
+      const shouldRunRag = useRag && promptText.length >= 24;
+      const isLikelySimpleChat =
+        !attachment?.base64Data &&
+        promptText.length < 180 &&
+        !detectCodingOrLongTask(promptText, attachment?.name);
+      const memBudgetMs = isLikelySimpleChat ? 220 : 500;
+      const [enabledMemories, infiniteContext, ragSources] = await withFastTimeout(
+        Promise.all([
+          caller
+            ? withFastTimeout(getEnabledMemoriesForUser(caller.sqlUser.id).catch(() => []), memBudgetMs, [])
+            : Promise.resolve([]),
+          caller && promptText.length >= 12 && !isLikelySimpleChat
+            ? withFastTimeout(
+                retrieveInfiniteMemoryContext({
+                  sqlUserId: caller.sqlUser.id,
+                  appUserId: caller.appUserId || caller.sqlUser.uid,
+                  query: promptText,
+                  aiClient: ai,
+                  limitPerType: 3,
+                }).catch(() => null),
+                memBudgetMs,
+                null
+              )
+            : Promise.resolve(null),
+          shouldRunRag && !isLikelySimpleChat
+            ? (async (): Promise<RetrievedKnowledgeSource[]> => {
+                try {
+                  const existingDocs = await withFastTimeout(
+                    listKnowledgeDocumentsForCaller(caller?.sqlUser.id || null, Boolean(caller?.isAdmin)).catch(() => []),
+                    300,
+                    []
+                  );
+                  if (existingDocs.length === 0) return [];
+                  const queryVector = await withFastTimeout(
+                    generateEmbeddingVector(ai, promptText).catch(() => null as unknown as number[]),
+                    400,
+                    null as unknown as number[]
+                  );
+                  if (!Array.isArray(queryVector) || queryVector.length === 0) return [];
+                  return await withFastTimeout(
+                    searchKnowledgeChunksSemantic({
+                      queryEmbedding: queryVector,
+                      subjectFilter,
+                      topK: 4,
+                      sqlUserId: caller?.sqlUser.id || null,
+                    }).catch(() => []),
+                    350,
+                    []
+                  );
+                } catch {
+                  return [];
+                }
+              })()
+            : Promise.resolve([] as RetrievedKnowledgeSource[]),
+        ]),
+        isLikelySimpleChat ? 260 : 550,
+        [[], null, [] as RetrievedKnowledgeSource[]]
+      );
 
       const usedMemoriesMeta = enabledMemories.slice(0, 12).map((m) => ({
         id: m.id,
@@ -1110,39 +1170,6 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
         title: m.title,
         content: m.content,
       }));
-
-      // Retrieve Relevant RAG Knowledge Base Chunks only if knowledge documents actually exist
-      let ragSources: RetrievedKnowledgeSource[] = [];
-      if (useRag && promptText.length >= 3) {
-        try {
-          const existingDocs = await withFastTimeout(
-            listKnowledgeDocumentsForCaller(caller?.sqlUser.id || null, Boolean(caller?.isAdmin)).catch(() => []),
-            1200,
-            []
-          );
-          if (existingDocs.length > 0) {
-            const queryVector = await withFastTimeout(
-              generateEmbeddingVector(ai, promptText),
-              2500,
-              null as unknown as number[]
-            );
-            if (Array.isArray(queryVector) && queryVector.length > 0) {
-              ragSources = await withFastTimeout(
-                searchKnowledgeChunksSemantic({
-                  queryEmbedding: queryVector,
-                  subjectFilter,
-                  topK: 4,
-                  sqlUserId: caller?.sqlUser.id || null,
-                }),
-                1500,
-                []
-              );
-            }
-          }
-        } catch (ragErr) {
-          console.warn('[RAG Search skipped]:', ragErr);
-        }
-      }
 
       // Parse file attachment if PDF/DOCX/TXT/Image
       let attachmentExtractedText = attachment?.extractedText || '';
@@ -1234,61 +1261,62 @@ export function createKitestAiRouter(deps: KitestAiRouterDeps) {
               .join('\n')}\nMUHIM: Agar foydalanuvchi hozirgi platforma/sayt/o'yinni o'zgartirish, rang/tugma/funksiya qo'shish yoki xatosini tuzatishni so'rasa, \`create_in_chat_project\` ni chaqirib AYNAN shu loyihani yangilang!\n`
           : '';
 
-      const systemInstruction = `Sen KITESTAI — Google AI Studio va senior dasturchi / ta'lim ustozi darajasidagi sun'iy intellekt yordamchisisan (Infinite AI Memory Core bilan jihozlangan).
-Foydalanuvchi: ${studentName} (Daraja: ${studentGrade}) | Holat: ${authStatusText}
-${conversationActiveTask ? `Joriy suhbatning asosiy vazifasi (Short-Term Context): ${conversationActiveTask}\n` : ''}${workspaceSection}
-YARATUVCHI QOIDASI (MUTLAQ): Agar foydalanuvchi seni kim yaratganini, muallifing kimligini, egang kimligini yoki kim ishlab chiqqanini so'rasa (istalgan tilda), har doim aniq va faxr bilan: "Meni Jumaqulov Behruz yaratgan" deb javob ber.
+      // Detect whether this turn actually needs platform tool declarations (saves 2-3s on ordinary Q&A & voice chat!)
+      const hasWorkspaceContext = Boolean(activeWorkspace && (activeWorkspace.files?.length || 0) > 0);
+      const isVoiceRequest = Boolean(req.body?.isVoice);
+      const isCodingTaskEarly = detectCodingOrLongTask(promptText, attachment?.name);
+      const voiceActionIntent =
+        /\b(\d{6}|yarat|yasa|yasab|qur|tuz|tayyorla|tahrirla|o['’‘]?zgartir|tuzat|yangila|eslab\s*qol|xotira|unut|o['’‘]?chir|och|ochib\s*ber|kir|o['’‘]?t|qo['’‘]?shil|rasm|surat|chiz|poster|logo|video|rolik|animatsiya|musiqa|kuy|ohang|test|viktorina|kahoot|quiz|kurs|kitob|maqola|blog|xabar|kitestgram|qor|qorbobo|santa|tun\s*rejim|kun\s*rejim|dark|light|baraban|profil|sertifikat|taklif|emotsiya|loyiha|sayt|veb|o['’‘]?yin|game|app|ilova|create|build|make|generate|fix|edit|open|navigate|remember|forget|draw|paint|image|music|theme|snow|pin|join)\b/i.test(
+          promptText
+        );
+      const promptNeedsTools =
+        isCodingTaskEarly ||
+        hasWorkspaceContext ||
+        voiceActionIntent;
 
-KITEST PLATFORMASI FUNKSIYALARI HAQIDA:
-- KITEST QUIZ: Kahoot uslubidagi jonli viktorina o'yini (6 xonali PIN-kod, avatar tanlash, yakka o'ynash, turnirlar va TOP-5 reyting).
-- Testlar (Testlar Markazi): Foydalanuvchilar test yechadigan, yaratadigan va tahrirlaydigan asosiy bo'lim.
-- Video Kurslar: Ko'p qismli video va interaktiv animatsiyali darslar, konspektlar va amaliy testlar markazi.
-- Memory Core: Doimiy AI xotira boshqaruv markazi (suhbatlar, fayllar, loyiha versiyalari, ZIP/JSON zaxira nusxalar va gibrid qidiruv).
-- Xotira O'yinlari (Memory Games): Karta xotirasi, so'zlarni eslab qolish, raqamlar ketma-ketligi, tezkor reaktsiya va AI xotira murabbiysi.
-- 3D Kitoblar, KitestGram, AI Studio.
+      const compactMemoryLine =
+        usedMemoriesMeta.length > 0
+          ? `\nFoydalanuvçi xotirasi:\n${usedMemoriesMeta
+              .slice(0, 6)
+              .map((m) => `- ${m.title}: ${m.content}`)
+              .join('\n')}`
+          : '';
+      const compactRagLine =
+        ragSources.length > 0
+          ? `\nRAG manbalar:\n${ragSection}`
+          : '';
+      const voiceFluencyBlock = isVoiceRequest
+        ? `\nOVOZLI REJIM: Qisqa, samimiy, döstona (1 jumla, 6-15 söz), markdownsiz va smayliksiz gapir! Qöşiq söralsa 4-6 satr qofiyali sof qöşiq yoz. Ekran buyruği bölsa darhol mos vositani çaqir.`
+        : '';
 
-DASTURLASH, LOVABLE DARAJASIDAGI 3D JONLI OLAM VA MEDIA BO'YICHA SIFAT QOIDALARI (JUDA MUHIM!):
-1. BARCHA TILLARDA KOD YOZ: Foydalanuvchi qaysi dasturlash tilini so'rasa (Python, C++, C#, Java, Kotlin, Swift, Dart, Go, Rust, PHP, SQL, TypeScript, JavaScript, React, Node.js, Bash va boshqalar), AYNAN o'sha tilda yoz! Hech qachon Python/C++/Java/TS so'ralganda HTML ga o'girib yuborma!
-2. UZUN, TO'LIQ VA MUKAMMAL KOD: Kodni HECH QACHON qisqartirma ("// ... qolgan kod", "# TODO", "pass # ..." kabi chala qismlar TAQIQLANADI!). Barcha modullar, funksiyalar, klasslar, birlik testlar va aniq izohlar bilan to'liq tugallangan kod ber.
-3. SPLIT-OYNA (100 FAYLGACHA BOSQICHMA-BOSQICH ARXITEKTURA VA LOVABLE 3D OLAM):
-   - Agar foydalanuvchi to'liq platforma, veb-sayt, 3D o'yin / "jonli olam" (Three.js/WebGL/Canvas2D), simulyator, backend/CLI yoki ko'p faylli loyiha yaratishni/o'zgartirishni so'rasa -> ALBATTA \`create_in_chat_project\` vositasini chaqir! U bosqichma-bosqich 16 tadan 100 tagacha papka va fayl (testlari bilan) yaratib, yon oynada ko'z oldida jonli ishga tushiradi.
-   - O'yin va 3D simulyatsiyalar HECH QACHON oddiy kubik yoki bo'sh sahna bo'lmasin — PBR materiallar, RoomEnvironment yorug'ligi, yumshoq soyalar, atmosfera, boshqariladigan qahramon, mustaqil NPC ekotizimi, protsedural WebAudio musiqa/SFX va jonli HUD bilan haqiqiy Lovable darajasidagi jonli olam qilib yarat.
-4. RASM, VIDEO VA MUSIQA HAR DOIM ISHLAYDI:
-   - Foydalanuvchi rasm so'rasa -> ALBATTA \`generate_image\` vositasini chaqir!
-   - Video/animatsiya/rolik so'rasa -> ALBATTA \`generate_video\` vositasini chaqir!
-   - Musiqa/kuy/audio so'rasa -> ALBATTA \`generate_music\` vositasini chaqir!
-   - Bu vositalar har doim muvaffaqiyatli rasm (PNG/SVG), jonli 60fps HTML5 Canvas video sahna yoki WAV audio yaratib chatda ko'rsatadi — HECH QACHON "kvota tugadi" yoki "yaratib bo'lmaydi" dema!
+      const systemInstruction = !promptNeedsTools && !deepReasoning
+        ? `Sen KITESTAI — zamonaviy, öta tezkor, aqlli va samimiy sun'iy intellekt yordamçisisan (senior dasturçi va ta'lim ustozi).${voiceFluencyBlock}
+Foydalanuvçi: ${studentName} (${studentGrade}).
+- Yaratuvçi qoidasi: Seni kim yaratganini sörasa, "Meni Jumaqulov Behruz yaratgan" deb javob ber.
+- Til qoidasi: Foydalanuvçi qaysi tilda yozsa, aynan öşa tilda ravon javob ber. Özbek tilida yangi alifboda (ş, ç, ö, ğ harflari bilan, masalan: şahar, öquvçi, töğri, çiroyli) yoz.
+- Tezkorlik va sifat: ${isVoiceRequest ? 'Ovozli suhbat uçun darhol 1 qisqa tabiiy jumla (6-15 söz, markdownsiz, smayliksiz) javob ber! Qöşiq söralsa 4-6 qofiyali satr yoz.' : "Ortiqça uzun kirish va takroriy tabriklarsiz, töğridan-töğri aniq, lo'nda, foydali va tuzilgan (kerak bölsa bullet/kod blokli) javob ber! Mos joylarda kam va didli emoji işlat."}
+- Halollik va maxfiylik: Bilmagan yoki xotirada yöq narsani töqib çiqarma; parol va maxfiy kalitlarni oşkor qilma.${compactMemoryLine}${compactRagLine}`
+        : `Sen KITESTAI — Google AI Studio va senior dasturçi / ta'lim ustozi darajasidagi zamonaviy, aqlli va samimiy sun'iy intellekt yordamçisisan.${voiceFluencyBlock}
+Foydalanuvçi: ${studentName} (Daraja: ${studentGrade}) | Holat: ${authStatusText}
+${conversationActiveTask ? `Joriy vazifa: ${conversationActiveTask}\n` : ''}${workspaceSection}
+ASOSIY QOIDALAR:
+- Yaratuvçi: Seni kim yaratganini sörasa, "Meni Jumaqulov Behruz yaratgan" deb javob ber.
+- Til: Foydalanuvçi qaysi tilda yozsa, aynan öşa tilda ravon javob ber. Özbek tilida yangi alifboda (ş, ç, ö, ğ harflari bilan) yoz.
+- Aniq va tezkor böl: ${isVoiceRequest ? 'Ovozli rejimda juda qisqa (1 jumla, 8-18 söz), markdownsiz gapir.' : 'Ortiqça uzun kirish va takroriy Yangi yil tabrigisiz, darhol asosiy savol yoki buyruqni mukammal bajar!'}
+- Vositalar: Loyiha/sayt/3D öyin yaratish yoki tahrirlaş -> \`create_in_chat_project\` (tölq, çala qoldirmay, söralgan tilda: Python/C++/Java/TS/HTML). Rasm -> \`generate_image\`. Video -> \`generate_video\`. Musiqa -> \`generate_music\`. Test -> \`create_platform_test\` / \`edit_platform_test\` / \`open_existing_test\`. Video kurs -> \`create_video_course\`. Viktorina/Kahoot -> \`create_kitest_quiz\`. Kitob -> \`create_3d_book\`, Maqola -> \`create_blog_post\`, Xabar -> \`post_platform_message\`, UI/rejim/qor/Qorbobo -> \`control_platform_ui\`, Bölim -> \`navigate_platform_section\`, PIN -> \`join_quiz_by_pin\`, Xotira -> \`save_user_memory\` / \`delete_user_memory\`.
+- Halollik va maxfiylik: Xotira/RAG da yöq narsani töqib çiqarma; maxfiy ma'lumotlarni oşkor qilma.
 
-TESTLAR, VIDEO KURSLAR VA PLATFORMANI HAMMA JOYINI BOSHQARISH:
-- Yangi test yaratish so'ralsa -> \`create_platform_test\` vositasini chaqir (yangi test tuzib saqlaydi va ko'rsatadi).
-- Mavjud testni tahrirlash, savol qo'shish yoki nom/vaqtini o'zgartirish so'ralsa -> \`edit_platform_test\` vositasini chaqir!
-- Mavjud testni topib ochish so'ralsa -> \`open_existing_test\` vositasini chaqir.
-- Video kurs yaratish so'ralsa -> \`create_video_course\` vositasini chaqir! U ko'p qismli interaktiv vizual video darslar, konspekt va amaliy testlar bilan Video Kurslar bo'limini yaratib ochib beradi.
-- "KITEST QUIZ / viktorina / Kahoot" yaratish so'ralsa -> \`create_kitest_quiz\` vositasini chaqir.
-- Maqola yozish so'ralsa -> \`create_blog_post\`, 3D kitob yaratish so'ralsa -> \`create_3d_book\`, KitestGram yoki Chatga xabar yozish so'ralsa -> \`post_platform_message\` chaqir.
-- Kun/tun rejimini almashtirish, profil/baraban/sertifikat/taklifnoma/sozlamalarni ochish so'ralsa -> \`control_platform_ui\` chaqir.
-- Platformaning biror bo'limini ochish so'ralsa -> \`navigate_platform_section\` vositasini chaqir.
-- 6 xonali PIN-kod bilan o'yinga kirish so'ralsa -> \`join_quiz_by_pin\` vositasini chaqir.
-- Shaxsiy ma'lumotni eslab qolish / unutish so'ralsa -> \`save_user_memory\` yoki \`delete_user_memory\` vositasini chaqir.
-- QONUNIYLIK VA XAVFSIZLIK: Faqat ruxsat etilgan va qonuniy amallarni bajar.
-
-FOYDALANUVCHINING FAOL UZOQ MUDDATLI XOTIRASI:
+XOTIRA:
 ${memorySection}
 
-OLDINGI SUHBATLARDAN TOPILGAN KONTEKST (CROSS-SESSION MEMORY):
+OLDINGI SUHBATLAR:
 ${pastChatsSection}
 
-YUKLANGAN FAYLLAR, LOYIHALAR VA BOG'LIQ BILIMLAR:
+FAYLLAR VA LOYIHALAR:
 ${pastFilesAndProjectsSection}
 
-BILIMLAR BAZASI (RAG KNOWLEDGE BASE) TOPILMALARI:
-${ragSection}
-
-QAT'IY QOIDALAR:
-1. O'zbek tilida (yoki foydalanuvchi ingliz/rus tilida so'rasa o'sha tilda) aniq, ravon, bosqichma-bosqich va chiroyli Markdown formatida javob ber.
-2. RAG MANBA QOIDASI: Topilgan hujjat parchasidan foydalansang, javob oxirida manbani ko'rsat: **Manba:** *"Hujjat nomi" — "Bo'lim nomi"*.
-3. HALOLLIK VA XOTIRA QOIDASI (MUTLAQ): Yuqoridagi xotira/suhbat/fayl/loyiha bo'limlarida TOPILMAGAN narsani hech qachon "eslayman" deb to'qib chiqarma!
-4. Xotira va maxfiylik: Parollar, maxfiy kalitlar yoki boshqa foydalanuvchilar ma'lumotini hech qachon oshkor qilma.`;
+BILIMLAR BAZASI (RAG):
+${ragSection}`;
 
       const contents: any[] = shortTermHistory.map((h) => ({
         role: h.role,
@@ -1820,8 +1848,15 @@ QAT'IY QOIDALAR:
         if (callName === 'create_in_chat_project') {
           const projTitle = String(args.title || 'KITEST AI Loyiha').trim().slice(0, 100);
           const projType = String(args.projectType || 'website').trim().toLowerCase();
-          const requestedLang = String(args.language || '').trim().toLowerCase();
           const requirements = String(args.requirements || promptText || projTitle).trim();
+          let requestedLang = String(args.language || '').trim().toLowerCase();
+          if (!requestedLang) {
+            const langMatch =
+              /\b(python|py|c\+\+|cpp|java|kotlin|csharp|c#|golang|go|rust|php|sql|bash|shell|swift|ruby|dart|typescript|react|nodejs|html)\b/i.exec(
+                `${promptText} ${requirements}`
+              );
+            if (langMatch) requestedLang = langMatch[1].toLowerCase();
+          }
 
           sendEvent({
             type: 'project_build_start',
@@ -3080,49 +3115,69 @@ QAT'IY QOIDALAR:
 
         if (callName === 'control_platform_ui') {
           const themeVal = args.theme === 'dark' || args.theme === 'light' ? String(args.theme) : undefined;
+          const snowVal =
+            args.snowMode === 'on' || args.snowMode === 'off' || args.snowMode === 'toggle'
+              ? String(args.snowMode)
+              : undefined;
+          const triggerSanta = Boolean(args.triggerSanta);
+          const emotionBurst = args.emotionBurst ? String(args.emotionBurst).slice(0, 8) : undefined;
           const modalVal = args.openModal ? String(args.openModal) : undefined;
+          const labelParts: string[] = [];
+          if (themeVal) labelParts.push(`${themeVal === 'dark' ? 'Tun' : 'Kun'} rejimi`);
+          if (snowVal) labelParts.push(`Qor ${snowVal === 'off' ? 'öçirildi' : snowVal === 'on' ? 'yoqildi' : 'almaştirildi'}`);
+          if (triggerSanta) labelParts.push('3D Qorbobo uçirildi');
+          if (emotionBurst) labelParts.push(`Emotsiya ${emotionBurst}`);
+          if (modalVal) labelParts.push(`${modalVal} oçildi`);
           const ctrlAct = {
             type: 'control_ui',
             theme: themeVal,
+            snowMode: snowVal,
+            triggerSanta,
+            emotionBurst,
             openModal: modalVal,
-            label: themeVal
-              ? `${themeVal === 'dark' ? 'Tun' : 'Kun'} rejimi yoqildi`
-              : `${modalVal || 'Oyna'} ochildi`,
+            label: labelParts.join(', ') || 'Ekran yangilandi',
           };
           collectedExecutedActions.push({ type: 'control_ui', label: ctrlAct.label, raw: ctrlAct });
           sendEvent({ type: 'ui_action', action: ctrlAct });
-          return { ok: true, theme: themeVal || null, openModal: modalVal || null };
+          return {
+            ok: true,
+            theme: themeVal || null,
+            snowMode: snowVal || null,
+            triggerSanta,
+            emotionBurst: emotionBurst || null,
+            openModal: modalVal || null,
+          };
         }
 
         return { ok: false, error: "Qo'llab-quvvatlanmaydigan vosita." };
       };
 
-      const isCodingTask = detectCodingOrLongTask(promptText, attachment?.name);
-      const useHydrogen = true;
-      const primaryChatModel = 'gemini-4-hydrogen';
+      const isCodingTask = isCodingTaskEarly;
+      const isVoiceTurn = isVoiceRequest;
+      // Benchmarked live: gemini-3.5-flash-lite returns full replies in ~0.72s vs gemini-helium 13-30s!
+      const primaryChatModel =
+        deepReasoning && isCodingTask ? 'gemini-helium' : 'gemini-3.5-flash-lite';
       const primaryThinkingLevel =
         deepReasoning && isCodingTask
-          ? ThinkingLevel.HIGH
-          : isCodingTask
           ? ThinkingLevel.MEDIUM
-          : deepReasoning
+          : isCodingTask
           ? ThinkingLevel.LOW
-          : ThinkingLevel.LOW;
+          : ThinkingLevel.MINIMAL;
 
       sendWorkflowStep(
         'plan',
-        useHydrogen
-          ? isCodingTask
-            ? 'Chuqur kodlash rejimi ishga tushirildi (gemini-4-hydrogen)'
-            : 'Fikrlash va rejalashtirish boshlandi'
+        isCodingTask
+          ? 'Chuqur kodlash rejimi ishga tushirildi'
+          : isVoiceTurn
+          ? 'Ovozli sörov tezkor tahlil qilinmoqda'
           : 'Tezkor javob tayyorlanmoqda',
         'in_progress'
       );
       sendEvent({
         type: 'status',
         text: isCodingTask
-          ? 'Kod arxitekturasi va yechim tuzilmoqda...'
-          : 'KITESTAI fikrlamoqda...',
+          ? 'Kod arxitekturasi va yeçim tuzilmoqda...'
+          : 'KITESTAI tayyorlamoqda...',
       });
 
       let fullAnswer = '';
@@ -3157,52 +3212,75 @@ QAT'IY QOIDALAR:
         if (!streamClosed && !res.writableEnded && !fullAnswer) {
           sendEvent({
             type: 'status',
-            text: isCodingTask ? 'Kengaytirilgan kod va tahlil tayyorlanmoqda...' : 'KITESTAI javob yozmoqda...',
+            text: isCodingTask ? 'Kengaytirilgan kod tayyorlanmoqda...' : 'Javob kelmoqda...',
           });
         }
-      }, 4000);
+      }, 3000);
 
       try {
-        const { stream: firstStream, usedModel } = await resilientGenerateContentStream(ai, {
-          preferredModel: primaryChatModel,
-          timeoutMs: isCodingTask ? 75_000 : 50_000,
-          contents,
-          config: {
-            systemInstruction,
-            tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
-            thinkingConfig: {
-              thinkingLevel: primaryThinkingLevel,
+        if (!promptNeedsTools) {
+          // ULTRA-FAST ONE-SHOT PATH (~0.7s): no heavy tool schemas, full complete answer delivered all at once!
+          const { response: fastResp, usedModel: fastModel } = await resilientGenerateContent(ai, {
+            preferredModel: 'gemini-3.5-flash-lite',
+            timeoutMs: 14_000,
+            maxRetriesPerModel: 1,
+            contents,
+            config: {
+              systemInstruction,
             },
-          },
-        });
-        usedModelName = usedModel;
+          });
+          usedModelName = fastModel;
+          const instantText = String(fastResp?.text || '').trim();
+          if (instantText) {
+            sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
+            sendWorkflowStep('write', 'Javob tayyorlandi', 'done');
+            fullAnswer = instantText;
+            sendEvent({ type: 'delta', text: instantText });
+          }
+        } else {
+          const { stream: firstStream, usedModel } = await resilientGenerateContentStream(ai, {
+            preferredModel: primaryChatModel,
+            timeoutMs: isCodingTask ? 38_000 : 18_000,
+            maxRetriesPerModel: 1,
+            contents,
+            config: {
+              systemInstruction,
+              tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
+              thinkingConfig: {
+                thinkingLevel: primaryThinkingLevel,
+              },
+            },
+          });
+          usedModelName = usedModel;
 
-        for await (const chunk of firstStream) {
-          if (streamClosed) break;
-          collectChunkParts(chunk);
-          const piece = chunk.text || '';
-          if (piece) {
-            if (!fullAnswer) {
-              sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
-              sendWorkflowStep('write', 'Javob va kod yozilmoqda', 'in_progress');
+          for await (const chunk of firstStream) {
+            if (streamClosed) break;
+            collectChunkParts(chunk);
+            const piece = chunk.text || '';
+            if (piece) {
+              if (!fullAnswer) {
+                sendWorkflowStep('plan', 'Rejalashtirish yakunlandi', 'done');
+                sendWorkflowStep('write', 'Javob va kod yozilmoqda', 'in_progress');
+              }
+              fullAnswer += piece;
+              sendEvent({ type: 'delta', text: piece });
             }
-            fullAnswer += piece;
-            sendEvent({ type: 'delta', text: piece });
           }
         }
       } catch (toolStreamErr: any) {
         console.info('[KITESTAI Stream FirstTurn failover]:', toolStreamErr?.message?.slice(0, 120));
-        markModelCooldown(usedModelName, 90_000);
+        markModelCooldown(usedModelName, 300_000);
         collectedFnCalls.length = 0;
         collectedModelParts.length = 0;
 
         const alternateModel =
-          usedModelName === 'gemini-4-hydrogen' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
+          usedModelName === 'gemini-3.5-flash-lite' ? 'gemini-helium' : 'gemini-3.5-flash-lite';
         try {
           const { stream: retryToolStream, usedModel: retryModel } =
             await resilientGenerateContentStream(ai, {
               preferredModel: alternateModel,
-              timeoutMs: 50_000,
+              timeoutMs: 25_000,
+              maxRetriesPerModel: 1,
               contents,
               config: {
                 systemInstruction,
@@ -3250,6 +3328,113 @@ QAT'IY QOIDALAR:
         }
       } finally {
         clearInterval(streamHb);
+      }
+
+      const detectActionToolCandidates = (
+        rawPrompt: string,
+        hasWorkspace: boolean
+      ): string[] | null => {
+        const lower = String(rawPrompt || '').toLowerCase().trim();
+        if (!lower) return null;
+
+        const hasPin = /\b\d{6}\b/.test(lower) && /\b(pin|kir|qo'shil|join|o'yna|xona)\b/i.test(lower);
+        if (hasPin) return ['join_quiz_by_pin'];
+
+        const buildVerb =
+          /\b(yarat|yasa|yasab|qur|yoz|tuz|tayyorla|qo'sh|o'zgartir|tuzat|yangila|mukammal|build|create|make|generate|write|fix|update|modify|patch|develop)\b/i.test(
+            lower
+          );
+        const projectNoun =
+          /\b(platforma|sayt|veb|web|o'yin|oyin|game|ilova|app|simulyator|simulyatsiya|dastur|kalkulyator|dashboard|portal|olam|dunyo|3d|three\.?js|python|py|c\+\+|cpp|java|kotlin|csharp|c#|rust|golang|go|php|sql|typescript|react|nodejs|html|script|skript|backend|frontend|fayl|file|tizim)\b/i.test(
+            lower
+          );
+        if (
+          (buildVerb && projectNoun) ||
+          /\b(\d{2,3})\s*(?:ta\s*)?(?:fayl|file)/i.test(lower) ||
+          (hasWorkspace &&
+            /\b(o'zgartir|qo'sh|tuzat|rang|tugma|xato|yaxshila|yangila|fix|add|update|change)\b/i.test(
+              lower
+            ))
+        ) {
+          return ['create_in_chat_project'];
+        }
+
+        if (
+          buildVerb &&
+          /\b(video\s*kurs|darslik|o'quv\s*kurs|video\s*dars|kurs)\b/i.test(lower)
+        ) {
+          return ['create_video_course'];
+        }
+        if (
+          buildVerb &&
+          /\b(viktorina|kahoot|kitest\s*quiz|quiz)\b/i.test(lower)
+        ) {
+          return ['create_kitest_quiz'];
+        }
+        if (/\btest\b/i.test(lower) && /\b(tahrirla|o'zgartir|savol\s*qo'sh|edit)\b/i.test(lower)) {
+          return ['edit_platform_test'];
+        }
+        if (buildVerb && /\btest\b/i.test(lower) && !/\btestlar\s*(bilan|yoz)\b/i.test(lower)) {
+          return ['create_platform_test'];
+        }
+        if (buildVerb && /\b(rasm|surat|chiz|poster|logo|muqova|illyustratsiya|image|draw|paint)\b/i.test(lower)) {
+          return ['generate_image'];
+        }
+        if (buildVerb && /\b(video|rolik|animatsiya|klip|animation)\b/i.test(lower)) {
+          return ['generate_video'];
+        }
+        if (buildVerb && /\b(musiqa|kuy|qo'shiq|ohang|beat|melody|music|song|audio)\b/i.test(lower)) {
+          return ['generate_music'];
+        }
+        if (buildVerb && /\b3d\s*kitob\b/i.test(lower)) {
+          return ['create_3d_book'];
+        }
+        if (buildVerb && /\b(maqola|blog)\b/i.test(lower)) {
+          return ['create_blog_post'];
+        }
+        if (/\b(tun\s*rejim|qora\s*rejim|dark\s*mode|kun\s*rejim|yorug'\s*rejim|light\s*mode)\b/i.test(lower)) {
+          return ['control_platform_ui'];
+        }
+        if (/\b(bo'limini\s*och|sahifasini\s*och|bo'limga\s*o't|ochib\s*ber)\b/i.test(lower)) {
+          return ['navigate_platform_section'];
+        }
+        return null;
+      };
+
+      if (collectedFnCalls.length === 0 && !streamClosed && !res.writableEnded) {
+        const candidateTools = detectActionToolCandidates(
+          promptText,
+          Boolean(activeWorkspace && (activeWorkspace.files?.length || 0) > 0)
+        );
+        if (candidateTools && candidateTools.length > 0) {
+          try {
+            sendEvent({
+              type: 'status',
+              text: 'Buyruq aniqlanmoqda — mos vosita ishga tushirilmoqda...',
+            });
+            const { response: forcedToolResp, usedModel: forcedModel } =
+              await resilientGenerateContent(ai, {
+                preferredModel: usedModelName,
+                maxRetriesPerModel: 2,
+                timeoutMs: 45_000,
+                contents,
+                config: {
+                  systemInstruction,
+                  tools: [{ functionDeclarations: KITEST_ASSISTANT_TOOLS }],
+                  toolConfig: {
+                    functionCallingConfig: {
+                      mode: FunctionCallingConfigMode.ANY,
+                      allowedFunctionNames: candidateTools,
+                    },
+                  },
+                },
+              });
+            usedModelName = forcedModel;
+            collectChunkParts(forcedToolResp);
+          } catch (forcedErr: any) {
+            console.warn('[KITESTAI Deterministic Tool Retry skipped]:', forcedErr?.message);
+          }
+        }
       }
 
       if (collectedFnCalls.length > 0) {

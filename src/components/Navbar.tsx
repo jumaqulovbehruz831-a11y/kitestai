@@ -24,6 +24,7 @@ import {
   Database,
   UserPlus,
   Phone,
+  Snowflake,
 } from 'lucide-react';
 
 export type NavTab =
@@ -71,6 +72,8 @@ interface NavbarProps {
   isAdminUnlocked?: boolean;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
+  newYearMode?: boolean;
+  onToggleNewYearMode?: () => void;
   onOpenBgCustomizer?: () => void;
   soundEnabled?: boolean;
   onToggleSound?: () => void;
@@ -120,6 +123,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   isAdminUnlocked = false,
   theme,
   onToggleTheme,
+  newYearMode = true,
+  onToggleNewYearMode,
   sidebarOpen = true,
   onToggleSidebar,
   onOpenLogin,
@@ -261,7 +266,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             onClick={onToggleSidebar}
             className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
-            title={sidebarOpen ? 'Menyuni yopish' : 'Menyuni ochish'}
+            title={sidebarOpen ? 'Menyuni yopiş' : 'Menyuni oçiş'}
           >
             <PanelLeft className="w-4 h-4" />
           </button>
@@ -273,7 +278,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             onClick={() => setCurrentTab('home')}
             className="cursor-pointer shrink-0"
           >
-            <KitestKiteLogo size={30} showWordmark={true} showSlogan={false} />
+            <KitestKiteLogo
+              size={30}
+              showWordmark={true}
+              showSlogan={false}
+              showSantaHat={newYearMode}
+            />
           </button>
         )}
       </div>
@@ -353,7 +363,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   type="button"
                   onClick={onOpenCurrencyExchange}
                   className="text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-sky-400 cursor-pointer"
-                  title="Valyuta almashish"
+                  title="Valyuta almaşiş"
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5" />
                 </button>
@@ -374,7 +384,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             }`}
           >
             <ShoppingBag className="w-3.5 h-3.5" />
-            <span>Do&apos;kon</span>
+            <span>Dökon</span>
           </button>
         )}
 
@@ -397,10 +407,10 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             onClick={onOpenAdminModal}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer bg-slate-100 dark:bg-slate-800 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60"
-            title="Admin sessiyasini ochish"
+            title="Admin sessiyasini oçiş"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Admin Kirish</span>
+            <span className="hidden sm:inline">Admin Kiriş</span>
           </button>
         ) : null}
 
@@ -414,23 +424,40 @@ export const Navbar: React.FC<NavbarProps> = ({
                 else onOpenInviteModal?.({ defaultType: 'voice_call' });
               }}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Onlayn foydalanuvchiga ovozli yoki video qo'ng'iroq qilish"
+              title="Onlayn foydalanuvçiga ovozli yoki video qönğiroq qiliş"
             >
               <Phone className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Qo&apos;ng&apos;iroq</span>
+              <span className="hidden sm:inline">Qönğiroq</span>
             </button>
             {onOpenInviteModal && (
               <button
                 type="button"
                 onClick={() => onOpenInviteModal({ defaultType: 'quiz' })}
                 className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title="Onlayn foydalanuvchini chaqirish"
+                title="Onlayn foydalanuvçini çaqiriş"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Chaqirish</span>
+                <span className="hidden sm:inline">Çaqiriş</span>
               </button>
             )}
           </div>
+        )}
+
+        {/* New Year Decorations Toggle */}
+        {onToggleNewYearMode && (
+          <button
+            type="button"
+            onClick={onToggleNewYearMode}
+            className={`inline-flex items-center gap-1 px-2.5 h-9 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              newYearMode
+                ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-400/40'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+            title={newYearMode ? "Yangi yil bezaklarini öçiriş" : 'Yangi yil bezaklarini yoqiş'}
+          >
+            <Snowflake className={`w-3.5 h-3.5 ${newYearMode ? 'text-sky-500' : ''}`} />
+            <span className="hidden xl:inline">Yangi yil</span>
+          </button>
         )}
 
         {/* Theme Toggle */}
@@ -453,7 +480,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             onClick={() => setNotificationsOpen(!notificationsOpen)}
             className="relative w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-            title="Bildirishnomalar"
+            title="Bildirişnomalar"
           >
             <Bell className="w-4 h-4" />
             {unreadCount > 0 && (
@@ -467,7 +494,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-4 z-50 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2.5">
                 <span className="text-xs font-bold text-slate-900 dark:text-white">
-                  Bildirishnomalar ({unreadCount})
+                  Bildirişnomalar ({unreadCount})
                 </span>
                 {activeNotifications.length > 0 && (
                   <button
@@ -485,7 +512,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     }}
                     className="text-xs text-blue-600 dark:text-sky-400 hover:underline font-medium cursor-pointer"
                   >
-                    O&apos;qildi qilish
+                    Öqildi qiliş
                   </button>
                 )}
               </div>
@@ -493,7 +520,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="space-y-2 max-h-72 overflow-y-auto">
                 {activeNotifications.length === 0 ? (
                   <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                    Hozircha yangi bildirishnoma yo&apos;q.
+                    Hozirça yangi bildirişnoma yöq.
                   </div>
                 ) : (
                   activeNotifications.map((notif, idx) => {
@@ -584,7 +611,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               type="button"
               onClick={onLogout}
               className="p-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
-              title="Chiqish"
+              title="Çiqiş"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -595,7 +622,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             onClick={onOpenLogin}
             className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            Kirish
+            Kiriş
           </button>
         )}
       </div>

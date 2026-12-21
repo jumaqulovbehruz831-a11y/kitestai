@@ -55,14 +55,20 @@ import {
   Video,
   Music,
   FlaskConical,
+  Mic,
+  AudioLines,
 } from 'lucide-react';
 import { User, PublishedAiApp } from '../types';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
+import { VoiceAiModal } from './VoiceAiModal';
 import {
   KitestAiAvatar,
   KitestAiEmblemMark,
   KitestAnimatedRibbonEmblem,
 } from './KitestAiEmblem';
+import { triggerScreenEmotionBurst, triggerSantaFlightNow } from './NewYearOverlay';
+import { WinterFrostComposer } from './WinterFrostComposer';
+import { AiQuillWritingIndicator, PencilRevealBlock } from './AiQuillWritingIndicator';
 import {
   enqueueMemoryMutation,
   sendMemoryMutationWithQueue,
@@ -879,6 +885,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [publishResult, setPublishResult] = useState<{
     slug: string;
     brandUrl: string;
+    liveUrl?: string;
     livePath: string;
     prettyPath: string;
   } | null>(null);
@@ -940,7 +947,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [streamingText, setStreamingText] = useState('');
   const [streamingStatus, setStreamingStatus] = useState('');
   const [streamingWorkflowSteps, setStreamingWorkflowSteps] = useState<WorkflowStepItem[]>([]);
+  const [typingMsgId, setTypingMsgId] = useState<string | null>(null);
   const [reasoningMode, setReasoningMode] = useState<'pro' | 'fast'>('fast');
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [expandedWorkflowMsgIds, setExpandedWorkflowMsgIds] = useState<Record<string, boolean>>({});
   const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
   const [deletingConvId, setDeletingConvId] = useState<number | null>(null);
@@ -1404,14 +1413,23 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       if (!res.ok) {
         setCanvasError(data.error || 'Publish qilishda xatolik.');
       } else {
+        const realUrl =
+          data.brandUrl && /^https?:\/\//i.test(data.brandUrl)
+            ? data.brandUrl
+            : `${window.location.origin}/app/${encodeURIComponent(data.slug)}/`;
+        const liveUrl =
+          data.liveUrl && /^https?:\/\//i.test(data.liveUrl)
+            ? data.liveUrl
+            : `${window.location.origin}/live/${encodeURIComponent(data.slug)}`;
         setPublishResult({
           slug: data.slug,
-          brandUrl: data.brandUrl,
-          livePath: data.livePath,
-          prettyPath: data.prettyPath,
+          brandUrl: realUrl,
+          liveUrl,
+          livePath: data.livePath || `/live/${encodeURIComponent(data.slug)}`,
+          prettyPath: data.prettyPath || `/app/${encodeURIComponent(data.slug)}/`,
         });
         setCustomSlugInput(data.slug);
-        setCanvasStatusMsg(`Sayt nashr qilindi: kitest.ai.studio/${data.slug}/`);
+        setCanvasStatusMsg(`Sayt internetga çiqarildi: ${realUrl}`);
         setCanvasOpen(true);
         setInspectorTab('project_settings');
         void loadShowcaseApps();
@@ -1498,9 +1516,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   };
 
   // Main ChatGPT / Gemini style send handler — runs tasks & generates artifacts right inside chat!
-  const handleSendChat = async (customText?: string) => {
+  const handleSendChat = async (customText?: string, options?: { isVoice?: boolean }): Promise<string> => {
     const q = (customText ?? chatInput).trim();
-    if ((!q && !chatAttachment) || isStreaming) return;
+    if ((!q && !chatAttachment) || isStreaming) return '';
     setSidebarSection('chat');
 
     const userMsg: ChatMessageItem = {
@@ -1519,6 +1537,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
     setChatAttachment(null);
     setIsStreaming(true);
     setStreamingText('');
+    setTypingMsgId(null);
     setStreamingStatus('KITESTAI ulanmoqda...');
     setStreamingWorkflowSteps([
       { id: 'connect', label: "So'rov yuborilmoqda", status: 'in_progress' },
@@ -1623,7 +1642,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
           },
         ]);
-        return;
+        return 'Internet aloqasi uzilgan. Xabaringiz oflayn navbatga saqlandi.';
       }
 
       const runStreamAttempt = async (attemptHeaders: Record<string, string>) => {
@@ -1636,8 +1655,14 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             message: q,
             useRag: true,
             allowAutoMemory,
-            deepReasoning: reasoningMode === 'pro',
-            preferredModel: activeModel || 'gemini-4-hydrogen',
+            deepReasoning: options?.isVoice ? false : reasoningMode === 'pro',
+            isVoice: Boolean(options?.isVoice),
+            preferredModel:
+              options?.isVoice || reasoningMode === 'fast'
+                ? 'gemini-3.5-flash-lite'
+                : activeModel && activeModel !== 'gemini-4-hydrogen'
+                ? activeModel
+                : 'gemini-helium',
             history: historyPayload,
             userName: currentUser?.name || "Foydalanuvchi",
             clientMutationId,
@@ -1662,11 +1687,15 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           let buf = '';
           while (true) {
             const { done, value } = await reader.read();
-            if (done) break;
-            armIdleWatchdog();
-            buf += decoder.decode(value, { stream: true });
+            if (done) {
+              buf += decoder.decode();
+              if (buf.trim()) buf += '\n\n';
+            } else {
+              armIdleWatchdog();
+              buf += decoder.decode(value, { stream: true });
+            }
             const blocks = buf.split('\n\n');
-            buf = blocks.pop() || '';
+            buf = done ? '' : blocks.pop() || '';
             for (const blk of blocks) {
               for (const line of blk.split('\n')) {
                 if (!line.startsWith('data: ')) continue;
@@ -1920,10 +1949,12 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
       }
 
       if (nextConvId) setActiveConversationId(nextConvId);
+      const newAiMsgId = `m_${Date.now()}`;
+      setTypingMsgId(newAiMsgId);
       setMessages((p) => [
         ...p,
         {
-          id: `m_${Date.now()}`,
+          id: newAiMsgId,
           role: 'model',
           text: finalAnswerText,
           artifact: chatArtifact,
@@ -1938,6 +1969,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
         },
       ]);
       void loadConversations();
+      return finalAnswerText;
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         let queued = false;
@@ -1971,7 +2003,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             timestamp: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' }),
           },
         ]);
+        return `Xatolik yuz berdi: ${err?.message || 'AI javob berishda xatolik.'}`;
       }
+      return '';
     } finally {
       window.clearTimeout(idleTimeoutId);
       window.clearTimeout(maxTotalTimeoutId);
@@ -2343,7 +2377,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           >
             <KitestAiEmblemMark size={22} />
             <span className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              kitest.ai.studio
+              KITEST AI Studio
             </span>
           </button>
         </div>
@@ -2589,8 +2623,14 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                           'Yangi suhbat'}
                       </span>
                     </div>
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
-                      {reasoningMode === 'pro' ? 'Chuqur Pro' : 'Tezkor rejim'}
+                    <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                      {typeof window !== 'undefined' &&
+                        localStorage.getItem('kitest_new_year_mode') !== 'false' && (
+                          <span className="hidden sm:inline text-emerald-600 dark:text-emerald-300 font-semibold">
+                            {isStreaming ? '✨ Ilhomlanib yozmoqda...' : '🎄 Yangi yil kayfiyati'}
+                          </span>
+                        )}
+                      <span>{reasoningMode === 'pro' ? 'Çuqur Pro' : 'Tezkor rejim'}</span>
                     </div>
                   </div>
                 )}
@@ -2612,12 +2652,20 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                         </div>
 
                         <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                          Salom, {firstName}! Bugun nimani yaratamiz?
+                          Salom, {firstName}! Bugun nimani yaratamiz? ✨
                         </h1>
 
+                        {typeof window !== 'undefined' &&
+                          localStorage.getItem('kitest_new_year_mode') !== 'false' && (
+                            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500/12 via-sky-500/12 to-rose-500/12 border border-emerald-400/30 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                              <span>🎄</span>
+                              <span>Yangi yilingiz muborak bölsin! Bayram şukuhi bilan ijod qilaylik! ❄️✨</span>
+                            </div>
+                          )}
+
                         <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-lg mx-auto leading-relaxed">
-                          Veb-ilova, 3D o&apos;yin, ko&apos;p faylli dastur yoki platformada test va viktorina
-                          tuzish uchun so&apos;rovingizni yozing.
+                          Veb-ilova, 3D öyin, köp faylli dastur yoki platformada test va viktorina
+                          tuziş uşun sörovingizni yozing.
                         </p>
 
                         {/* 4 Balanced, High-Reliability Action Cards */}
@@ -2756,8 +2804,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       ) : (
                         <div key={m.id} className="flex items-start gap-3">
                           <KitestAiAvatar
-                            size="md"
-                            variant="circle"
+                            size="lg"
+                            variant="plain"
                             surface={isDark ? 'dark' : 'light'}
                             className="mt-0.5"
                           />
@@ -2826,7 +2874,16 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                                   : 'bg-[#f4f5f8] border-slate-200/80 text-slate-800'
                               }`}
                             >
-                              {renderMessageMarkdown(m.text, m.id)}
+                              {m.id === typingMsgId && !m.isError ? (
+                                <PencilRevealBlock
+                                  text={m.text}
+                                  active={true}
+                                  renderContent={(vis) => renderMessageMarkdown(vis, m.id)}
+                                  onComplete={() => setTypingMsgId((cur) => (cur === m.id ? null : cur))}
+                                />
+                              ) : (
+                                renderMessageMarkdown(m.text, m.id)
+                              )}
 
                               <div className="flex items-center justify-between gap-3 mt-2.5 pt-2 border-t border-slate-300/40 dark:border-slate-700/50 text-[11px] text-slate-500 dark:text-slate-400">
                                 <div className="flex flex-wrap items-center gap-3">
@@ -3056,12 +3113,16 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       )
                     )}
 
-                    {/* Live Workflow Steps + Streaming AI Response */}
+                    {/* Live Workflow Steps + Instant AI Response */}
                     {(isStreaming || streamingText) && (
-                      <div className="flex items-start gap-3">
-                        <KitestAnimatedRibbonEmblem size={34} loop className="mt-1 shrink-0" />
+                      <div className="flex items-start gap-2.5">
+                        <AiQuillWritingIndicator
+                          statusText={streamingStatus || 'KITESTAI tayyorlamoqda...'}
+                          showSantaHat={typeof window === 'undefined' || localStorage.getItem('kitest_new_year_mode') !== 'false'}
+                          isWritingText={Boolean(streamingText)}
+                        />
                         <div className="flex-1 min-w-0 max-w-[92%] space-y-2.5">
-                          {(streamingWorkflowSteps.length > 0 || streamingStatus) && (
+                          {streamingWorkflowSteps.length > 0 && !streamingText && (
                             <div
                               className={`rounded-xl border px-3.5 py-2.5 space-y-1.5 text-xs ${
                                 isDark
@@ -3069,46 +3130,47 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                                   : 'bg-[#f6f7ff] border-indigo-200/80 text-slate-800'
                               }`}
                             >
-                              <div className="font-bold text-[11px] uppercase tracking-wider text-[#4f5bff] dark:text-indigo-300 flex items-center gap-1.5">
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>{streamingStatus || 'Ishlash jarayoni'}</span>
-                              </div>
-                              {streamingWorkflowSteps.length > 0 && (
-                                <div className="space-y-1 pt-0.5">
-                                  {streamingWorkflowSteps.map((st) => (
-                                    <div key={st.id} className="flex items-start gap-2 text-[11.5px]">
-                                      {st.status === 'done' ? (
-                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
-                                      ) : st.status === 'error' ? (
-                                        <AlertTriangle className="w-3.5 h-3.5 text-rose-500 mt-0.5 shrink-0" />
-                                      ) : (
-                                        <Loader2 className="w-3.5 h-3.5 text-[#4f5bff] animate-spin mt-0.5 shrink-0" />
+                              <div className="space-y-1 pt-0.5">
+                                {streamingWorkflowSteps.slice(-3).map((st) => (
+                                  <div key={st.id} className="flex items-start gap-2 text-[11.5px]">
+                                    {st.status === 'done' ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                                    ) : st.status === 'error' ? (
+                                      <AlertTriangle className="w-3.5 h-3.5 text-rose-500 mt-0.5 shrink-0" />
+                                    ) : (
+                                      <Loader2 className="w-3.5 h-3.5 text-[#4f5bff] animate-spin mt-0.5 shrink-0" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <span>{st.label}</span>
+                                      {st.detail && (
+                                        <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                          {st.detail}
+                                        </div>
                                       )}
-                                      <div className="min-w-0">
-                                        <span>{st.label}</span>
-                                        {st.detail && (
-                                          <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                                            {st.detail}
-                                          </div>
-                                        )}
-                                      </div>
                                     </div>
-                                  ))}
-                                </div>
-                              )}
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           )}
 
                           {streamingText && (
-                            <div
+                            <motion.div
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ duration: 0.14 }}
                               className={`rounded-2xl rounded-tl-sm px-4 sm:px-5 py-3.5 border text-sm ${
                                 isDark
                                   ? 'bg-slate-800/85 border-slate-700 text-slate-100'
                                   : 'bg-[#f4f5f8] border-slate-200/80 text-slate-800'
                               }`}
                             >
-                              {renderMessageMarkdown(streamingText, 'streaming')}
-                            </div>
+                              <PencilRevealBlock
+                                text={streamingText}
+                                active={true}
+                                renderContent={(vis) => renderMessageMarkdown(vis, 'streaming')}
+                              />
+                            </motion.div>
                           )}
                         </div>
                       </div>
@@ -3138,9 +3200,31 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                         </button>
                       </div>
                     ) : (
-                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                        Python, C++, Java, Rust, Go, TypeScript, 3D Three.js · 100 faylgacha
-                      </span>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {['🎉', '❤️', '🔥', '❄️', '😄', '🤩'].map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => triggerScreenEmotionBurst(em, 10)}
+                            title={`Emotsiya: ${em}`}
+                            className="w-6 h-6 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 flex items-center justify-center text-sm transition-transform hover:scale-125 cursor-pointer"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerSantaFlightNow();
+                            triggerScreenEmotionBurst('🎄', 8);
+                          }}
+                          title="Qorboboni uçiriş"
+                          className="px-2 h-6 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <span>🎅</span>
+                          <span className="hidden sm:inline">Qorbobo</span>
+                        </button>
+                      </div>
                     )}
 
                     {/* Reasoning & Coding Depth Switcher */}
@@ -3158,7 +3242,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                             : 'text-slate-600 dark:text-slate-300'
                         }`}
                       >
-                        Chuqur Pro
+                        Çuqur Pro
                       </button>
                       <button
                         type="button"
@@ -3174,9 +3258,20 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                     </div>
                   </div>
 
-                  <div
-                    className={`rounded-2xl border px-3 py-2 flex items-end gap-2 shadow-[0_4px_20px_rgba(15,23,42,0.06)] ${inputCls}`}
+                  <WinterFrostComposer
+                    isFrozen={!chatInput.trim() && !isStreaming}
+                    enabled={typeof window === 'undefined' || localStorage.getItem('kitest_new_year_mode') !== 'false'}
                   >
+                  <div
+                    className={`kitest-rainbow-composer ${
+                      messages.some((m) => m.role === 'user') || isStreaming ? 'is-quiet' : ''
+                    }`}
+                  >
+                    <div
+                      className={`rounded-[0.98rem] px-3 py-2 flex items-end gap-2 ${
+                        isDark ? 'bg-slate-950 text-white' : 'bg-white text-slate-900'
+                      }`}
+                    >
                     <label
                       className="p-2 rounded-xl text-slate-400 hover:text-[#4f5bff] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
                       title="Rasm yoki hujjat biriktirish"
@@ -3223,6 +3318,15 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                       className="flex-1 py-2 bg-transparent text-sm focus:outline-none resize-none max-h-[140px] leading-relaxed"
                     />
 
+                    <button
+                      type="button"
+                      onClick={() => setVoiceModalOpen(true)}
+                      className="w-10 h-10 rounded-full bg-slate-950 dark:bg-white text-white dark:text-slate-950 hover:opacity-90 flex items-center justify-center shrink-0 cursor-pointer transition-opacity"
+                      title="Jonli ovozli suhbat oynasini oçiş"
+                    >
+                      <AudioLines className="w-4 h-4" />
+                    </button>
+
                     {isStreaming ? (
                       <button
                         type="button"
@@ -3242,7 +3346,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                         <Send className="w-4 h-4" />
                       </button>
                     )}
+                    </div>
                   </div>
+                  </WinterFrostComposer>
                 </div>
               </div>
             </section>
@@ -3423,12 +3529,21 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                   )}
                   {publishResult && (
                     <div className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-mono truncate">{publishResult.brandUrl}</span>
+                      <a
+                        href={publishResult.liveUrl || publishResult.brandUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-mono underline truncate text-[#4f5bff] dark:text-sky-300"
+                      >
+                        {publishResult.brandUrl}
+                      </a>
                       <div className="flex gap-1.5">
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard?.writeText(`${window.location.origin}${publishResult.prettyPath}`);
+                            navigator.clipboard?.writeText(
+                              publishResult.brandUrl || `${window.location.origin}${publishResult.prettyPath}`
+                            );
                             setCopiedSlugUrl(true);
                             setTimeout(() => setCopiedSlugUrl(false), 1800);
                           }}
@@ -3436,13 +3551,21 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                         >
                           {copiedSlugUrl ? 'Nusxalandi' : 'Havola'}
                         </button>
+                        <a
+                          href={publishResult.liveUrl || `/live/${encodeURIComponent(publishResult.slug)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold"
+                        >
+                          Live Sayt
+                        </a>
                         {onOpenPublishedApp && (
                           <button
                             type="button"
                             onClick={() => onOpenPublishedApp(publishResult.slug)}
                             className="px-2 py-1 rounded bg-[#4f5bff] text-white font-semibold cursor-pointer"
                           >
-                            Ochish
+                            Oçiş
                           </button>
                         )}
                       </div>
@@ -3715,7 +3838,9 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                 {inspectorTab === 'project_settings' && (
                   <div className={`flex-1 rounded-xl border p-4 space-y-4 ${cardBg}`}>
                     <div className="space-y-2">
-                      <div className="text-xs font-bold">Nashr manzili (kitest.ai.studio/nomi/)</div>
+                      <div className="text-xs font-bold">
+                        Naşr manzili ({typeof window !== 'undefined' ? `${window.location.origin}/app/nomi/` : '/app/nomi/'})
+                      </div>
                       <div className="flex gap-2">
                         <input
                           type="text"
@@ -3990,13 +4115,20 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
 
                 {showcaseApps.length > 0 && (
                   <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
-                    <h3 className="text-sm font-bold">Nashr qilingan ilovalar ({showcaseApps.length})</h3>
+                    <h3 className="text-sm font-bold">Naşr qilingan ilovalar ({showcaseApps.length})</h3>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      {showcaseApps.map((app) => (
+                      {showcaseApps.map((app) => {
+                        const liveHref = `${typeof window !== 'undefined' ? window.location.origin : ''}/app/${encodeURIComponent(app.slug)}/`;
+                        return (
                         <div key={app.slug} className={`p-4 rounded-2xl border space-y-2 ${cardBg}`}>
-                          <div className="text-[11px] font-mono text-[#4f5bff]">
-                            kitest.ai.studio/{app.slug}/
-                          </div>
+                          <a
+                            href={`/live/${encodeURIComponent(app.slug)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block text-[11px] font-mono text-[#4f5bff] hover:underline truncate"
+                          >
+                            {liveHref}
+                          </a>
                           <h4 className="text-sm font-extrabold truncate">{app.title}</h4>
                           <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
                             {app.description}
@@ -4008,7 +4140,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                                 onClick={() => onOpenPublishedApp(app.slug)}
                                 className="px-3 py-1.5 rounded-xl bg-[#4f5bff] text-white text-xs font-bold cursor-pointer"
                               >
-                                Ochish
+                                Oçiş
                               </button>
                             )}
                             <button
@@ -4029,7 +4161,8 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
                             </button>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -4340,6 +4473,11 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
           </form>
         </div>
       )}
+      <VoiceAiModal
+        isOpen={voiceModalOpen}
+        onClose={() => setVoiceModalOpen(false)}
+        onVoiceCommand={(spokenText) => handleSendChat(spokenText, { isVoice: true })}
+      />
     </div>
   );
 };

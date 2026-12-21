@@ -559,7 +559,7 @@ QAT'IY ARXITEKTURA VA 16–100 FAYL QOIDASI:
               },
               updatedFiles: {
                 type: Type.ARRAY,
-                description: 'CREATE rejimida 12 dan 50 tagacha fayl (papkalar bilan: styles/, src/config/, src/world/, src/entities/, src/audio/, src/state/, src/components/, src/main.js, index.html, README.md)',
+                description: 'CREATE rejimida 16 dan 100 tagacha fayl (istalgan so‘ralgan dasturlash tilida: Web/3D uchun index.html + styles/ + src/*; Python/C++/Java/Kotlin/Go/Rust/SQL uchun haqiqiy modullar va tests/)',
                 items: {
                   type: Type.OBJECT,
                   properties: {
@@ -642,7 +642,10 @@ QAT'IY ARXITEKTURA VA 16–100 FAYL QOIDASI:
     }
     let finalFiles = Array.from(mergedMap.values());
 
-    if (buildMode === 'create' && finalFiles.length > 0 && finalFiles.length < 12 && !clientAborted) {
+    if (buildMode === 'create' && finalFiles.length > 0 && finalFiles.length < 16 && !clientAborted) {
+      const isNativeCode =
+        ['code', 'backend', 'cli', 'data'].includes(projectType) ||
+        /\b(python|c\+\+|cpp|java|kotlin|csharp|c#|go|golang|rust|php|sql)\b/i.test(prompt);
       try {
         const expOut = await resilientGenerateContent(ai, {
           models: candidates,
@@ -652,7 +655,11 @@ QAT'IY ARXITEKTURA VA 16–100 FAYL QOIDASI:
               role: 'user',
               parts: [
                 {
-                  text: `Ushbu "${parsedResult.title || prompt.slice(0, 50)}" loyihasida hozir faqat ${finalFiles.length} ta fayl bor. Uni haqiqiy senior arxitekturaga ajratib 14–36 TA (50 tagacha ruxsat) ALOHIDA FAYL VA PAPKA (styles/tokens.css, styles/layout.css, styles/components.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/ecosystem.js, src/state/store.js, src/components/Navbar.js, src/components/Workspace.js, src/components/DetailModal.js, src/main.js, index.html, README.md) ko'rinishida TO'LIQ qaytar. Kodni qisqartirma!\n\nMAVJUD FAYLLAR:\n${finalFiles
+                  text: `Ushbu "${parsedResult.title || prompt.slice(0, 50)}" loyihasida hozir faqat ${finalFiles.length} ta fayl bor. Uni haqiqiy senior arxitekturaga ajratib 16 dan 100 TAGACHA ALOHIDA MODULLI FAYL VA PAPKALAR (${
+                    isNativeCode
+                      ? "so'ralgan dasturlash tilining o'z konfiguratsiyasi, src/config/, src/models/, src/services/, src/engine/, src/utils/, src/main.*, tests/ va README.md"
+                      : 'styles/tokens.css, styles/layout.css, styles/components.css, src/config/constants.js, src/utils/helpers.js, src/audio/soundEngine.js, src/world/environment.js, src/entities/ecosystem.js, src/state/store.js, src/components/*.js, src/main.js, tests/*.test.js, index.html, README.md'
+                  }) ko'rinishida TO'LIQ qaytar. Kodni qisqartirma!\n\nMAVJUD FAYLLAR:\n${finalFiles
                     .map((f) => `--- ${f.path} ---\n${f.content.slice(0, 6000)}`)
                     .join('\n\n')}`,
                 },
@@ -850,12 +857,18 @@ QAT'IY ARXITEKTURA VA 16–100 FAYL QOIDASI:
       console.warn('[AI Studio Publish] SQL sync error:', err);
     }
 
+    const reqOrigin =
+      (process.env.APP_URL ? process.env.APP_URL.replace(/\/+$/, '') : '') ||
+      `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+    const encodedSlug = encodeURIComponent(finalSlug);
+
     return res.status(201).json({
       success: true,
       slug: finalSlug,
-      brandUrl: `https://kitest.ai.studio/${finalSlug}/`,
-      livePath: `/?app=${encodeURIComponent(finalSlug)}`,
-      prettyPath: `/app/${encodeURIComponent(finalSlug)}/`,
+      brandUrl: `${reqOrigin}/app/${encodedSlug}/`,
+      liveUrl: `${reqOrigin}/live/${encodedSlug}`,
+      livePath: `/live/${encodedSlug}`,
+      prettyPath: `/app/${encodedSlug}/`,
     });
   });
 

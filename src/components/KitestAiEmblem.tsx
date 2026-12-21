@@ -1,5 +1,30 @@
-import React, { useId } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { motion } from 'motion/react';
+
+export const KITESTAI_SANTA_HAT_LOGO_URL =
+  '/assets/aistudio/photo_2026-12-18_21-55-19_7c8fc8f7.jpg';
+
+export function useGlobalNewYearMode(): boolean {
+  const [active, setActive] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kitest_new_year_mode') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    const sync = () => {
+      try {
+        setActive(localStorage.getItem('kitest_new_year_mode') !== 'false');
+      } catch {}
+    };
+    window.addEventListener('kitest:newyear-change', sync);
+    return () => window.removeEventListener('kitest:newyear-change', sync);
+  }, []);
+
+  return active;
+}
 
 const KITESTAI_GOLD_RIBBON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" width="240" height="160" fill="none">
   <defs>
@@ -42,10 +67,35 @@ const RIGHT_RIBBON_PATH =
 export const KitestAiEmblemMark: React.FC<{
   size?: number;
   className?: string;
-}> = ({ size = 24, className = '' }) => {
+  forceSantaHat?: boolean;
+}> = ({ size = 24, className = '', forceSantaHat }) => {
   const reactUid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const mainGradId = `kaiMain_${reactUid}`;
   const specGradId = `kaiSpec_${reactUid}`;
+  const globalNewYear = useGlobalNewYearMode();
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const showSantaHatPhoto =
+    !imgFailed && (typeof forceSantaHat === 'boolean' ? forceSantaHat : globalNewYear);
+
+  if (showSantaHatPhoto) {
+    const dim = Math.max(20, Math.round(size * 1.18));
+    return (
+      <span
+        style={{ width: dim, height: dim }}
+        className={`inline-flex items-center justify-center rounded-full bg-white overflow-hidden shrink-0 select-none shadow-[0_2px_8px_rgba(245,158,11,0.22)] ${className}`}
+      >
+        <img
+          src={KITESTAI_SANTA_HAT_LOGO_URL}
+          alt="KITESTAI"
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-contain scale-105 mix-blend-multiply"
+        />
+      </span>
+    );
+  }
+
   const height = Math.round((size * 160) / 240);
 
   return (
@@ -74,7 +124,6 @@ export const KitestAiEmblemMark: React.FC<{
         </linearGradient>
       </defs>
       <g strokeLinecap="round" strokeLinejoin="round">
-        {/* Fallback rich gold base stroke prevents black rendering under any SVG edge case */}
         <path d={LEFT_RIBBON_PATH} stroke="#EAB308" strokeWidth="22" />
         <path d={LEFT_RIBBON_PATH} stroke={`url(#${mainGradId})`} strokeWidth="22" />
         <path d={LEFT_RIBBON_PATH} stroke={`url(#${specGradId})`} strokeWidth="8" />
@@ -87,10 +136,6 @@ export const KitestAiEmblemMark: React.FC<{
   );
 };
 
-/**
- * Animated metallic gold twin-loop ribbon that draws itself smoothly and floats into view
- * during page loads, loading indicators, and section transitions.
- */
 export const KitestAnimatedRibbonEmblem: React.FC<{
   size?: number;
   loop?: boolean;
@@ -99,6 +144,44 @@ export const KitestAnimatedRibbonEmblem: React.FC<{
   const reactUid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const mainGradId = `kaiAnimMain_${reactUid}`;
   const specGradId = `kaiAnimSpec_${reactUid}`;
+  const globalNewYear = useGlobalNewYearMode();
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (globalNewYear && !imgFailed) {
+    return (
+      <motion.div
+        initial={{ scale: 0.72, opacity: 0, rotate: -6 }}
+        animate={{
+          scale: loop ? [0.96, 1.05, 0.96] : 1,
+          opacity: 1,
+          rotate: loop ? [-2.5, 2.5, -2.5] : 0,
+          y: loop ? [-4, 4, -4] : 0,
+        }}
+        transition={{
+          scale: { duration: loop ? 2.2 : 0.45, repeat: loop ? Infinity : 0, ease: 'easeInOut' },
+          rotate: { duration: loop ? 2.8 : 0.45, repeat: loop ? Infinity : 0, ease: 'easeInOut' },
+          y: { duration: loop ? 2.4 : 0.45, repeat: loop ? Infinity : 0, ease: 'easeInOut' },
+          opacity: { duration: 0.35 },
+        }}
+        className={`relative inline-flex items-center justify-center select-none ${className}`}
+      >
+        <div className="absolute -inset-2 rounded-full bg-gradient-to-tr from-rose-400/35 via-amber-300/45 to-sky-400/30 blur-lg pointer-events-none" />
+        <div
+          style={{ width: size, height: size }}
+          className="relative rounded-full bg-white overflow-hidden flex items-center justify-center shadow-[0_8px_24px_rgba(217,119,6,0.28)]"
+        >
+          <img
+            src={KITESTAI_SANTA_HAT_LOGO_URL}
+            alt="KITESTAI"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-contain scale-105 mix-blend-multiply"
+          />
+        </div>
+      </motion.div>
+    );
+  }
+
   const height = Math.round((size * 160) / 240);
 
   return (
@@ -234,12 +317,13 @@ export const KitestAiAvatar: React.FC<{
   surface = 'auto',
   className = '',
 }) => {
+  const globalNewYear = useGlobalNewYearMode();
   const sizeMap: Record<'xs' | 'sm' | 'md' | 'lg' | 'xl', { box: string; icon: number }> = {
-    xs: { box: 'w-5 h-5', icon: 15 },
-    sm: { box: 'w-7 h-7', icon: 20 },
-    md: { box: 'w-9 h-9', icon: 26 },
-    lg: { box: 'w-11 h-11', icon: 32 },
-    xl: { box: 'w-14 h-14', icon: 42 },
+    xs: { box: 'w-6 h-6', icon: 16 },
+    sm: { box: 'w-7 h-7', icon: 21 },
+    md: { box: 'w-9 h-9', icon: 27 },
+    lg: { box: 'w-11 h-11', icon: 34 },
+    xl: { box: 'w-14 h-14', icon: 44 },
   };
   const { box, icon } = sizeMap[size];
 
@@ -252,16 +336,17 @@ export const KitestAiAvatar: React.FC<{
   }
 
   const shapeCls = variant === 'circle' ? 'rounded-full' : 'rounded-xl';
-  const surfaceCls =
-    surface === 'light'
-      ? 'bg-white border border-amber-300/90 shadow-[0_2px_10px_rgba(245,158,11,0.16)]'
-      : surface === 'dark'
-      ? 'bg-slate-900 border border-amber-400/60 shadow-[0_0_16px_rgba(250,204,21,0.22)]'
-      : 'bg-white dark:bg-slate-800/95 border border-amber-300/85 dark:border-amber-400/50 shadow-[0_2px_10px_rgba(245,158,11,0.14)]';
+  const surfaceCls = globalNewYear
+    ? 'bg-white border border-amber-300/90 shadow-[0_2px_12px_rgba(245,158,11,0.25)]'
+    : surface === 'light'
+    ? 'bg-white border border-amber-300/90 shadow-[0_2px_10px_rgba(245,158,11,0.16)]'
+    : surface === 'dark'
+    ? 'bg-slate-900 border border-amber-400/60 shadow-[0_0_16px_rgba(250,204,21,0.22)]'
+    : 'bg-white dark:bg-slate-800/95 border border-amber-300/85 dark:border-amber-400/50 shadow-[0_2px_10px_rgba(245,158,11,0.14)]';
 
   return (
     <span
-      className={`inline-flex items-center justify-center shrink-0 select-none ${box} ${shapeCls} ${surfaceCls} ${className}`}
+      className={`inline-flex items-center justify-center shrink-0 select-none overflow-hidden ${box} ${shapeCls} ${surfaceCls} ${className}`}
     >
       <KitestAiEmblemMark size={icon} />
     </span>

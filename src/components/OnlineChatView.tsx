@@ -343,8 +343,9 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
         };
 
         ws.onclose = () => {
+          if (wsRef.current === ws) wsRef.current = null;
           if (isMounted) {
-            reconnectTimer = setTimeout(connectWs, 2500);
+            reconnectTimer = setTimeout(connectWs, 1000);
           }
         };
       } catch {}
@@ -352,8 +353,30 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
 
     connectWs();
 
+    // Safety fallback sync (<1.5s) ONLY when WebSocket is disconnected
+    const fallbackInterval = setInterval(async () => {
+      if (!isMounted || wsRef.current?.readyState === WebSocket.OPEN) return;
+      try {
+        const res = await fetch('/api/chat/messages');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.messages)) {
+          setMessages((prev) => {
+            const map = new Map<string, ChatMessage>();
+            for (const m of prev) if (m?.id) map.set(m.id, m);
+            for (const m of data.messages) if (m?.id) map.set(m.id, m);
+            return Array.from(map.values()).slice(-500);
+          });
+        }
+        if (Array.isArray(data.onlineUsers)) {
+          setOnlineUsers(data.onlineUsers);
+        }
+      } catch {}
+    }, 1500);
+
     return () => {
       isMounted = false;
+      clearInterval(fallbackInterval);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current) {
         wsRef.current.close();
@@ -1350,6 +1373,63 @@ export const OnlineChatView: React.FC<OnlineChatViewProps> = ({
                             className="h-8 w-full max-w-[260px]"
                           />
                         </div>
+                      )}
+
+                      {/* Attached Video */}
+                      {msg.videoUrl && (
+                        <div className="mb-2 rounded-xl overflow-hidden border border-slate-700/80 max-w-sm bg-black">
+                          <video
+                            src={msg.videoUrl}
+                            controls
+                            playsInline
+                            className="w-full max-h-72 object-contain"
+                          />
+                        </div>
+                      )}
+
+                      {/* Animated Sticker */}
+                      {msg.stickerEmoji && (
+                        <div className="mb-1.5 inline-flex flex-col items-center">
+                          <motion.span
+                            className="text-6xl leading-none select-none"
+                            animate={{ scale: [1, 1.12, 1], rotate: [-4, 4, -4] }}
+                            transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
+                          >
+                            {msg.stickerEmoji}
+                          </motion.span>
+                          {msg.stickerLabel && (
+                            <span className="mt-1 text-[10px] font-bold text-sky-300/90">
+                              {msg.stickerLabel}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* GIF Card */}
+                      {(msg.gifUrl || msg.gifLabel) && (
+                        <div className="mb-2 rounded-xl overflow-hidden border border-sky-500/40 max-w-xs bg-gradient-to-br from-indigo-900 via-sky-900 to-slate-950 px-3 py-2">
+                          {msg.gifUrl ? (
+                            <img src={msg.gifUrl} alt={msg.gifLabel || 'GIF'} className="w-full max-h-56 object-cover rounded-lg" />
+                          ) : (
+                            <div className="flex items-center gap-2 text-xs font-bold text-sky-100">
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/30 text-[10px]">GIF</span>
+                              <span>{msg.gifLabel}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* File Attachment */}
+                      {msg.fileUrl && (
+                        <a
+                          href={msg.fileUrl}
+                          download={msg.fileName || 'fayl'}
+                          className="mb-2 flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/85 border border-sky-500/35 hover:border-sky-400 text-xs text-sky-100 max-w-xs"
+                        >
+                          <span className="text-base">📎</span>
+                          <span className="truncate font-semibold">{msg.fileName || 'Fayl yuklash'}</span>
+                          {msg.fileSize && <span className="text-[10px] text-slate-400 shrink-0">{msg.fileSize}</span>}
+                        </a>
                       )}
 
                       {/* Message Text */}

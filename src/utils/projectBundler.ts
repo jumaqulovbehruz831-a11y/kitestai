@@ -91,13 +91,15 @@ function hasEsModuleSyntax(code: string): boolean {
 }
 
 function stripBasicTypeScriptTypes(code: string, filePath: string): string {
-  if (!filePath.toLowerCase().endsWith('.ts')) return code;
+  if (!filePath.toLowerCase().endsWith('.ts') && !filePath.toLowerCase().endsWith('.tsx')) {
+    return code;
+  }
   return code
-    .replace(/(^|\n)\s*import\s+type\s+[\s\S]*?from\s+['"][^'"]+['"]\s*;?/g, '$1')
+    .replace(/(^|\n)\s*import\s+type\s+[^\n;]*from\s+['"][^'"]+['"]\s*;?/g, '$1')
     .replace(/(^|\n)\s*export\s+(?:interface|type)\s+\w+[\s\S]*?(?:\n\}|;)/g, '$1')
-    .replace(/(^|\n)\s*(?:interface|type)\s+\w+\s*(?:=\s*[\s\S]*?;|\{[\s\S]*?\n\})/g, '$1')
+    .replace(/(^|\n)\s*(?:interface|type)\s+\w+\s*(?:=\s*[^\n;]*;|\{[\s\S]*?\n\})/g, '$1')
     .replace(/\b(private|public|protected|readonly)\s+/g, '')
-    .replace(/\s+as\s+[A-Za-z_$][\w$.<>[\]|&\s]*/g, '');
+    .replace(/:\s*(?:string|number|boolean|any|unknown|void|never|object)\b(?=[,)=;\n])/g, '');
 }
 
 function rewriteLocalEsImports(
@@ -109,14 +111,19 @@ function rewriteLocalEsImports(
     if (!spec.startsWith('./') && !spec.startsWith('../') && !spec.startsWith('/')) {
       return null;
     }
-    const resolved = resolveRelativePath(filePath, spec);
+    const resolved = spec.startsWith('/')
+      ? normalizePath(spec)
+      : resolveRelativePath(filePath, spec);
     const candidates = [
       resolved,
       `${resolved}.js`,
       `${resolved}.mjs`,
       `${resolved}.ts`,
+      `${resolved}.jsx`,
+      `${resolved}.tsx`,
       `${resolved}.json`,
       `${resolved}/index.js`,
+      `${resolved}/index.mjs`,
       `${resolved}/index.ts`,
     ];
     for (const c of candidates) {
@@ -129,9 +136,9 @@ function rewriteLocalEsImports(
 
   let out = stripBasicTypeScriptTypes(code, filePath);
 
-  // Rewrite `import ... from '...'` and `export ... from '...'`
+  // 1. Rewrite `import ... from '...'` and `export ... from '...'` on the same statement without crossing semicolons
   out = out.replace(
-    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])([^'"]+)\2/g,
+    /((?:import|export)\s+(?:type\s+)?(?:\*\s*(?:as\s+[A-Za-z_$][\w$]*)?|\{[^}]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*))?)\s+from\s+)(['"])([^'"]+)\2/g,
     (full, prefix, quote, spec) => {
       const mapped = resolveLocal(spec);
       if (mapped) return `${prefix}${quote}${mapped}${quote}`;
@@ -139,12 +146,25 @@ function rewriteLocalEsImports(
     }
   );
 
-  // Rewrite dynamic `import('...')`
-  out = out.replace(/(import\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g, (full, p1, quote, spec, p2) => {
-    const mapped = resolveLocal(spec);
-    if (mapped) return `${p1}${quote}${mapped}${quote}${p2}`;
-    return full;
-  });
+  // 2. Rewrite side-effect `import './foo.js'` cleanly
+  out = out.replace(
+    /((?:^|[;\n])\s*import\s+)(['"])([^'"]+)\2/gm,
+    (full, prefix, quote, spec) => {
+      const mapped = resolveLocal(spec);
+      if (mapped) return `${prefix}${quote}${mapped}${quote}`;
+      return full;
+    }
+  );
+
+  // 3. Rewrite dynamic `import('./foo.js')`
+  out = out.replace(
+    /(import\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g,
+    (full, p1, quote, spec, p2) => {
+      const mapped = resolveLocal(spec);
+      if (mapped) return `${p1}${quote}${mapped}${quote}${p2}`;
+      return full;
+    }
+  );
 
   return out;
 }
@@ -264,6 +284,42 @@ export function detectPrimaryLanguageAndCommands(
       installCmd: 'psql "$DATABASE_URL" -f schema.sql',
       runCmd: 'psql "$DATABASE_URL" -f queries/main.sql',
       testCmd: 'psql "$DATABASE_URL" -f tests/verify.sql',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.cs') || p.endsWith('.csproj')) || hint.includes('csharp') || hint.includes('c#')) {
+    return {
+      languageId: 'csharp',
+      languageLabel: 'C# / .NET',
+      installCmd: 'dotnet restore',
+      runCmd: 'dotnet run',
+      testCmd: 'dotnet test',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.swift')) || hint.includes('swift')) {
+    return {
+      languageId: 'swift',
+      languageLabel: 'Swift / SPM',
+      installCmd: 'swift package resolve',
+      runCmd: 'swift run',
+      testCmd: 'swift test',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.rb') || p === 'gemfile') || hint.includes('ruby')) {
+    return {
+      languageId: 'ruby',
+      languageLabel: 'Ruby',
+      installCmd: 'bundle install',
+      runCmd: 'ruby src/main.rb',
+      testCmd: 'bundle exec rspec',
+    };
+  }
+  if (paths.some((p) => p.endsWith('.dart') || p === 'pubspec.yaml') || hint.includes('dart') || hint.includes('flutter')) {
+    return {
+      languageId: 'dart',
+      languageLabel: 'Dart / Flutter',
+      installCmd: 'dart pub get',
+      runCmd: 'dart run bin/main.dart',
+      testCmd: 'dart test',
     };
   }
   if (paths.some((p) => p.endsWith('.ts') || p.endsWith('.tsx') || p === 'package.json')) {
@@ -442,17 +498,57 @@ export function bundleProjectFilesToHtml(
           mergedImportMap[`@kitest/${jsf.path}`] = `data:text/javascript;charset=utf-8,${encodeURIComponent(rewritten)}`;
         }
 
+        // Rewrite any local ES imports inside inline <script type="module"> blocks in index.html
+        let htmlAlreadyImportsEntry = false;
+        html = html.replace(
+          /<script\b([^>]*)type=["']module["']([^>]*)>([\s\S]*?)<\/script>/gi,
+          (full, a1, a2, body) => {
+            if (!body || !String(body).trim()) return full;
+            const rewrittenInline = rewriteLocalEsImports(String(body), 'index.html', allModulePaths);
+            if (rewrittenInline.includes('@kitest/')) {
+              htmlAlreadyImportsEntry = true;
+            }
+            return `<script${a1}type="module"${a2}>${rewrittenInline}</script>`;
+          }
+        );
+
+        const lastHtmlScriptPath =
+          htmlScriptOrder.length > 0 ? htmlScriptOrder[htmlScriptOrder.length - 1] : '';
         const entryFile =
-          orderedJsFiles.find((f) => f.isEntry) ||
-          orderedJsFiles.find((f) => /(^|\/)(main|app|index|bootstrap)\.(js|mjs|ts)$/i.test(f.path)) ||
+          (lastHtmlScriptPath && orderedJsFiles.find((f) => f.path === lastHtmlScriptPath)) ||
+          orderedJsFiles.find((f) =>
+            /(^|\/)(main|app|index|bootstrap|game|world|engine)\.(js|mjs|ts)$/i.test(f.path)
+          ) ||
+          orderedJsFiles.find(
+            (f) => f.isEntry && !/(config|constant|token|util|math|helper|type|preset)/i.test(f.path)
+          ) ||
           orderedJsFiles[orderedJsFiles.length - 1];
 
         importMapBlock = `<script type="importmap">\n${JSON.stringify({ imports: mergedImportMap }, null, 2).replace(/<\//g, '<\\/')}\n</script>`;
 
-        jsBlock = `${virtualFilesBootstrap ? `<script>\n${virtualFilesBootstrap}\n</script>\n` : ''}<script type="module">
-import * as __KITEST_ENTRY__ from ${JSON.stringify(`@kitest/${entryFile.path}`)};
-window.__KITEST_ENTRY__ = __KITEST_ENTRY__;
+        const entryRunner = htmlAlreadyImportsEntry
+          ? ''
+          : `<script type="module">
+import(${JSON.stringify(`@kitest/${entryFile.path}`)})
+  .then((mod) => {
+    window.__KITEST_ENTRY__ = mod;
+    try { window.dispatchEvent(new Event('resize')); } catch {}
+  })
+  .catch((err) => {
+    console.error('[KITEST Bundle Entry Error]', err);
+    try { window.parent.postMessage({ source: 'kitest-ai-preview', type: 'runtime_error', payload: String(err?.message || err) }, '*'); } catch {}
+    var banner = document.getElementById('__kitest_bundle_err__');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = '__kitest_bundle_err__';
+      banner.style.cssText = 'position:fixed;bottom:14px;left:14px;right:14px;z-index:99999;background:rgba(127,29,29,0.94);color:#fef2f2;padding:12px 14px;border-radius:10px;font:12px/1.4 monospace;border:1px solid rgba(248,113,113,0.45);';
+      document.body.appendChild(banner);
+    }
+    banner.textContent = 'Preview Runtime Error (' + ${JSON.stringify(entryFile.path)} + '): ' + (err && err.message ? err.message : String(err));
+  });
 </script>`;
+
+        jsBlock = `${virtualFilesBootstrap ? `<script>\n${virtualFilesBootstrap}\n</script>\n` : ''}${entryRunner}`;
       } else {
         const combinedJs = orderedJsFiles
           .map((f) => `/* === ${f.path} === */\n${stripBasicTypeScriptTypes(f.content, f.path)}`)
@@ -466,8 +562,14 @@ window.__KITEST_ENTRY__ = __KITEST_ENTRY__;
       }
     }
 
+    // Ensure non-zero full-viewport baseline so <canvas> scenes never render 0x0 or pitch-black unstyled container
+    const canvasViewportReset =
+      /<canvas/i.test(html) || /three/i.test(html)
+        ? `<style data-kitest-viewport-reset>html, body { width: 100%; height: 100%; margin: 0; padding: 0; background: #0f172a; overflow: hidden; } canvas { display: block; width: 100%; height: 100%; }</style>`
+        : '';
+
     // Inject bridge + importmap at top of <head> BEFORE any module scripts run
-    const headPrefix = [bridgeScript, importMapBlock].filter(Boolean).join('\n');
+    const headPrefix = [bridgeScript, importMapBlock, canvasViewportReset].filter(Boolean).join('\n');
     if (headPrefix) {
       if (/<head[^>]*>/i.test(html)) {
         html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${headPrefix}`);

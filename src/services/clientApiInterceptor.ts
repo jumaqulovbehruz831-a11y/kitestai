@@ -9,10 +9,13 @@ const QUIZ_ROOMS_STORAGE_KEY = 'kitest_quiz_rooms_v2';
  */
 export function isStaticOrGitHubEnvironment(): boolean {
   if (typeof window === 'undefined') return false;
-  const host = window.location.hostname;
-  const isAiStudioBackend =
-    host.includes('run.app') || host === 'localhost' || host === '127.0.0.1';
-  return !isAiStudioBackend;
+  if (window.location.protocol === 'file:') return true;
+  const host = window.location.hostname.toLowerCase();
+  const isKnownStaticOnlyHost =
+    host.endsWith('.github.io') ||
+    host.endsWith('.pages.dev') ||
+    host === 'sites.google.com';
+  return isKnownStaticOnlyHost;
 }
 
 // In-memory & localStorage state cache
@@ -1277,11 +1280,12 @@ export function initClientApiInterceptor() {
       // Always try the real backend Express server first
       try {
         const serverResp = await originalFetch(input, init);
-        // If the server responded (including 200, 400, 401, 403, etc.), return real server response
-        if (serverResp.status !== 404) {
+        const contentType = (serverResp.headers.get('content-type') || '').toLowerCase();
+        // Return any real server response (including JSON 404s like "user not found")
+        if (serverResp.status !== 404 || contentType.includes('application/json')) {
           return serverResp;
         }
-      } catch (networkErr) {
+      } catch {
         // Only if network request failed (offline / static build without backend)
       }
 

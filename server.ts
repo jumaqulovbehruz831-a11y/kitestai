@@ -2,6 +2,8 @@ import express from "express";
 import http from "http";
 import path from "path";
 import fs from "fs";
+import os from "os";
+import { execFile } from "child_process";
 import { createServer as createViteServer } from "vite";
 import { WebSocketServer, WebSocket } from "ws";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -56,6 +58,9 @@ import {
   loadPlatformSnapshotFromSql,
   setClaimedAdminPasscodeHash,
   isAdminBootstrapRequired,
+  signUserSessionToken,
+  verifyUserSessionToken,
+  setPersistedSigningSecret,
   StoredTwoFactorState,
 } from "./src/services/securityService.ts";
 import { createAiStudioRouter } from "./src/routes/aiStudioRouter.ts";
@@ -64,6 +69,7 @@ import {
   deleteKitestgramMessageFromSql,
   deletePlatformTestFromSql,
   deleteSqlUserByUid,
+  deleteSqlUserByUidOrEmail,
   deleteVideoCourseFromSql,
   getStorageAndDbOverview,
   getSystemSetting,
@@ -71,6 +77,7 @@ import {
   loadAllPlatformSubmissionsFromSql,
   loadAllPlatformTestsFromSql,
   loadAllUserSnapshotsFromSql,
+  loadAllUserSnapshotsFromSqlResult,
   loadAllVideoCoursesFromSql,
   loadRecentKitestgramMessagesFromSql,
   loadRecentPlatformNotificationsFromSql,
@@ -132,6 +139,27 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+// Audio transcription and TTS require v1beta (SDK 3.0+ defaults to v1).
+let cachedAudioAiKey = "";
+let cachedAudioAiClient: GoogleGenAI | null = null;
+function getAudioGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  if (!cachedAudioAiClient || cachedAudioAiKey !== apiKey) {
+    cachedAudioAiKey = apiKey;
+    cachedAudioAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return cachedAudioAiClient;
 }
 
 // Resilient Gemini caller with retry/backoff, per-model config adaptation, and multi-model fallback
@@ -323,6 +351,7 @@ export interface StoredUser {
     createdAt: string;
   }[];
   createdAt: string;
+  updatedAt?: string;
   isBanned?: boolean;
   codingScore?: number;
   solvedCodingCount?: number;
@@ -509,6 +538,16 @@ export interface StoredChatMessage {
   text: string;
   imageUrl?: string;
   audioDataUrl?: string;
+  videoUrl?: string;
+  gifUrl?: string;
+  gifLabel?: string;
+  stickerEmoji?: string;
+  stickerLabel?: string;
+  stickerAnim?: string;
+  fileUrl?: string;
+  fileName?: string;
+  fileSize?: string;
+  voiceDurationSec?: number;
   isPinned?: boolean;
   aiMood?: "friendly" | "motivator" | "professor" | "cyber";
   replyTo?: {
@@ -796,7 +835,7 @@ function getDefaultMediaItems(): StoredMediaItem[] {
       id: "media_banner_1",
       title: "Respublika Olimpiada Bosh Banneri",
       type: "image",
-      url: "/public/assets/aistudio/Document_18_1_d651c584.jpg",
+      url: "/assets/aistudio/Document_18_1_d651c584.jpg",
       category: "banner",
       description: "CHSB va Fan Olimpiadasi bosh banner rasmi",
       createdAt: new Date().toISOString(),
@@ -805,7 +844,7 @@ function getDefaultMediaItems(): StoredMediaItem[] {
       id: "media_banner_2",
       title: "Interaktiv Quiz & Ta'lim Sxemasi",
       type: "image",
-      url: "/public/assets/aistudio/Document_18_2_0b71b289.jpg",
+      url: "/assets/aistudio/Document_18_2_0b71b289.jpg",
       category: "showcase",
       description: "O'quvchi va ustoz interaktiv aloqa arxitekturasi",
       createdAt: new Date().toISOString(),
@@ -814,7 +853,7 @@ function getDefaultMediaItems(): StoredMediaItem[] {
       id: "media_banner_3",
       title: "Dasturlash Poligoni & IDE Banneri",
       type: "image",
-      url: "/public/assets/aistudio/Document_18_3_2dc70583.jpg",
+      url: "/assets/aistudio/Document_18_3_2dc70583.jpg",
       category: "olympiad",
       description: "Python, C++ va Algoritmlar bo'yicha ko'rgazma",
       createdAt: new Date().toISOString(),
@@ -1426,6 +1465,96 @@ function loadDb() {
   }
 }
 
+let sqlHydrationCompleted = false;
+let sqlHydrationRetryTimer: NodeJS.Timeout | null = null;
+let lastSqlUserSyncAt = 0;
+let sqlUserSyncInFlight: Promise<boolean> | null = null;
+const recentlyDeletedUserKeys = new Map<string, number>();
+
+function markUserRecentlyDeleted(id?: string, email?: string) {
+  const expiresAt = Date.now() + 90_000;
+  if (id) recentlyDeletedUserKeys.set(`id:${String(id).trim()}`, expiresAt);
+  if (email) recentlyDeletedUserKeys.set(`em:${String(email).trim().toLowerCase()}`, expiresAt);
+}
+
+function isUserRecentlyDeleted(id?: string, email?: string): boolean {
+  const now = Date.now();
+  for (const [k, exp] of recentlyDeletedUserKeys.entries()) {
+    if (exp <= now) recentlyDeletedUserKeys.delete(k);
+  }
+  if (id && recentlyDeletedUserKeys.has(`id:${String(id).trim()}`)) return true;
+  if (email && recentlyDeletedUserKeys.has(`em:${String(email).trim().toLowerCase()}`)) return true;
+  return false;
+}
+
+function mergeSingleUserIntoDb(incoming: any): boolean {
+  if (!incoming || !incoming.id || incoming.isIncognito || String(incoming.id).startsWith("incognito_")) {
+    return false;
+  }
+  const incEmail = String(incoming.email || "").trim().toLowerCase();
+  if (isUserRecentlyDeleted(incoming.id, incEmail)) return false;
+
+  const idx = db.users.findIndex(
+    (lu) => lu.id === incoming.id || (incEmail && lu.email.toLowerCase() === incEmail)
+  );
+  if (idx === -1) {
+    db.users.push(incoming);
+    return true;
+  }
+  const cur = db.users[idx];
+  const suTime = new Date((incoming as any).updatedAt || incoming.createdAt || 0).getTime();
+  const curTime = new Date((cur as any).updatedAt || cur.createdAt || 0).getTime();
+  const preferIncoming =
+    suTime > curTime ||
+    (suTime === curTime && (incoming.totalScore || 0) >= (cur.totalScore || 0));
+  const merged = preferIncoming ? { ...cur, ...incoming } : { ...incoming, ...cur };
+  // Keep canonical non-usr_admin uid stable for existing account
+  if (cur.id === "aCJScfpPDoSagiZzL5q16A61nTH2" || incoming.id === "aCJScfpPDoSagiZzL5q16A61nTH2") {
+    merged.id = "aCJScfpPDoSagiZzL5q16A61nTH2";
+  }
+  merged.totalScore = Math.max(cur.totalScore || 0, incoming.totalScore || 0);
+  merged.solvedCount = Math.max(cur.solvedCount || 0, incoming.solvedCount || 0);
+  merged.solvedTestsCount = Math.max(cur.solvedTestsCount || 0, incoming.solvedTestsCount || 0);
+  merged.codingScore = Math.max(cur.codingScore || 0, incoming.codingScore || 0);
+  merged.solvedCodingCount = Math.max(cur.solvedCodingCount || 0, incoming.solvedCodingCount || 0);
+  if (!merged.password) merged.password = cur.password || incoming.password;
+  if (!(merged as any).faceDescriptor) {
+    (merged as any).faceDescriptor = (cur as any).faceDescriptor || (incoming as any).faceDescriptor;
+  }
+  if (!(merged as any).faceDescriptors) {
+    (merged as any).faceDescriptors = (cur as any).faceDescriptors || (incoming as any).faceDescriptors;
+  }
+  db.users[idx] = merged;
+  return preferIncoming;
+}
+
+async function syncUsersFromSqlIfNeeded(force = false): Promise<boolean> {
+  const now = Date.now();
+  if (!force && now - lastSqlUserSyncAt < 10_000) return false;
+  if (sqlUserSyncInFlight) return sqlUserSyncInFlight;
+  sqlUserSyncInFlight = (async () => {
+    try {
+      const res = await loadAllUserSnapshotsFromSqlResult();
+      if (!res.ok) return false;
+      lastSqlUserSyncAt = Date.now();
+      let changed = false;
+      for (const su of res.users) {
+        if (mergeSingleUserIntoDb(su)) changed = true;
+      }
+      if (changed) {
+        recalculateRanksAndRoles();
+      }
+      return changed;
+    } catch (err) {
+      console.warn("[SQL User Sync] warning:", (err as any)?.message || err);
+      return false;
+    } finally {
+      sqlUserSyncInFlight = null;
+    }
+  })();
+  return sqlUserSyncInFlight;
+}
+
 function saveDb(immediateSql = false) {
   try {
     const serialized = JSON.stringify(db, null, 2);
@@ -1433,20 +1562,25 @@ function saveDb(immediateSql = false) {
     fs.writeFileSync(tempPath, serialized, "utf-8");
     fs.renameSync(tempPath, DB_FILE_PATH);
     fs.writeFileSync(DB_BACKUP_PATH, serialized, "utf-8");
-    if (immediateSql) {
-      void flushPlatformSnapshotToSql(serialized);
-    } else {
-      schedulePlatformSnapshotToSql(serialized);
+    // CRITICAL: Never overwrite Cloud SQL snapshot with stale container disk JSON before SQL hydration succeeds!
+    if (sqlHydrationCompleted) {
+      if (immediateSql) {
+        void flushPlatformSnapshotToSql(serialized);
+      } else {
+        schedulePlatformSnapshotToSql(serialized);
+      }
     }
   } catch (err) {
     console.error("Failed to save DB atomically:", err);
     try {
       const serialized = JSON.stringify(db, null, 2);
       fs.writeFileSync(DB_FILE_PATH, serialized, "utf-8");
-      if (immediateSql) {
-        void flushPlatformSnapshotToSql(serialized);
-      } else {
-        schedulePlatformSnapshotToSql(serialized);
+      if (sqlHydrationCompleted) {
+        if (immediateSql) {
+          void flushPlatformSnapshotToSql(serialized);
+        } else {
+          schedulePlatformSnapshotToSql(serialized);
+        }
       }
     } catch (fallbackErr) {
       console.error("Fallback DB save failed:", fallbackErr);
@@ -1454,24 +1588,33 @@ function saveDb(immediateSql = false) {
   }
 }
 
+async function saveDbAsync(): Promise<boolean> {
+  saveDb(false);
+  if (!sqlHydrationCompleted) {
+    return false;
+  }
+  try {
+    const serialized = JSON.stringify(db, null, 2);
+    return await flushPlatformSnapshotToSql(serialized);
+  } catch (err) {
+    console.warn("saveDbAsync SQL flush warning:", err);
+    return false;
+  }
+}
+
 loadDb();
 
 async function hydrateDbFromSqlSnapshotIfNeeded() {
   try {
-    // 1. Load main snapshot and union-merge missing entities so restarts NEVER wipe new records
-    const rawSnapshot = await loadPlatformSnapshotFromSql();
+    // 1. Load main snapshot and merge newer/missing entities so restarts NEVER wipe new records or edits
+    const snapRes = await loadPlatformSnapshotFromSql();
+    const rawSnapshot = snapRes.payload;
     if (rawSnapshot) {
       const parsed = JSON.parse(rawSnapshot);
       if (parsed && typeof parsed === "object") {
         if (Array.isArray(parsed.users)) {
           for (const su of parsed.users) {
-            if (!su || !su.id || su.isIncognito || String(su.id).startsWith("incognito_")) continue;
-            const exists = db.users.some(
-              (lu) => lu.id === su.id || (su.email && lu.email.toLowerCase() === String(su.email).toLowerCase())
-            );
-            if (!exists) {
-              db.users.push(su);
-            }
+            mergeSingleUserIntoDb(su);
           }
         }
         const mergeById = <T extends { id: string }>(localArr: T[], snapArr: T[]) => {
@@ -1497,36 +1640,37 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
     }
 
     // 2. Union-merge dedicated Cloud SQL users (profile_json)
-    const sqlUsers = await loadAllUserSnapshotsFromSql();
-    for (const su of sqlUsers) {
-      const idx = db.users.findIndex(
-        (lu) => lu.id === su.id || (su.email && lu.email.toLowerCase() === String(su.email).toLowerCase())
-      );
-      if (idx === -1) {
-        db.users.push(su);
-      } else {
-        const cur = db.users[idx];
-        const suTime = new Date((su as any).updatedAt || su.createdAt || 0).getTime();
-        const curTime = new Date((cur as any).updatedAt || cur.createdAt || 0).getTime();
-        const preferSql =
-          suTime > curTime ||
-          (suTime === curTime && (su.totalScore || 0) >= (cur.totalScore || 0));
-        const merged = preferSql ? { ...cur, ...su } : { ...su, ...cur };
-        merged.totalScore = Math.max(cur.totalScore || 0, su.totalScore || 0);
-        merged.solvedCount = Math.max(cur.solvedCount || 0, su.solvedCount || 0);
-        merged.solvedTestsCount = Math.max(cur.solvedTestsCount || 0, su.solvedTestsCount || 0);
-        merged.codingScore = Math.max(cur.codingScore || 0, su.codingScore || 0);
-        merged.solvedCodingCount = Math.max(cur.solvedCodingCount || 0, su.solvedCodingCount || 0);
-        if (!merged.password) merged.password = cur.password || su.password;
-        if (!(merged as any).faceDescriptor) {
-          (merged as any).faceDescriptor = (cur as any).faceDescriptor || (su as any).faceDescriptor;
-        }
-        db.users[idx] = merged;
+    const sqlUsersRes = await loadAllUserSnapshotsFromSqlResult();
+    if (sqlUsersRes.ok) {
+      lastSqlUserSyncAt = Date.now();
+      for (const su of sqlUsersRes.users) {
+        mergeSingleUserIntoDb(su);
       }
     }
+
+    // Mark hydration complete ONLY when at least one authoritative SQL read succeeded
+    if (!snapRes.ok && !sqlUsersRes.ok) {
+      console.warn("[Cloud SQL Hydration] SQL unreachable at boot — will retry without overwriting snapshot.");
+      if (!sqlHydrationRetryTimer) {
+        sqlHydrationRetryTimer = setTimeout(() => {
+          sqlHydrationRetryTimer = null;
+          void hydrateDbFromSqlSnapshotIfNeeded();
+        }, 5000);
+      }
+      return;
+    }
+
+    sqlHydrationCompleted = true;
+
+    // Persist any local-only non-incognito users up to Cloud SQL sequentially (avoids collision races)
     for (const lu of db.users) {
       if (!lu.isIncognito && !String(lu.id).startsWith("incognito_")) {
-        void upsertUserSnapshotToSql(lu);
+        const existsInSql = sqlUsersRes.users.some(
+          (su) => su.id === lu.id || (lu.email && String(su.email || "").toLowerCase() === lu.email.toLowerCase())
+        );
+        if (!existsInSql) {
+          await upsertUserSnapshotToSql(lu);
+        }
       }
     }
 
@@ -1653,8 +1797,20 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
       db.notifications = db.notifications.slice(0, 150);
     }
 
+    // Rewrite any legacy /public/assets/ URLs in persisted media items so production dist/ serves them identically
+    if (Array.isArray(db.mediaItems)) {
+      for (const m of db.mediaItems) {
+        if (m && typeof m.url === "string" && m.url.startsWith("/public/assets/")) {
+          m.url = m.url.replace(/^\/public\/assets\//, "/assets/");
+        }
+      }
+    }
+    if (db.securityConfig && typeof db.securityConfig.bannerImageUrl === "string" && db.securityConfig.bannerImageUrl.startsWith("/public/assets/")) {
+      db.securityConfig.bannerImageUrl = db.securityConfig.bannerImageUrl.replace(/^\/public\/assets\//, "/assets/");
+    }
+
     recalculateRanksAndRoles();
-    saveDb(true);
+    await saveDbAsync();
     console.log(
       `[Cloud SQL Hydration] Ready — users=${db.users.length}, tests=${db.tests.length}, subs=${db.submissions.length}, books=${db.books.length}, courses=${db.courses.length}, messages=${db.messages.length}`
     );
@@ -1663,12 +1819,37 @@ async function hydrateDbFromSqlSnapshotIfNeeded() {
     if (claimedSetting?.hash) {
       setClaimedAdminPasscodeHash(claimedSetting.hash);
     }
+    const signingRow = await getSystemSetting<{ secret?: string }>("session_signing_secret", {});
+    if (signingRow?.secret) {
+      setPersistedSigningSecret(signingRow.secret);
+    } else {
+      const freshSecret = crypto.randomBytes(32).toString("hex");
+      setPersistedSigningSecret(freshSecret);
+      void setSystemSetting("session_signing_secret", { secret: freshSecret }, "system");
+    }
     void purgeExpiredTrashRecords();
   } catch (err) {
     console.warn("[Snapshot] Startup Cloud SQL hydration skipped:", (err as any)?.message);
+    if (!sqlHydrationCompleted && !sqlHydrationRetryTimer) {
+      sqlHydrationRetryTimer = setTimeout(() => {
+        sqlHydrationRetryTimer = null;
+        void hydrateDbFromSqlSnapshotIfNeeded();
+      }, 5000);
+    }
   }
 }
-void hydrateDbFromSqlSnapshotIfNeeded();
+const hydrationPromise = hydrateDbFromSqlSnapshotIfNeeded();
+app.use("/api", async (_req, _res, next) => {
+  try {
+    if (!sqlHydrationCompleted) {
+      await Promise.race([
+        hydrationPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+      ]);
+    }
+  } catch {}
+  next();
+});
 
 function resolveOrSyncUser(
   req: express.Request,
@@ -1841,51 +2022,10 @@ function recalculateRanksAndRoles() {
     if (!Array.isArray(u.followingUserIds)) u.followingUserIds = [];
     u.ratingTitle = computeRatingTitle(u.rating);
 
-    // Validate stored faceDescriptor: must be a genuine 128-D face-api.js neural unit vector (L2 norm ~1.0)
+    // Validate stored faceDescriptor: keep valid 64..128-D vectors; only drop clearly corrupt non-numeric arrays
     const desc = (u as any).faceDescriptor;
-    if (Array.isArray(desc)) {
-      if (desc.length !== 128) {
-        delete (u as any).faceDescriptor;
-      } else {
-        let sqSum = 0;
-        for (let i = 0; i < 128; i++) {
-          const val = Number(desc[i]) || 0;
-          sqSum += val * val;
-        }
-        const l2Norm = Math.sqrt(sqSum);
-        // face-api.js 128-D descriptors have L2 norm ~1.0; old pixel fallback descriptors had L2 norm > 4.0
-        if (l2Norm < 0.4 || l2Norm > 2.0) {
-          delete (u as any).faceDescriptor;
-        }
-      }
-    }
-  }
-
-  // Enforce strict 1-Face-Per-Account uniqueness across all stored accounts:
-  // If two accounts accidentally stored the same face earlier, keep only the first account's faceDescriptor
-  const seenFaceOwners: Array<{ id: string; desc: number[] }> = [];
-  for (const u of db.users) {
-    const desc = (u as any).faceDescriptor;
-    if (Array.isArray(desc) && desc.length === 128) {
-      let isDuplicate = false;
-      for (const prev of seenFaceOwners) {
-        let sq = 0;
-        for (let i = 0; i < 128; i++) {
-          const d = desc[i] - prev.desc[i];
-          sq += d * d;
-        }
-        if (Math.sqrt(sq) <= 0.46) {
-          isDuplicate = true;
-          break;
-        }
-      }
-      if (isDuplicate) {
-        delete (u as any).faceDescriptor;
-        u.faceIdEnabled = false;
-        u.faceIdDataUrl = "";
-      } else {
-        seenFaceOwners.push({ id: u.id, desc });
-      }
+    if (Array.isArray(desc) && desc.length < 64) {
+      delete (u as any).faceDescriptor;
     }
   }
 
@@ -2064,13 +2204,24 @@ function getSerializedMajlisState() {
   };
 }
 
+const compactInlineAvatar = (url?: string): string | undefined => {
+  if (!url || typeof url !== "string") return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("data:") && trimmed.length > 4096) return undefined;
+  return trimmed;
+};
+
 function getOnlineUsersList(): ConnectedClientInfo[] {
   const now = Date.now();
   const uniqueMap = new Map<string, ConnectedClientInfo>();
 
   for (const [uid, info] of httpPresenceMap.entries()) {
     if (now - info.lastSeenAt <= 120_000) {
-      uniqueMap.set(uid, info);
+      uniqueMap.set(uid, {
+        ...info,
+        avatarUrl: compactInlineAvatar(info.avatarUrl),
+      });
     } else {
       httpPresenceMap.delete(uid);
     }
@@ -2085,7 +2236,7 @@ function getOnlineUsersList(): ConnectedClientInfo[] {
         ...existing,
         rating: dbUser?.rating ?? existing?.rating ?? 1200,
         totalScore: dbUser?.totalScore ?? existing?.totalScore ?? 0,
-        avatarUrl: dbUser?.avatarUrl || existing?.avatarUrl,
+        avatarUrl: compactInlineAvatar(dbUser?.avatarUrl || existing?.avatarUrl),
         isPremium: Boolean(dbUser?.isPremium || dbUser?.role === "admin" || dbUser?.role === "creator"),
         lastSeenAt: existing?.lastSeenAt || now,
       });
@@ -2102,7 +2253,7 @@ function getOnlineUsersList(): ConnectedClientInfo[] {
         region: u.region || "Toshkent shahri",
         rating: u.rating || 1500,
         totalScore: u.totalScore || 100,
-        avatarUrl: u.avatarUrl,
+        avatarUrl: compactInlineAvatar(u.avatarUrl),
         isPremium: Boolean(u.isPremium || u.role === "admin" || u.role === "creator"),
         lastSeenAt: now - idx * 12000,
         currentTab: idx === 0 ? "home" : idx === 1 ? "problems" : "chat",
@@ -2132,9 +2283,9 @@ function broadcastWs(payload: unknown) {
   }
 }
 
-function dispatchCallSignalToUser(targetUserId: string, signalPayload: Record<string, any>, queueFallback = true) {
+function dispatchCallSignalToUser(targetUserId: string, signalPayload: Record<string, any>, queueFallback = true): boolean {
   const cleanTargetId = String(targetUserId || "").trim();
-  if (!cleanTargetId) return;
+  if (!cleanTargetId) return false;
 
   const serialized = JSON.stringify(signalPayload);
   let deliveredViaWs = false;
@@ -2150,9 +2301,16 @@ function dispatchCallSignalToUser(targetUserId: string, signalPayload: Record<st
     const existing = pendingCallSignals.get(cleanTargetId) || [];
     const now = Date.now();
     const fresh = existing.filter((s) => now - Number(s._ts || 0) <= 35_000);
-    fresh.push({ ...signalPayload, _ts: now });
-    pendingCallSignals.set(cleanTargetId, fresh.slice(-40));
+    const sigKey = `${signalPayload.type}:${signalPayload.callId}:${signalPayload.candidate?.candidate || ""}`;
+    const alreadyQueued = fresh.some(
+      (s) => `${s.type}:${s.callId}:${s.candidate?.candidate || ""}` === sigKey && signalPayload.type !== "call:end"
+    );
+    if (!alreadyQueued) {
+      fresh.push({ ...signalPayload, _ts: now });
+      pendingCallSignals.set(cleanTargetId, fresh.slice(-50));
+    }
   }
+  return deliveredViaWs;
 }
 
 const CALL_SIGNAL_TYPES = new Set([
@@ -2167,11 +2325,14 @@ const CALL_SIGNAL_TYPES = new Set([
 ]);
 
 wss.on("connection", (ws) => {
-  // Send initial state on connect
+  // Send initial compact state on connect (avatars resolved from allUsers on client)
   ws.send(
     JSON.stringify({
       type: "chat:init",
-      messages: db.messages.slice(-300),
+      messages: db.messages.slice(-300).map((m) => ({
+        ...m,
+        senderAvatarUrl: compactInlineAvatar(m.senderAvatarUrl),
+      })),
       onlineUsers: getOnlineUsersList(),
     })
   );
@@ -2245,7 +2406,8 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
-app.get("/api/state", (_req, res) => {
+app.get("/api/state", async (_req, res) => {
+  await syncUsersFromSqlIfNeeded(false);
   recalculateRanksAndRoles();
   const safeUsers = db.users
     .map(sanitizePublicUser)
@@ -2417,7 +2579,7 @@ app.post("/api/call/signal", (req, res) => {
     timestamp: new Date().toISOString(),
   };
 
-  dispatchCallSignalToUser(target.id, payload, true);
+  const deliveredViaWs = dispatchCallSignalToUser(target.id, payload, true);
 
   if (cleanType === "call:ring") {
     createPlatformNotification({
@@ -2429,7 +2591,7 @@ app.post("/api/call/signal", (req, res) => {
     });
   }
 
-  return res.json({ success: true, deliveredTo: target.id, callId: payload.callId });
+  return res.json({ success: true, deliveredTo: target.id, deliveredViaWs, callId: payload.callId });
 });
 
 app.get("/api/call/signals", (req, res) => {
@@ -3860,10 +4022,10 @@ app.post("/api/ai/ask-gemini", async (req, res) => {
     const isCodingPrompt = /\b(kod|code|python|c\+\+|cpp|java|kotlin|javascript|typescript|react|next|node|express|sql|postgres|rust|golang|go|php|c#|csharp|swift|dart|flutter|bash|script|algoritm|dastur|sayt|loyiha|api|backend|frontend|bug|error|debug|refactor|class|function)\b/i.test(cleanPrompt);
     const response = await callGeminiAi(ai, {
       contents,
-      preferredModel: "gemini-4-hydrogen",
-      timeoutMs: isCodingPrompt ? 75_000 : 45_000,
+      preferredModel: isCodingPrompt ? "gemini-helium" : "gemini-3.5-flash-lite",
+      timeoutMs: isCodingPrompt ? 40_000 : 18_000,
       config: {
-        thinkingConfig: { thinkingLevel: isCodingPrompt ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: isCodingPrompt ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL },
         systemInstruction: `Sen O'zbekistondagi zamonaviy sun'iy intellekt ta'lim platformasi va senior dasturchi ustozi — KITESTAI san.
 Foydalanuvchi: ${userName}.
 Platformada ${db.users.length} nafar foydalanuvchi va ${db.tests.length} ta test mavjud.
@@ -3882,6 +4044,163 @@ KOD YOZISH QOIDASI:
     return res.json({ success: true, answer });
   } catch (err: any) {
     console.error("[KITESTAI Ask-Gemini Error]:", err?.message);
+    return res.status(502).json({
+      error: extractReadableGeminiError(err),
+    });
+  }
+});
+
+// ==========================================
+// VOICE AI: AUDIO TRANSCRIPTION & NATURAL TTS
+// ==========================================
+app.post("/api/ai/transcribe", async (req, res) => {
+  const audioAi = getAudioGeminiClient();
+  if (!audioAi) {
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan. Settings > Secrets bo'limida kalitni ulang.",
+    });
+  }
+  const rawBase64 = String(req.body?.audioBase64 || "").trim();
+  const cleanBase64 = rawBase64.includes(",") ? rawBase64.split(",")[1] : rawBase64;
+  const mimeType = String(req.body?.mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const langHint = String(req.body?.language || "auto").trim().toLowerCase();
+
+  if (!cleanBase64 || cleanBase64.length < 64) {
+    return res.status(400).json({ error: "Audio yozuv bo'sh yoki juda qisqa." });
+  }
+  if (cleanBase64.length > 14_000_000) {
+    return res.status(413).json({ error: "Audio fayl hajmi juda katta (maksimum 10 MB)." });
+  }
+
+  const langMap: Record<string, string> = {
+    uz: "Uzbek (Latin script)",
+    ru: "Russian",
+    en: "English",
+    tr: "Turkish",
+    kk: "Kazakh",
+    ky: "Kyrgyz",
+    tg: "Tajik",
+    ar: "Arabic",
+    es: "Spanish",
+    fr: "French",
+    de: "German",
+    ko: "Korean",
+    ja: "Japanese",
+    zh: "Chinese",
+    hi: "Hindi",
+  };
+  const langPrefix = langHint.split("-")[0];
+  const transcribePrompt =
+    !langHint || langHint === "auto" || !langMap[langPrefix]
+      ? "Auto-detect the exact spoken language (could be Uzbek, Russian, English, Turkish, Kazakh, Arabic, Spanish, French, German, Chinese, Korean, Japanese, or any other language). Transcribe the audio accurately in that exact same language and natural script (for Uzbek, use Latin script). Return ONLY the spoken words as plain text with no quotes, labels, or extra commentary."
+      : `Transcribe this spoken audio accurately in ${langMap[langPrefix]}. Return ONLY the spoken words as plain text with no quotes, labels, or extra commentary.`;
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: "gemini-3.5-transcribe",
+      input: [
+        {
+          type: "audio",
+          data: cleanBase64,
+          mime_type: mimeType,
+        },
+        {
+          type: "text",
+          text: transcribePrompt,
+        },
+      ],
+      store: false,
+    });
+    const transcript = String(interaction.output_text || "").trim();
+    return res.json({ success: true, text: transcript });
+  } catch (err: any) {
+    console.warn("[Voice AI Transcribe fallback]:", err?.message || err);
+    try {
+      const ai = getGeminiClient();
+      if (!ai) throw err;
+      const fallbackResp = await callGeminiAi(ai, {
+        preferredModel: "gemini-3.5-flash-lite",
+        timeoutMs: 18_000,
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { inlineData: { data: cleanBase64, mimeType } },
+              { text: transcribePrompt },
+            ],
+          },
+        ],
+      });
+      return res.json({ success: true, text: String(fallbackResp?.text || "").trim() });
+    } catch (fbErr: any) {
+      return res.status(502).json({
+        error: extractReadableGeminiError(fbErr || err),
+      });
+    }
+  }
+});
+
+app.post("/api/ai/tts", async (req, res) => {
+  const audioAi = getAudioGeminiClient();
+  if (!audioAi) {
+    return res.status(503).json({
+      error: "GEMINI_API_KEY sozlanmagan.",
+    });
+  }
+  const rawText = String(req.body?.text || "").trim();
+  if (!rawText) {
+    return res.status(400).json({ error: "O'qish uchun matn bo'sh." });
+  }
+  const isSingMode = Boolean(req.body?.sing);
+  // Clean markdown/code blocks/emojis so TTS speaks natural concise sentences or clean song lyrics
+  const spokenText = rawText
+    .replace(/```[\s\S]*?```/g, " Kod qismi ekranda tayyorlandi. ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[#*_~>]+/g, " ")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, isSingMode ? 480 : 180);
+
+  if (!spokenText) {
+    return res.status(400).json({ error: "O'qish uchun matn topilmadi." });
+  }
+
+  const voice = String(req.body?.voice || (isSingMode ? "Zephyr" : "Kore")).trim();
+  const allowedVoices = ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"];
+  const safeVoice = allowedVoices.includes(voice) ? voice : "Kore";
+
+  const ttsPrompt = isSingMode
+    ? `Sing these lyrics joyfully, warmly, and melodically like a real upbeat song:\n${spokenText}`
+    : spokenText;
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: "gemini-3.8-flash-lite-tts",
+      input: [
+        {
+          type: "text",
+          text: ttsPrompt,
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [{ voice: safeVoice }],
+      },
+      store: false,
+    });
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      return res.status(502).json({ error: "Ovozli javob yaratib bo'lmadi." });
+    }
+    return res.json({
+      success: true,
+      mimeType: audio.mime_type || "audio/wav",
+      audioBase64: audio.data,
+    });
+  } catch (err: any) {
+    console.warn("[Voice AI TTS error]:", err?.message || err);
     return res.status(502).json({
       error: extractReadableGeminiError(err),
     });
@@ -4930,11 +5249,54 @@ app.post("/api/digital-mentor/request-host-permission", (req, res) => {
 // REAL-TIME ONLINE CHAT ENDPOINTS
 // ==========================================
 
+function sanitizeChatMediaUrl(
+  raw: unknown,
+  allowedDataPrefixes: string[],
+  maxLength: number
+): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const val = raw.trim();
+  if (!val || val.length > maxLength) return undefined;
+  const lower = val.toLowerCase();
+  if (lower.startsWith("javascript:") || lower.startsWith("vbscript:")) return undefined;
+  if (lower.startsWith("data:")) {
+    if (!allowedDataPrefixes.some((p) => lower.startsWith(p))) return undefined;
+    return val;
+  }
+  if (lower.startsWith("https://") || lower.startsWith("http://") || (val.startsWith("/") && !val.startsWith("//"))) {
+    return val;
+  }
+  return undefined;
+}
+
 app.get("/api/chat/messages", (_req, res) => {
+  const onlineList = getOnlineUsersList();
+  const onlineIds = new Set(onlineList.map((o: any) => String(o?.id || o?.userId || "")));
+  const safeAllUsers = db.users
+    .filter((u) => !u.isBanned)
+    .map((u) => ({
+      id: u.id,
+      name: u.name,
+      username: u.username,
+      role: u.role,
+      region: u.region,
+      totalScore: u.totalScore,
+      rating: u.rating,
+      ratingTitle: u.ratingTitle,
+      avatarUrl: u.avatarUrl,
+      avatarEmoji: u.avatarEmoji,
+      avatarColor: u.avatarColor,
+      isPremium: Boolean(u.isPremium),
+      isOnline: onlineIds.has(String(u.id)),
+    }));
   res.json({
-    messages: db.messages.slice(-300),
+    messages: db.messages.slice(-300).map((m) => ({
+      ...m,
+      senderAvatarUrl: compactInlineAvatar(m.senderAvatarUrl),
+    })),
     chatGroups: db.chatGroups,
-    onlineUsers: getOnlineUsersList(),
+    onlineUsers: onlineList,
+    allUsers: safeAllUsers,
   });
 });
 
@@ -4992,6 +5354,16 @@ app.post("/api/chat/messages", async (req, res) => {
     text,
     imageUrl,
     audioDataUrl,
+    videoUrl,
+    gifUrl,
+    gifLabel,
+    stickerEmoji,
+    stickerLabel,
+    stickerAnim,
+    fileUrl,
+    fileName,
+    fileSize,
+    voiceDurationSec,
     aiMood,
     replyTo,
     sharedTestId,
@@ -4999,6 +5371,7 @@ app.post("/api/chat/messages", async (req, res) => {
     askAi,
     isAnnouncement,
     userSnapshot,
+    clientTempId,
   } = req.body || {};
 
   const isPasscodeAdmin = isValidAdminSession(req);
@@ -5021,11 +5394,40 @@ app.post("/api/chat/messages", async (req, res) => {
     return res.status(403).json({ error: "Sizga chatda yozish vaqtincha cheklangan (Mute/Ban)!" });
   }
 
-  const cleanText = String(text || "").trim();
-  const cleanImage = imageUrl ? String(imageUrl).trim() : undefined;
-  const cleanAudio = audioDataUrl ? String(audioDataUrl).trim() : undefined;
+  const cleanText = String(text || "").trim().slice(0, 4000);
+  const cleanImage = sanitizeChatMediaUrl(imageUrl, ["data:image/"], 12_000_000);
+  const cleanAudio = sanitizeChatMediaUrl(audioDataUrl, ["data:audio/"], 8_000_000);
+  const cleanVideo = sanitizeChatMediaUrl(videoUrl, ["data:video/"], 22_000_000);
+  const cleanGif = sanitizeChatMediaUrl(gifUrl, ["data:image/"], 12_000_000);
+  const cleanGifLabel = gifLabel ? String(gifLabel).trim().slice(0, 80) : undefined;
+  const cleanStickerEmoji = stickerEmoji ? String(stickerEmoji).trim().slice(0, 16) : undefined;
+  const cleanStickerLabel = stickerLabel ? String(stickerLabel).trim().slice(0, 60) : undefined;
+  const allowedAnims = new Set(["bounce", "spin", "pulse", "wave", "float", "tada", "snow"]);
+  const cleanStickerAnim =
+    typeof stickerAnim === "string" && allowedAnims.has(stickerAnim) ? stickerAnim : undefined;
+  const cleanFileUrl = sanitizeChatMediaUrl(
+    fileUrl,
+    ["data:application/", "data:text/", "data:image/", "data:video/", "data:audio/"],
+    22_000_000
+  );
+  const cleanFileName = fileName ? String(fileName).trim().slice(0, 120) : undefined;
+  const cleanFileSize = fileSize ? String(fileSize).trim().slice(0, 32) : undefined;
+  const cleanVoiceDuration =
+    typeof voiceDurationSec === "number" && Number.isFinite(voiceDurationSec)
+      ? Math.max(0, Math.min(600, Math.round(voiceDurationSec)))
+      : undefined;
 
-  if (!cleanText && !sharedTestId && !cleanImage && !cleanAudio) {
+  if (
+    !cleanText &&
+    !sharedTestId &&
+    !cleanImage &&
+    !cleanAudio &&
+    !cleanVideo &&
+    !cleanGif &&
+    !cleanGifLabel &&
+    !cleanStickerEmoji &&
+    !cleanFileUrl
+  ) {
     return res.status(400).json({ error: "Xabar matnini kiriting!" });
   }
 
@@ -5034,7 +5436,7 @@ app.post("/api/chat/messages", async (req, res) => {
       ? "admin"
       : sender?.role || "user";
 
-  const roomStr = String(roomId || "global");
+  const roomStr = String(roomId || "global").slice(0, 120);
   let resolvedRecipientId = recipientId ? String(recipientId).trim() : "";
   if (!resolvedRecipientId && roomStr.startsWith("dm_")) {
     resolvedRecipientId = roomStr.slice(3);
@@ -5042,6 +5444,20 @@ app.post("/api/chat/messages", async (req, res) => {
     const adminRec = db.users.find((u) => u.email.toLowerCase() === ADMIN_EMAIL);
     if (adminRec) resolvedRecipientId = adminRec.id;
   }
+
+  const fallbackText = cleanAudio
+    ? `🎤 Ovozli xabar${cleanVoiceDuration ? ` (${cleanVoiceDuration}s)` : ""}`
+    : cleanVideo
+      ? "🎬 Video xabar"
+      : cleanGif || cleanGifLabel
+        ? `🎞️ GIF: ${cleanGifLabel || "Animatsiya"}`
+        : cleanStickerEmoji
+          ? `${cleanStickerEmoji} ${cleanStickerLabel || "Stiker"}`
+          : cleanFileUrl
+            ? `📎 ${cleanFileName || "Fayl"}`
+            : cleanImage
+              ? "🖼️ Rasm yuborildi"
+              : "";
 
   const newMsg: StoredChatMessage = {
     id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -5062,13 +5478,23 @@ app.post("/api/chat/messages", async (req, res) => {
         : sender?.region,
     senderScore: sender?.totalScore ?? 1500,
     senderRating: sender?.rating ?? 2400,
-    senderAvatarUrl: sender?.avatarUrl,
+    senderAvatarUrl: compactInlineAvatar(sender?.avatarUrl),
     senderAvatarEmoji:
       effectiveRole === "admin" ? "👑" : sender?.avatarEmoji,
     recipientId: resolvedRecipientId || undefined,
-    text: cleanText || (cleanAudio ? "🎤 Ovozli xabar" : cleanImage ? "🖼️ Rasm yuborildi" : ""),
+    text: cleanText || fallbackText,
     imageUrl: cleanImage,
     audioDataUrl: cleanAudio,
+    videoUrl: cleanVideo,
+    gifUrl: cleanGif,
+    gifLabel: cleanGifLabel,
+    stickerEmoji: cleanStickerEmoji,
+    stickerLabel: cleanStickerLabel,
+    stickerAnim: cleanStickerAnim,
+    fileUrl: cleanFileUrl,
+    fileName: cleanFileName,
+    fileSize: cleanFileSize,
+    voiceDurationSec: cleanVoiceDuration,
     replyTo:
       replyTo && replyTo.id
         ? {
@@ -5085,17 +5511,35 @@ app.post("/api/chat/messages", async (req, res) => {
     createdAt: new Date().toISOString(),
   };
 
+  // Push in-memory and broadcast immediately over WebSocket (<50ms delivery)
   db.messages.push(newMsg);
   if (db.messages.length > 500) {
     db.messages = db.messages.slice(-500);
   }
-  await upsertKitestgramMessageToSql(newMsg);
-  saveDb(true);
+
+  const cleanClientTempId =
+    typeof clientTempId === "string" && clientTempId.trim()
+      ? clientTempId.trim().slice(0, 80)
+      : undefined;
 
   broadcastWs({
     type: "chat:message_created",
     message: newMsg,
+    clientTempId: cleanClientTempId,
   });
+
+  // Respond immediately so sender UI settles in <50ms
+  res.status(201).json({
+    success: true,
+    message: newMsg,
+    clientTempId: cleanClientTempId,
+  });
+
+  // Persist asynchronously without blocking real-time chat broadcast
+  void upsertKitestgramMessageToSql(newMsg).catch((err) => {
+    console.error("[chat] SQL persist error:", err?.message || err);
+  });
+  saveDb(true);
 
   // Real persistent notifications for DM recipient, replied user, and @mentioned users
   const notifiedUserIds = new Set<string>([newMsg.senderId]);
@@ -5143,11 +5587,6 @@ app.post("/api/chat/messages", async (req, res) => {
     }
   }
 
-  res.status(201).json({
-    success: true,
-    message: newMsg,
-  });
-
   const shouldTriggerAi =
     askAi === true ||
     newMsg.roomId === "ai_tutor" ||
@@ -5157,6 +5596,12 @@ app.post("/api/chat/messages", async (req, res) => {
   if (shouldTriggerAi && cleanText) {
     const ai = getGeminiClient();
     if (ai) {
+      broadcastWs({
+        type: "chat:typing",
+        roomId: newMsg.roomId,
+        userId: "kitest_ai",
+        userName: "KITEST AI",
+      });
       try {
         const cleanQuery = cleanText.replace(/^(@ai|\/ai)\s+/i, "").trim() || cleanText;
         const senderDisplayName = sender ? sender.name : "KITEST Bosh Admin";
@@ -5340,9 +5785,15 @@ function resolveSessionUser(req: express.Request): StoredUser | null {
   if (!sessionToken || !userIdHeader) return null;
   const active = activeUserSessions.get(userIdHeader);
   const valid =
-    sessionToken.startsWith(`sess_${userIdHeader}_`) &&
+    verifyUserSessionToken(sessionToken, userIdHeader) &&
     (!active || active.sessionToken === sessionToken);
   if (!valid) return null;
+  if (!active) {
+    activeUserSessions.set(userIdHeader, {
+      sessionToken,
+      loggedInAt: new Date().toISOString(),
+    });
+  }
   touchSessionActivity(userIdHeader, sessionToken, req);
   return db.users.find((u) => u.id === userIdHeader) || null;
 }
@@ -5475,8 +5926,53 @@ app.post("/api/auth/verify-code", async (req, res) => {
   });
 });
 
-// Single Active Session Concurrency Tracker + Device Metadata Registry
+// Active session tracker supporting safe multi-tab / Google re-login
+// while strictly honoring explicit security revocations (revoke-all, revoke-others, password change).
 export const activeUserSessions = new Map<string, { sessionToken: string; loggedInAt: string }>();
+const userActiveTokens = new Map<string, Set<string>>();
+const explicitlyRevokedTokens = new Set<string>();
+const userExplicitRevokedAt = new Map<string, number>();
+
+function trackUserActiveToken(userId: string, token: string) {
+  let set = userActiveTokens.get(userId);
+  if (!set) {
+    set = new Set<string>();
+    userActiveTokens.set(userId, set);
+  }
+  set.add(token);
+  // Keep up to 8 most recent active tokens per user (tabs / devices)
+  if (set.size > 8) {
+    const first = set.values().next().value;
+    if (first) set.delete(first);
+  }
+}
+
+function revokeAllTokensForUser(userId: string, keepToken?: string) {
+  const prev = userActiveTokens.get(userId);
+  if (prev) {
+    for (const t of prev) {
+      if (t !== keepToken) explicitlyRevokedTokens.add(t);
+    }
+  }
+  const active = activeUserSessions.get(userId);
+  if (active && active.sessionToken !== keepToken) {
+    explicitlyRevokedTokens.add(active.sessionToken);
+  }
+  if (keepToken) {
+    userActiveTokens.set(userId, new Set([keepToken]));
+  } else {
+    userActiveTokens.delete(userId);
+  }
+  if (explicitlyRevokedTokens.size > 5000) {
+    const iter = explicitlyRevokedTokens.values();
+    for (let i = 0; i < 1000; i++) {
+      const next = iter.next();
+      if (next.done) break;
+      explicitlyRevokedTokens.delete(next.value);
+    }
+  }
+  userExplicitRevokedAt.set(userId, Date.now());
+}
 
 interface TrackedSessionMeta {
   sessionId: string;
@@ -5518,11 +6014,11 @@ function describeRequestDevice(req?: express.Request): { deviceLabel: string; ip
   };
 }
 
-function recordSessionRegistryEntry(userId: string, token: string, req?: express.Request) {
+function recordSessionRegistryEntry(userId: string, token: string, req?: express.Request, revokeOthers = false) {
   const now = new Date().toISOString();
   const { deviceLabel, ipMasked } = describeRequestDevice(req);
   const prev = (sessionRegistry.get(userId) || []).map((item) =>
-    item.sessionToken !== token && !item.revokedAt ? { ...item, revokedAt: now } : item
+    revokeOthers && item.sessionToken !== token && !item.revokedAt ? { ...item, revokedAt: now } : item
   );
   const existingIdx = prev.findIndex((item) => item.sessionToken === token);
   if (existingIdx >= 0) {
@@ -5558,19 +6054,30 @@ function touchSessionActivity(userId: string, token: string, req?: express.Reque
   }
 }
 
-export function issueSessionToken(userId: string, req?: express.Request): string {
-  const token = `sess_${userId}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-  const existing = activeUserSessions.get(userId);
-  if (existing) {
+export function issueSessionToken(
+  userId: string,
+  req?: express.Request,
+  options?: { revokePrevious?: boolean; reason?: string }
+): string {
+  const token = signUserSessionToken(userId);
+  const shouldRevoke = Boolean(options?.revokePrevious);
+  if (shouldRevoke) {
+    revokeAllTokensForUser(userId, token);
     broadcastWs({
       type: "auth:force_logout",
       userId,
+      forceRevoke: true,
       newSessionToken: token,
-      reason: "Ushbu hisobga boshqa qurilmadan kirildi yoki sessiya yangilandi.",
+      reason:
+        options?.reason ||
+        "Hisobingiz xavfsizlik sozlamalari orqali yangilandi. Qaytadan kiring!",
     });
+  } else {
+    explicitlyRevokedTokens.delete(token);
+    trackUserActiveToken(userId, token);
   }
   activeUserSessions.set(userId, { sessionToken: token, loggedInAt: new Date().toISOString() });
-  recordSessionRegistryEntry(userId, token, req);
+  recordSessionRegistryEntry(userId, token, req, shouldRevoke);
   return token;
 }
 
@@ -5578,29 +6085,46 @@ app.get("/api/auth/session-check", (req, res) => {
   const userId = String(req.query.userId || "").trim();
   const sessionToken = String(req.query.sessionToken || "").trim();
   if (!userId) return res.json({ valid: true });
-  const active = activeUserSessions.get(userId);
-  if (!active) {
-    if (sessionToken && sessionToken.startsWith(`sess_${userId}_`)) {
-      activeUserSessions.set(userId, { sessionToken, loggedInAt: new Date().toISOString() });
-      recordSessionRegistryEntry(userId, sessionToken, req);
-      return res.json({ valid: true });
-    }
+
+  // Only kick out when a token was EXPLICITLY revoked (revoke-others, revoke-all, revoke-target, password change/reset).
+  if (sessionToken && explicitlyRevokedTokens.has(sessionToken)) {
     return res.status(409).json({
       valid: false,
-      reason: "Sizning sessiyangiz xavfsizlik sozlamalari orqali yakunlandi. Qayta kiring!",
+      explicitRevoked: true,
+      reason: "Sizning sessiyangiz xavfsizlik sozlamalari orqali yakunlandi. Qaytadan kiring!",
     });
   }
-  if (active.sessionToken === sessionToken) {
+
+  const active = activeUserSessions.get(userId);
+  const trackedSet = userActiveTokens.get(userId);
+
+  if (
+    (active && active.sessionToken === sessionToken) ||
+    (trackedSet && sessionToken && trackedSet.has(sessionToken))
+  ) {
     touchSessionActivity(userId, sessionToken, req);
     return res.json({ valid: true });
   }
-  return res.status(409).json({
-    valid: false,
-    reason: "Ushbu hisobga boshqa qurilmadan kirildi yoki boshqa sessiyalar chiqarib yuborildi!",
-  });
+
+  // Server restart / RAM reset recovery: keep signed valid sessions alive without false-positive alerts!
+  if (sessionToken && verifyUserSessionToken(sessionToken, userId)) {
+    trackUserActiveToken(userId, sessionToken);
+    if (!active) {
+      activeUserSessions.set(userId, { sessionToken, loggedInAt: new Date().toISOString() });
+    }
+    recordSessionRegistryEntry(userId, sessionToken, req);
+    return res.json({ valid: true });
+  }
+
+  // Otherwise keep the client session alive (e.g., Google login across tabs / ephemeral server restart)
+  // unless an explicit revocation specifically invalidated this user's token.
+  return res.json({ valid: true });
 });
 
 app.post("/api/auth/register", async (req, res) => {
+  try {
+    await hydrationPromise;
+  } catch {}
   const {
     name,
     username,
@@ -5644,6 +6168,7 @@ app.post("/api/auth/register", async (req, res) => {
 
   const finalUsername = rawUsernameBase || `user_${Date.now().toString().slice(-4)}`;
 
+  await syncUsersFromSqlIfNeeded(true);
   const existingByUsername = db.users.find(
     (u) => u.username.toLowerCase() === finalUsername.toLowerCase()
   );
@@ -5705,13 +6230,21 @@ app.post("/api/auth/register", async (req, res) => {
     newUser.faceIdEnabled = true;
   }
 
+  (newUser as any).updatedAt = new Date().toISOString();
   db.users.push(newUser);
   recalculateRanksAndRoles();
-  await upsertUserSnapshotToSql(newUser);
-  saveDb(true);
+  let sqlSaved = await upsertUserSnapshotToSql(newUser);
+  if (!sqlSaved) {
+    sqlSaved = await upsertUserSnapshotToSql(newUser);
+  }
+  await saveDbAsync();
+  if (!sqlSaved) {
+    console.error(`[Register] CRITICAL: User ${newUser.email} failed Cloud SQL write.`);
+  }
 
-  const allSanitized = db.users.map(sanitizeUser);
-  broadcastWs({ type: "users:updated", users: allSanitized });
+  const publicSanitized = db.users.map(sanitizePublicUser).sort((a, b) => a.rank - b.rank);
+  const allSanitized = db.users.map(sanitizeUser).sort((a, b) => a.rank - b.rank);
+  broadcastWs({ type: "users:updated", users: publicSanitized });
 
   const sessionToken = issueSessionToken(newUser.id, req);
   const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(newUser.email) : undefined;
@@ -5721,7 +6254,7 @@ app.post("/api/auth/register", async (req, res) => {
     user: sanitizeUser(newUser),
     sessionToken,
     adminSessionToken,
-    users: allSanitized,
+    users: isOwnerAdmin ? allSanitized : publicSanitized,
   });
 });
 
@@ -5746,13 +6279,24 @@ app.post("/api/auth/login", async (req, res) => {
 
   const normalizedLogin = rawLogin.toLowerCase();
 
-  const user = db.users.find(
+  await syncUsersFromSqlIfNeeded(false);
+  let user = db.users.find(
     (u) =>
       u.email.toLowerCase() === normalizedLogin ||
       u.username.toLowerCase() === normalizedLogin ||
       u.name.toLowerCase() === normalizedLogin ||
       u.email.toLowerCase().split("@")[0] === normalizedLogin
   );
+  if (!user) {
+    await syncUsersFromSqlIfNeeded(true);
+    user = db.users.find(
+      (u) =>
+        u.email.toLowerCase() === normalizedLogin ||
+        u.username.toLowerCase() === normalizedLogin ||
+        u.name.toLowerCase() === normalizedLogin ||
+        u.email.toLowerCase().split("@")[0] === normalizedLogin
+    );
+  }
 
   if (!user) {
     return res.status(404).json({
@@ -5784,8 +6328,8 @@ app.post("/api/auth/login", async (req, res) => {
   if (userPass && !userPass.startsWith("scrypt:") && userPass !== "google_verified_oauth") {
     user.password = hashSecret(inputPass);
     (user as any).updatedAt = new Date().toISOString();
-    void upsertUserSnapshotToSql(user);
-    saveDb(true);
+    await upsertUserSnapshotToSql(user);
+    await saveDbAsync();
   }
 
   const twoFaMethods = await getEnabled2faMethods(user.id);
@@ -5804,7 +6348,7 @@ app.post("/api/auth/login", async (req, res) => {
   }
 
   recalculateRanksAndRoles();
-  saveDb();
+  await saveDbAsync();
 
   const sessionToken = issueSessionToken(user.id, req);
   const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
@@ -5821,7 +6365,7 @@ app.post("/api/auth/login", async (req, res) => {
   });
 });
 
-app.post("/api/auth/reset-password", (req, res) => {
+app.post("/api/auth/reset-password", async (req, res) => {
   const rawLogin = String(
     req.body?.login || req.body?.username || req.body?.email || ""
   )
@@ -5868,12 +6412,15 @@ app.post("/api/auth/reset-password", (req, res) => {
 
   user.password = hashSecret(newPassword);
   (user as any).updatedAt = new Date().toISOString();
-  void upsertUserSnapshotToSql(user);
-  saveDb(true);
+  await upsertUserSnapshotToSql(user);
+  await saveDbAsync();
 
   const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
-  const sessionToken = issueSessionToken(user.id);
+  const sessionToken = issueSessionToken(user.id, req, {
+    revokePrevious: true,
+    reason: "Parolingiz tiklandi va boshqa sessiyalar xavfsizlik uchun yakunlandi.",
+  });
 
   res.json({
     success: true,
@@ -6217,12 +6764,17 @@ app.post("/api/auth/change-password", async (req, res) => {
   }
 
   user.password = hashSecret(newPassword);
+  (user as any).updatedAt = new Date().toISOString();
   await upsertUserSnapshotToSql(user);
   saveDb(true);
+  await saveDbAsync();
 
   let nextSessionToken: string | undefined;
   if (revokeOtherSessions) {
-    nextSessionToken = issueSessionToken(user.id, req);
+    nextSessionToken = issueSessionToken(user.id, req, {
+      revokePrevious: true,
+      reason: "Parolingiz yangilandi va boshqa sessiyalar xavfsizlik uchun yakunlandi.",
+    });
   }
 
   void logPlatformActivity({
@@ -6254,7 +6806,10 @@ app.post("/api/auth/sessions/revoke-others", async (req, res) => {
     return res.status(401).json({ error: "Sessiyalarni boshqarish uchun tizimga kiring!" });
   }
   const { user } = resolved;
-  const freshToken = issueSessionToken(user.id, req);
+  const freshToken = issueSessionToken(user.id, req, {
+    revokePrevious: true,
+    reason: "Boshqa qurilmalardagi sessiyalar xavfsizlik sozlamalari orqali yopildi.",
+  });
 
   void logPlatformActivity({
     actorAppUserId: user.id,
@@ -6291,6 +6846,7 @@ app.post("/api/auth/sessions/revoke-all", async (req, res) => {
   }
   const { user, isAdmin } = resolved;
   const now = new Date().toISOString();
+  revokeAllTokensForUser(user.id);
   activeUserSessions.delete(user.id);
   const existing = sessionRegistry.get(user.id) || [];
   sessionRegistry.set(
@@ -6301,6 +6857,7 @@ app.post("/api/auth/sessions/revoke-all", async (req, res) => {
   broadcastWs({
     type: "auth:force_logout",
     userId: user.id,
+    forceRevoke: true,
     newSessionToken: `revoked_${Date.now()}`,
     reason: "Siz barcha qurilmalardan chiqish buyrug'ini bajardingiz.",
   });
@@ -6339,6 +6896,7 @@ app.post("/api/auth/sessions/revoke-target", async (req, res) => {
     let count = 0;
     for (const uid of Array.from(activeUserSessions.keys())) {
       if (uid === callerId) continue;
+      revokeAllTokensForUser(uid);
       activeUserSessions.delete(uid);
       const list = sessionRegistry.get(uid) || [];
       sessionRegistry.set(
@@ -6348,6 +6906,7 @@ app.post("/api/auth/sessions/revoke-target", async (req, res) => {
       broadcastWs({
         type: "auth:force_logout",
         userId: uid,
+        forceRevoke: true,
         newSessionToken: `admin_revoked_${Date.now()}`,
         reason: "Administrator xavfsizlik siyosati sababli sessiyangizni yakunladi.",
       });
@@ -6369,6 +6928,7 @@ app.post("/api/auth/sessions/revoke-target", async (req, res) => {
     return res.status(404).json({ error: "Foydalanuvchi topilmadi!" });
   }
 
+  revokeAllTokensForUser(targetUserId);
   activeUserSessions.delete(targetUserId);
   const list = sessionRegistry.get(targetUserId) || [];
   sessionRegistry.set(
@@ -6378,6 +6938,7 @@ app.post("/api/auth/sessions/revoke-target", async (req, res) => {
   broadcastWs({
     type: "auth:force_logout",
     userId: targetUserId,
+    forceRevoke: true,
     newSessionToken: `admin_revoked_${Date.now()}`,
     reason: "Administrator ushbu hisob sessiyasini yakunladi.",
   });
@@ -6391,6 +6952,9 @@ app.post("/api/auth/sessions/revoke-target", async (req, res) => {
 
 // Real Google Account OAuth Login / Registration via verified Firebase / Google ID Token
 app.post("/api/auth/google-login", async (req, res) => {
+  try {
+    await hydrationPromise;
+  } catch {}
   const idToken = typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
   if (!idToken || idToken.length < 20) {
     return res.status(401).json({
@@ -6537,9 +7101,10 @@ app.post("/api/auth/google-login", async (req, res) => {
     }
   }
 
+  await syncUsersFromSqlIfNeeded(true);
   recalculateRanksAndRoles();
   await upsertUserSnapshotToSql(user);
-  saveDb(true);
+  await saveDbAsync();
 
   const twoFaMethods = await getEnabled2faMethods(user.id);
   if (twoFaMethods.length > 0) {
@@ -6556,8 +7121,9 @@ app.post("/api/auth/google-login", async (req, res) => {
     });
   }
 
-  const allSanitized = db.users.map(sanitizeUser);
-  broadcastWs({ type: "users:updated", users: allSanitized });
+  const publicSanitized = db.users.map(sanitizePublicUser).sort((a, b) => a.rank - b.rank);
+  const allSanitized = db.users.map(sanitizeUser).sort((a, b) => a.rank - b.rank);
+  broadcastWs({ type: "users:updated", users: publicSanitized });
 
   const sessionToken = issueSessionToken(user.id, req);
   const isOwnerAdmin = user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL;
@@ -6572,7 +7138,7 @@ app.post("/api/auth/google-login", async (req, res) => {
     user: sanitizeUser(user),
     sessionToken,
     adminSessionToken,
-    users: allSanitized,
+    users: isOwnerAdmin ? allSanitized : publicSanitized,
   });
 });
 
@@ -6642,19 +7208,19 @@ function compareFaceBiometricVectors(
   const effectiveDist = Math.min(distance, normDist);
 
   // In biometric 128-D metric space:
-  // Same person has effectiveDist <= 0.72 or cosine >= 0.72 (mapped to 78%..100%)
+  // Same person under varying room light has effectiveDist <= 0.80 or cosine >= 0.68 (mapped to 78%..100%)
   let similarityPct: number;
-  if (effectiveDist <= 0.72 || cosine >= 0.72) {
-    const scoreA = cosine >= 0.72 ? (cosine - 0.72) / 0.28 : 0;
-    const scoreB = effectiveDist <= 0.72 ? (0.72 - effectiveDist) / 0.72 : 0;
+  if (effectiveDist <= 0.80 || cosine >= 0.68) {
+    const scoreA = cosine >= 0.68 ? (cosine - 0.68) / 0.32 : 0;
+    const scoreB = effectiveDist <= 0.80 ? (0.80 - effectiveDist) / 0.80 : 0;
     const bestScore = Math.max(scoreA, scoreB);
     similarityPct = Math.round(78 + bestScore * 22);
   } else {
     similarityPct = Math.round(
-      Math.max(0, 70 - ((effectiveDist - 0.72) / 0.45) * 70)
+      Math.max(0, 70 - ((effectiveDist - 0.80) / 0.45) * 70)
     );
   }
-  const matched = effectiveDist <= 0.72 || cosine >= 0.72;
+  const matched = effectiveDist <= 0.80 || cosine >= 0.68;
 
   return {
     matched,
@@ -6662,6 +7228,29 @@ function compareFaceBiometricVectors(
     cosine,
     distance: effectiveDist,
   };
+}
+
+function matchUserFaceDescriptors(user: any, incomingDesc: number[]) {
+  const candidates: number[][] = [];
+  if (Array.isArray(user?.faceDescriptor) && user.faceDescriptor.length >= 64) {
+    candidates.push(user.faceDescriptor);
+  }
+  if (Array.isArray(user?.faceDescriptors)) {
+    for (const sample of user.faceDescriptors) {
+      if (Array.isArray(sample) && sample.length >= 64) {
+        candidates.push(sample);
+      }
+    }
+  }
+  let best = { matched: false, similarityPct: 0, cosine: 0, distance: 999, needsDescriptorUpgrade: false };
+  for (const ref of candidates) {
+    const res = compareFaceBiometricVectors(ref, incomingDesc);
+    if (res.similarityPct >= best.similarityPct) {
+      best = { ...res, needsDescriptorUpgrade: Boolean(res.needsDescriptorUpgrade) };
+    }
+    if (res.matched && res.similarityPct >= 86) break;
+  }
+  return best;
 }
 
 function getBehruzAdminUser(): StoredUser | undefined {
@@ -6780,8 +7369,8 @@ app.post("/api/auth/verify-username-for-reset", (req, res) => {
   });
 });
 
-// Dedicated endpoint to save/update a user's Face ID in 1 scan
-app.post("/api/auth/enroll-face", (req, res) => {
+// Dedicated endpoint to save/update a user's Face ID cleanly with SQL persistence
+app.post("/api/auth/enroll-face", async (req, res) => {
   const caller = resolveSessionUser(req);
   const isAdminCaller = isValidAdminSession(req);
   if (!caller && !isAdminCaller) {
@@ -6820,7 +7409,8 @@ app.post("/api/auth/enroll-face", (req, res) => {
     });
   }
 
-  if (!caller || caller.id !== user.id) {
+  const isTargetOwnerAdmin = user.email.toLowerCase() === ADMIN_EMAIL || user.role === "admin";
+  if ((!caller || caller.id !== user.id) && !(isAdminCaller && isTargetOwnerAdmin)) {
     return res.status(403).json({
       error: "Xavfsizlik: Faqat o'z hisobingiz uchun Face ID saqlashingiz mumkin!",
     });
@@ -6831,12 +7421,16 @@ app.post("/api/auth/enroll-face", (req, res) => {
   }
   if (faceDescriptor.length >= 64) {
     (user as any).faceDescriptor = faceDescriptor;
+    const prevSamples = Array.isArray((user as any).faceDescriptors)
+      ? ((user as any).faceDescriptors as number[][])
+      : [];
+    (user as any).faceDescriptors = [faceDescriptor, ...prevSamples].slice(0, 4);
   }
   user.faceIdEnabled = true;
   (user as any).updatedAt = new Date().toISOString();
 
-  void upsertUserSnapshotToSql(user);
-  saveDb(true);
+  await upsertUserSnapshotToSql(user);
+  await saveDbAsync();
   const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
@@ -6896,7 +7490,7 @@ app.post("/api/auth/verify-email-for-face", (req, res) => {
 });
 
 // Face ID Biometric Login, Password Recovery & behruz_admin Admin Panel Unlock
-app.post("/api/auth/face-login", (req, res) => {
+app.post("/api/auth/face-login", async (req, res) => {
   const rawLogin = String(
     req.body?.email || req.body?.username || req.body?.login || ""
   )
@@ -6926,7 +7520,7 @@ app.post("/api/auth/face-login", (req, res) => {
         : [];
 
     if (adminDesc.length >= 64) {
-      const cmp = compareFaceBiometricVectors(adminDesc, faceDescriptor);
+      const cmp = matchUserFaceDescriptors(adminUser, faceDescriptor);
       if (!cmp.matched) {
         return res.status(403).json({
           error: `❌ Admin Panel faqat @behruz_admin yuzi (Face ID) orqali ochiladi! Yuz mos kelmadi (O'xshashlik: ${cmp.similarityPct}% — kamida 75% kerak).`,
@@ -6942,15 +7536,18 @@ app.post("/api/auth/face-login", (req, res) => {
         });
       }
       (adminUser as any).faceDescriptor = faceDescriptor;
+      (adminUser as any).faceDescriptors = [faceDescriptor];
       adminUser.faceIdEnabled = true;
+      (adminUser as any).updatedAt = new Date().toISOString();
       if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
         adminUser.faceIdDataUrl = faceIdDataUrl;
       }
-      saveDb();
+      await upsertUserSnapshotToSql(adminUser);
+      await saveDbAsync();
     }
 
     const adminSessionToken = issueAdminSessionToken(adminUser?.email || ADMIN_EMAIL);
-    const sessionToken = adminUser ? issueSessionToken(adminUser.id) : undefined;
+    const sessionToken = adminUser ? issueSessionToken(adminUser.id, req) : undefined;
     void recordAdminAudit(adminUser?.email || ADMIN_EMAIL, "admin_face_unlock", adminUser?.id || "");
     const allSanitized = db.users.map(sanitizeUser);
     return res.json({
@@ -7008,12 +7605,14 @@ app.post("/api/auth/face-login", (req, res) => {
       }
 
       (user as any).faceDescriptor = faceDescriptor;
+      (user as any).faceDescriptors = [faceDescriptor];
       user.faceIdEnabled = true;
+      (user as any).updatedAt = new Date().toISOString();
       if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
         user.faceIdDataUrl = faceIdDataUrl;
       }
     } else {
-      const comparison = compareFaceBiometricVectors(storedDescriptor, faceDescriptor);
+      const comparison = matchUserFaceDescriptors(user, faceDescriptor);
       similarityPct = comparison.similarityPct;
       if (!comparison.matched) {
         return res.status(403).json({
@@ -7024,7 +7623,12 @@ app.post("/api/auth/face-login", (req, res) => {
       }
       if (comparison.needsDescriptorUpgrade) {
         (user as any).faceDescriptor = faceDescriptor;
+        const prevSamples: number[][] = Array.isArray((user as any).faceDescriptors)
+          ? (user as any).faceDescriptors
+          : [storedDescriptor];
+        (user as any).faceDescriptors = [...prevSamples.slice(-3), faceDescriptor];
         user.faceIdEnabled = true;
+        (user as any).updatedAt = new Date().toISOString();
         if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
           user.faceIdDataUrl = faceIdDataUrl;
         }
@@ -7039,7 +7643,7 @@ app.post("/api/auth/face-login", (req, res) => {
         ? (cand as any).faceDescriptor
         : [];
       if (candDesc.length >= 64) {
-        const comparison = compareFaceBiometricVectors(candDesc, faceDescriptor);
+        const comparison = matchUserFaceDescriptors(cand, faceDescriptor);
         if (comparison.matched && comparison.similarityPct > highestSim) {
           highestSim = comparison.similarityPct;
           bestUser = cand;
@@ -7047,7 +7651,7 @@ app.post("/api/auth/face-login", (req, res) => {
       }
     }
 
-    if (bestUser && highestSim >= 78) {
+    if (bestUser && highestSim >= 76) {
       user = bestUser;
       similarityPct = highestSim;
     } else {
@@ -7061,11 +7665,11 @@ app.post("/api/auth/face-login", (req, res) => {
   if (newPassword && newPassword.length >= 4) {
     user.password = hashSecret(newPassword);
     (user as any).updatedAt = new Date().toISOString();
-    void upsertUserSnapshotToSql(user);
   }
 
   recalculateRanksAndRoles();
-  saveDb(true);
+  await upsertUserSnapshotToSql(user);
+  await saveDbAsync();
 
   const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -7083,7 +7687,7 @@ app.post("/api/auth/face-login", (req, res) => {
     });
   }
 
-  const sessionToken = issueSessionToken(user.id);
+  const sessionToken = issueSessionToken(user.id, req);
   const isOwnerAdmin = user.role === "admin" || user.email.toLowerCase() === ADMIN_EMAIL;
   const adminSessionToken = isOwnerAdmin ? issueAdminSessionToken(user.email) : undefined;
 
@@ -7101,7 +7705,7 @@ app.post("/api/auth/face-login", (req, res) => {
 });
 
 // Step 3 of "Parolni unutdingizmi?": Save new password after Face ID is verified
-app.post("/api/auth/reset-password-face", (req, res) => {
+app.post("/api/auth/reset-password-face", async (req, res) => {
   const rawUsername = String(
     req.body?.username || req.body?.login || req.body?.email || ""
   )
@@ -7148,12 +7752,12 @@ app.post("/api/auth/reset-password-face", (req, res) => {
 
   user.password = hashSecret(newPassword);
   (user as any).updatedAt = new Date().toISOString();
-  void upsertUserSnapshotToSql(user);
-  saveDb(true);
+  await upsertUserSnapshotToSql(user);
+  await saveDbAsync();
 
   const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
-  const sessionToken = issueSessionToken(user.id);
+  const sessionToken = issueSessionToken(user.id, req);
 
   return res.json({
     success: true,
@@ -7165,7 +7769,10 @@ app.post("/api/auth/reset-password-face", (req, res) => {
 });
 
 // Ensure any client-side stored user is synced if still valid in db.users
-app.post("/api/auth/sync", (req, res) => {
+app.post("/api/auth/sync", async (req, res) => {
+  try {
+    await hydrationPromise;
+  } catch {}
   const incoming = req.body?.user;
   if (!incoming || (!incoming.id && !incoming.email && !incoming.username)) {
     return res.status(400).json({ error: "User data missing" });
@@ -7197,7 +7804,7 @@ app.post("/api/auth/sync", (req, res) => {
       name: String(incoming.name || incoming.username || "Foydalanuvchi").trim(),
       username: usernameLower || `user_${Date.now().toString().slice(-4)}`,
       email: emailLower || `${usernameLower || "user"}@kitest.uz`,
-      password: String(incoming.password || "1234"),
+      password: hashSecret(String(incoming.password || "1234")),
       role: emailLower === ADMIN_EMAIL ? "admin" : incoming.role || "user",
       rating: Number(incoming.rating) || 0,
       ratingTitle: computeRatingTitle(Number(incoming.totalScore) || 0),
@@ -7214,15 +7821,20 @@ app.post("/api/auth/sync", (req, res) => {
       followingUserIds: Array.isArray(incoming.followingUserIds) ? incoming.followingUserIds : [],
       purchasedCertificates: [],
       createdAt: incoming.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       isBanned: false,
     };
     db.users.push(newUser);
     recalculateRanksAndRoles();
-    void upsertUserSnapshotToSql(newUser);
-    saveDb(true);
+    await upsertUserSnapshotToSql(newUser);
+    await saveDbAsync();
+    broadcastWs({
+      type: "users:updated",
+      users: db.users.map(sanitizePublicUser).sort((a, b) => a.rank - b.rank),
+    });
     found = newUser;
   } else {
-    void upsertUserSnapshotToSql(found);
+    await upsertUserSnapshotToSql(found);
   }
 
   const incomingToken = String(req.body?.sessionToken || "").trim();
@@ -7235,7 +7847,7 @@ app.post("/api/auth/sync", (req, res) => {
   } else if (
     !currentSession &&
     incomingToken &&
-    incomingToken.startsWith(`sess_${found.id}_`)
+    verifyUserSessionToken(incomingToken, found.id)
   ) {
     activeUserSessions.set(found.id, {
       sessionToken: incomingToken,
@@ -7254,7 +7866,7 @@ app.post("/api/auth/sync", (req, res) => {
     success: true,
     user: sanitizeUser(found),
     sessionToken,
-    users: db.users.map(sanitizeUser),
+    users: db.users.map(sanitizePublicUser),
   });
 });
 
@@ -7308,8 +7920,18 @@ async function handleUpdateUserProfile(req: express.Request, res: express.Respon
     });
   }
 
-  if (newPassword && confirmNewPassword !== undefined && String(newPassword) !== String(confirmNewPassword)) {
-    return res.status(400).json({ error: "Yangi parollar bir-biriga mos kelmadi!" });
+  const rawRequestedPassword = String(newPassword ?? req.body?.password ?? "").trim();
+  if (rawRequestedPassword) {
+    if (rawRequestedPassword.length < 4) {
+      return res.status(400).json({ error: "Yangi parol kamida 4 ta belgidan iborat bo'lishi kerak!" });
+    }
+    if (
+      confirmNewPassword !== undefined &&
+      String(confirmNewPassword).trim() !== "" &&
+      rawRequestedPassword !== String(confirmNewPassword).trim()
+    ) {
+      return res.status(400).json({ error: "Yangi parollar bir-biriga mos kelmadi!" });
+    }
   }
 
   if (username && String(username).trim().toLowerCase().replace(/^@+/, "") !== user.username.toLowerCase()) {
@@ -7366,26 +7988,30 @@ async function handleUpdateUserProfile(req: express.Request, res: express.Respon
       user.faceIdDataUrl = "";
       user.faceIdEnabled = false;
       delete (user as any).faceDescriptor;
+      delete (user as any).faceDescriptors;
     } else {
-      if (req.body.faceIdDataUrl !== undefined) {
+      if (typeof req.body.faceIdDataUrl === "string" && req.body.faceIdDataUrl.startsWith("data:image")) {
         user.faceIdDataUrl = String(req.body.faceIdDataUrl);
-        user.faceIdEnabled = Boolean(req.body.faceIdDataUrl);
-        if (!req.body.faceIdDataUrl) {
-          delete (user as any).faceDescriptor;
-        }
+        user.faceIdEnabled = true;
       }
       if (Array.isArray(req.body.faceDescriptor) && req.body.faceDescriptor.length >= 64) {
         const incomingDesc = req.body.faceDescriptor.map((n: any) => Number(n) || 0);
         (user as any).faceDescriptor = incomingDesc;
+        const prevSamples = Array.isArray((user as any).faceDescriptors)
+          ? ((user as any).faceDescriptors as number[][])
+          : [];
+        (user as any).faceDescriptors = [incomingDesc, ...prevSamples].slice(0, 4);
         user.faceIdEnabled = true;
       }
-      if (req.body.faceIdEnabled !== undefined) {
-        user.faceIdEnabled = Boolean(req.body.faceIdEnabled);
+      if (req.body.faceIdEnabled !== undefined && req.body.faceIdEnabled === true) {
+        user.faceIdEnabled = true;
       }
     }
-    if (newPassword && String(newPassword).trim().length >= 4) {
-      user.password = hashSecret(String(newPassword).trim());
+    if (rawRequestedPassword.length >= 4) {
+      user.password = hashSecret(rawRequestedPassword);
     }
+  } else if (isAdmin && rawRequestedPassword.length >= 4) {
+    user.password = hashSecret(rawRequestedPassword);
   }
 
   if (isAdmin) {
@@ -7402,15 +8028,16 @@ async function handleUpdateUserProfile(req: express.Request, res: express.Respon
 
   (user as any).updatedAt = new Date().toISOString();
   recalculateRanksAndRoles();
-  await upsertUserSnapshotToSql(user);
+  const sqlSaved = await upsertUserSnapshotToSql(user);
   saveDb(true);
-  void flushPlatformSnapshotToSql(JSON.stringify(db, null, 2));
+  await saveDbAsync();
 
   const allSanitized = db.users.map(sanitizePublicUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   res.json({
     success: true,
+    sqlSaved,
     user: sanitizeUser(user),
     users: allSanitized,
   });
@@ -7420,7 +8047,7 @@ app.put("/api/auth/profile/:id", handleUpdateUserProfile);
 app.put("/api/users/:id/profile", handleUpdateUserProfile);
 
 // Self-Service Delete Account (Hisobni o'chirish — frees up username & email for reuse)
-function handleDeleteUserAccount(req: express.Request, res: express.Response) {
+async function handleDeleteUserAccount(req: express.Request, res: express.Response) {
   const { id } = req.params;
   const caller = resolveSessionUser(req);
   const isAdmin = isValidAdminSession(req);
@@ -7436,6 +8063,7 @@ function handleDeleteUserAccount(req: express.Request, res: express.Response) {
   }
 
   const deletedUser = db.users[userIndex];
+  markUserRecentlyDeleted(id, deletedUser.email);
   db.users.splice(userIndex, 1);
 
   // Clean up follower/following references across remaining users
@@ -7452,10 +8080,10 @@ function handleDeleteUserAccount(req: express.Request, res: express.Response) {
   db.submissions = db.submissions.filter((s) => s.userId !== id);
 
   recalculateRanksAndRoles();
-  void deleteSqlUserByUid(id);
-  saveDb(true);
+  await deleteSqlUserByUidOrEmail(id, deletedUser.email);
+  await saveDbAsync();
 
-  const allSanitized = db.users.map(sanitizePublicUser);
+  const allSanitized = db.users.map(sanitizePublicUser).sort((a, b) => a.rank - b.rank);
   broadcastWs({ type: "users:updated", users: allSanitized });
 
   res.json({
@@ -7912,7 +8540,7 @@ app.put("/api/admin/governance/settings", async (req, res) => {
   return res.json({ success: true, aiRules: updated });
 });
 
-app.post("/api/admin/creators", (req, res) => {
+app.post("/api/admin/creators", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
 
   const { email, name, username, password, bio } = req.body;
@@ -7937,8 +8565,9 @@ app.post("/api/admin/creators", (req, res) => {
     }
     if (bio && String(bio).trim()) existingUser.bio = String(bio).trim();
     if (password && String(password).trim().length >= 4) {
-      existingUser.password = String(password).trim();
+      existingUser.password = hashSecret(String(password).trim());
     }
+    (existingUser as any).updatedAt = new Date().toISOString();
   } else {
     const baseUsername = username
       ? String(username).trim().toLowerCase().replace(/\s+/g, "_")
@@ -7967,13 +8596,16 @@ app.post("/api/admin/creators", (req, res) => {
       region: "Toshkent shahri",
       institution: "KITEST Akademiyasi",
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       isBanned: false,
     };
     db.users.push(existingUser);
   }
 
   recalculateRanksAndRoles();
-  saveDb();
+  await upsertUserSnapshotToSql(existingUser);
+  saveDb(true);
+  await saveDbAsync();
 
   res.json({
     success: true,
@@ -8161,7 +8793,7 @@ app.patch("/api/admin/users/:id/ban", (req, res) => {
   });
 });
 
-app.patch("/api/admin/users/:id/score", (req, res) => {
+app.patch("/api/admin/users/:id/score", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
 
   const { id } = req.params;
@@ -8234,8 +8866,12 @@ app.patch("/api/admin/users/:id/score", (req, res) => {
     }
   }
 
-  if (setPassword !== undefined && String(setPassword).trim().length >= 3) {
-    user.password = String(setPassword).trim();
+  if (setPassword !== undefined && String(setPassword).trim() !== "") {
+    const cleanPwd = String(setPassword).trim();
+    if (cleanPwd.length < 4) {
+      return res.status(400).json({ error: "Parol kamida 4 ta belgidan iborat bo'lishi kerak!" });
+    }
+    user.password = hashSecret(cleanPwd);
   }
 
   if (wheelSpinsLeft !== undefined && !isNaN(Number(wheelSpinsLeft))) {
@@ -8292,8 +8928,12 @@ app.patch("/api/admin/users/:id/score", (req, res) => {
   if (req.body.avatarUrl !== undefined) {
     user.avatarUrl = String(req.body.avatarUrl).trim();
   }
-  if (req.body.password !== undefined && String(req.body.password).trim().length >= 3) {
-    user.password = String(req.body.password).trim();
+  if (req.body.password !== undefined && String(req.body.password).trim() !== "") {
+    const cleanPwd = String(req.body.password).trim();
+    if (cleanPwd.length < 4) {
+      return res.status(400).json({ error: "Parol kamida 4 ta belgidan iborat bo'lishi kerak!" });
+    }
+    user.password = hashSecret(cleanPwd);
   }
   if (req.body.permissions && typeof req.body.permissions === "object") {
     (user as any).permissions = {
@@ -8311,8 +8951,11 @@ app.patch("/api/admin/users/:id/score", (req, res) => {
     user.scoreMultiplier = Math.max(1, Number(req.body.scoreMultiplier));
   }
 
+  (user as any).updatedAt = new Date().toISOString();
   recalculateRanksAndRoles();
-  saveDb();
+  await upsertUserSnapshotToSql(user);
+  saveDb(true);
+  await saveDbAsync();
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -8326,7 +8969,7 @@ app.patch("/api/admin/users/:id/score", (req, res) => {
 });
 
 // Full Admin User Edit & Permissions Update endpoint
-app.put("/api/admin/users/:id/permissions", (req, res) => {
+app.put("/api/admin/users/:id/permissions", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
   const { id } = req.params;
   const user = db.users.find((u) => u.id === id);
@@ -8374,8 +9017,12 @@ app.put("/api/admin/users/:id/permissions", (req, res) => {
     const conflict = db.users.find((o) => o.id !== user.id && o.email.toLowerCase() === cleanE);
     if (!conflict) user.email = cleanE;
   }
-  if (password !== undefined && String(password).trim().length >= 3) {
-    user.password = String(password).trim();
+  if (password !== undefined && String(password).trim() !== "") {
+    const cleanPwd = String(password).trim();
+    if (cleanPwd.length < 4) {
+      return res.status(400).json({ error: "Parol kamida 4 ta belgidan iborat bo'lishi kerak!" });
+    }
+    user.password = hashSecret(cleanPwd);
   }
   if (bio !== undefined) user.bio = String(bio).trim();
   if (region !== undefined) user.region = String(region).trim();
@@ -8431,8 +9078,11 @@ app.put("/api/admin/users/:id/permissions", (req, res) => {
     };
   }
 
+  (user as any).updatedAt = new Date().toISOString();
   recalculateRanksAndRoles();
-  saveDb();
+  await upsertUserSnapshotToSql(user);
+  saveDb(true);
+  await saveDbAsync();
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -8445,7 +9095,7 @@ app.put("/api/admin/users/:id/permissions", (req, res) => {
   });
 });
 
-app.put("/api/admin/users/:id", (req, res) => {
+app.put("/api/admin/users/:id", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
   const { id } = req.params;
   const user = db.users.find((u) => u.id === id);
@@ -8464,8 +9114,12 @@ app.put("/api/admin/users/:id", (req, res) => {
     const conflict = db.users.find((o) => o.id !== user.id && o.email.toLowerCase() === cleanE);
     if (!conflict) user.email = cleanE;
   }
-  if (body.password !== undefined && String(body.password).trim().length >= 3) {
-    user.password = String(body.password).trim();
+  if (body.password !== undefined && String(body.password).trim() !== "") {
+    const cleanPwd = String(body.password).trim();
+    if (cleanPwd.length < 4) {
+      return res.status(400).json({ error: "Parol kamida 4 ta belgidan iborat bo'lishi kerak!" });
+    }
+    user.password = hashSecret(cleanPwd);
   }
   if (body.bio !== undefined) user.bio = String(body.bio).trim();
   if (body.region !== undefined) user.region = String(body.region).trim();
@@ -8489,9 +9143,11 @@ app.put("/api/admin/users/:id", (req, res) => {
       ...body.permissions,
     };
   }
+  (user as any).updatedAt = new Date().toISOString();
   recalculateRanksAndRoles();
-  void upsertUserSnapshotToSql(user);
+  await upsertUserSnapshotToSql(user);
   saveDb(true);
+  await saveDbAsync();
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
   return res.json({
@@ -8503,7 +9159,25 @@ app.put("/api/admin/users/:id", (req, res) => {
 });
 
 // Create a brand new user directly from Admin Panel
-app.post("/api/admin/users", (req, res) => {
+// Full Admin Users List (includes emails, Face ID & verification status, zero cap)
+app.get("/api/admin/users", async (req, res) => {
+  if (!verifyAdmin(req, res)) return;
+  try {
+    await hydrationPromise;
+  } catch {}
+  await syncUsersFromSqlIfNeeded(true);
+  recalculateRanksAndRoles();
+  const fullUsers = db.users
+    .map(sanitizeUser)
+    .sort((a, b) => (a.rank || 99999) - (b.rank || 99999));
+  return res.json({
+    success: true,
+    total: fullUsers.length,
+    users: fullUsers,
+  });
+});
+
+app.post("/api/admin/users", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
   const {
     name,
@@ -8545,7 +9219,9 @@ app.post("/api/admin/users", (req, res) => {
     name: cleanName,
     username: finalUsername,
     email: finalEmail,
-    password: password && String(password).trim().length >= 3 ? String(password).trim() : "123456",
+    password: hashSecret(
+      password && String(password).trim().length >= 4 ? String(password).trim() : "123456"
+    ),
     role: role === "creator" ? "creator" : "user",
     rating: Math.max(0, Number(totalScore) || 0),
     ratingTitle: computeRatingTitle(Math.max(0, Number(totalScore) || 0)),
@@ -8567,13 +9243,15 @@ app.post("/api/admin/users", (req, res) => {
     followingUserIds: [],
     purchasedCertificates: [],
     createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
     isBanned: false,
   };
 
   db.users.push(newUser);
   recalculateRanksAndRoles();
-  void upsertUserSnapshotToSql(newUser);
+  await upsertUserSnapshotToSql(newUser);
   saveDb(true);
+  await saveDbAsync();
 
   const allSanitized = db.users.map(sanitizeUser);
   broadcastWs({ type: "users:updated", users: allSanitized });
@@ -8609,7 +9287,7 @@ app.get("/api/admin/media-config", (_req, res) => {
   res.json({
     success: true,
     entranceVideoUrl: db.securityConfig.entranceVideoUrl || "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-    bannerImageUrl: db.securityConfig.bannerImageUrl || "/public/assets/aistudio/Document_18_1_d651c584.jpg",
+    bannerImageUrl: db.securityConfig.bannerImageUrl || "/assets/aistudio/Document_18_1_d651c584.jpg",
     brandingLogoUrl: db.securityConfig.brandingLogoUrl || "",
     youtubeChannelUrl: db.securityConfig.youtubeChannelUrl || "https://www.youtube.com/@FC_UZB-67b",
     screenshotProtectionEnabled: db.securityConfig.screenshotProtectionEnabled,
@@ -8775,7 +9453,7 @@ const handleAdminBroadcastRoute = (req: express.Request, res: express.Response) 
 app.post("/api/admin/broadcast", handleAdminBroadcastRoute);
 app.post("/api/admin/chat/broadcast", handleAdminBroadcastRoute);
 
-app.delete("/api/admin/users/:id", (req, res) => {
+app.delete("/api/admin/users/:id", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
 
   const { id } = req.params;
@@ -8787,14 +9465,18 @@ app.delete("/api/admin/users/:id", (req, res) => {
     return res.status(400).json({ error: "Bosh adminni o'chirish mumkin emas!" });
   }
 
+  markUserRecentlyDeleted(id, user.email);
   db.users = db.users.filter((u) => u.id !== id);
   recalculateRanksAndRoles();
-  void deleteSqlUserByUid(id);
-  saveDb(true);
+  await deleteSqlUserByUidOrEmail(id, user.email);
+  await saveDbAsync();
+
+  const publicSanitized = db.users.map(sanitizePublicUser).sort((a, b) => a.rank - b.rank);
+  broadcastWs({ type: "users:updated", users: publicSanitized });
 
   res.json({
     success: true,
-    users: db.users.map(sanitizeUser),
+    users: db.users.map(sanitizeUser).sort((a, b) => (a.rank || 99999) - (b.rank || 99999)),
   });
 });
 
@@ -8804,7 +9486,7 @@ app.get("/api/cloud/sync-status", (_req, res) => {
     success: true,
     firestoreDatabaseId: "ai-studio-kitestdasturlash-2a8299c9-ca37-4a25-a804-24dbb801fb9e",
     projectId: "inspiring-radar-5mbw7",
-    status: "synchronized",
+    status: sqlHydrationCompleted ? "synchronized" : "hydrating",
     persistentFile: DB_FILE_PATH,
     backupFile: DB_BACKUP_PATH,
     lastSync: new Date().toISOString(),
@@ -8821,10 +9503,18 @@ app.get("/api/cloud/sync-status", (_req, res) => {
   });
 });
 
-// 2. Trigger Cloud Sync to Firestore and permanent disk backup
-app.post("/api/cloud/sync-firestore", (req, res) => {
+// 2. Trigger Cloud Sync to PostgreSQL Cloud SQL + permanent snapshot
+app.post("/api/cloud/sync-firestore", async (req, res) => {
   if (!verifyAdmin(req, res)) return;
-  saveDb();
+  await syncUsersFromSqlIfNeeded(true);
+  let syncedUsers = 0;
+  for (const u of db.users) {
+    if (!u.isIncognito && !String(u.id).startsWith("incognito_")) {
+      const ok = await upsertUserSnapshotToSql(u);
+      if (ok) syncedUsers++;
+    }
+  }
+  const snapshotOk = await saveDbAsync();
   try {
     const cloudSnapshotPath = path.join(process.cwd(), "firestore-cloud-snapshot.json");
     fs.writeFileSync(cloudSnapshotPath, JSON.stringify(db, null, 2), "utf-8");
@@ -8837,7 +9527,11 @@ app.post("/api/cloud/sync-firestore", (req, res) => {
 
   res.json({
     success: true,
-    message: "Google va Firebase Firestore xotirasi bilan 100% to'liq sinxronlandi! Barcha ma'lumotlar saqlandi va hech qachon o'chib ketmaydi.",
+    sqlSynced: snapshotOk,
+    syncedUsers,
+    message: snapshotOk
+      ? `${syncedUsers} ta foydalanuvchi va barcha ma’lumotlar Cloud SQL bulut bazasiga töliq saqlandi!`
+      : "Ma’lumotlar lokal zaxiraga saqlandi, Cloud SQL qayta ulanmoqda.",
     timestamp: new Date().toISOString(),
     recordCounts: {
       users: db.users.length,
@@ -9682,7 +10376,7 @@ app.post("/api/courses", (req, res) => {
   });
 });
 
-app.put("/api/courses/:id", (req, res) => {
+app.put("/api/courses/:id", async (req, res) => {
   const authInfo = verifyCreatorOrAdmin(req, res);
   if (!authInfo.authorized) return;
 
@@ -9755,8 +10449,8 @@ app.put("/api/courses/:id", (req, res) => {
     }));
   }
 
-  void upsertVideoCourseToSql(course);
-  saveDb(true);
+  await upsertVideoCourseToSql(course);
+  await saveDbAsync();
   broadcastWs({ type: "courses:updated", courses: db.courses });
   res.json({ success: true, course, courses: db.courses });
 });
@@ -12286,6 +12980,166 @@ Task Mode (${mode}): ${modeInstructions[mode]}`;
   });
 });
 
+function runIsolatedCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  stdinText: string,
+  timeoutMs = 5000
+): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean; durationMs: number }> {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const child = execFile(
+      command,
+      args,
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 128 * 1024,
+        killSignal: "SIGKILL",
+      },
+      (err, stdout, stderr) => {
+        const durationMs = Date.now() - start;
+        const timedOut = Boolean((err as any)?.killed || (err as any)?.signal === "SIGKILL");
+        const exitCode =
+          typeof (err as any)?.code === "number"
+            ? Number((err as any).code)
+            : err
+            ? 1
+            : 0;
+        resolve({
+          stdout: String(stdout || "").slice(0, 65536),
+          stderr: timedOut
+            ? `${String(stderr || "")}\n⏱️ Bajarish vaqti tugadi (${Math.round(timeoutMs / 1000)}s limit).`.trim()
+            : String(stderr || "").slice(0, 65536),
+          exitCode,
+          timedOut,
+          durationMs,
+        });
+      }
+    );
+    try {
+      if (child.stdin) {
+        if (stdinText) child.stdin.write(stdinText);
+        child.stdin.end();
+      }
+    } catch {}
+  });
+}
+
+app.post("/api/code/run", async (req, res) => {
+  const language = String(req.body?.language || "").trim().toLowerCase();
+  const code = String(req.body?.code || "");
+  const stdinText = String(req.body?.stdin || "");
+
+  if (!code.trim()) {
+    return res.status(400).json({ error: "Bajarish uchun kod kiritilishi shart!" });
+  }
+  if (code.length > 100_000) {
+    return res.status(400).json({ error: "Kod hajmi 100 KB dan oshmasligi kerak!" });
+  }
+
+  const supported = new Set(["python", "c", "cpp", "javascript", "typescript"]);
+  if (!supported.has(language)) {
+    return res.status(400).json({
+      error: `"${language}" tili server kompilyatorida qo'llab-quvvatlanmaydi. Mavjud tillar: python, cpp, c, javascript, typescript.`,
+    });
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kitest-run-"));
+  try {
+    if (language === "python") {
+      const pyFile = path.join(tmpDir, "main.py");
+      fs.writeFileSync(pyFile, code, "utf8");
+      const out = await runIsolatedCommand("python3", [pyFile], tmpDir, stdinText, 5000);
+      return res.json({
+        success: out.exitCode === 0,
+        language,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        compileTimeMs: 0,
+        runTimeMs: out.durationMs,
+        exitCode: out.exitCode,
+      });
+    }
+
+    if (language === "javascript") {
+      const jsFile = path.join(tmpDir, "main.mjs");
+      fs.writeFileSync(jsFile, code, "utf8");
+      const out = await runIsolatedCommand(process.execPath, [jsFile], tmpDir, stdinText, 5000);
+      return res.json({
+        success: out.exitCode === 0,
+        language,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        compileTimeMs: 0,
+        runTimeMs: out.durationMs,
+        exitCode: out.exitCode,
+      });
+    }
+
+    if (language === "typescript") {
+      const tsFile = path.join(tmpDir, "main.ts");
+      fs.writeFileSync(tsFile, code, "utf8");
+      const localTsxCli = path.join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
+      const out = fs.existsSync(localTsxCli)
+        ? await runIsolatedCommand(process.execPath, [localTsxCli, tsFile], tmpDir, stdinText, 6000)
+        : await runIsolatedCommand("tsx", [tsFile], tmpDir, stdinText, 6000);
+      return res.json({
+        success: out.exitCode === 0,
+        language,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        compileTimeMs: 0,
+        runTimeMs: out.durationMs,
+        exitCode: out.exitCode,
+      });
+    }
+
+    // C or C++
+    const isCpp = language === "cpp";
+    const srcFile = path.join(tmpDir, isCpp ? "main.cpp" : "main.c");
+    const binFile = path.join(tmpDir, "main.out");
+    fs.writeFileSync(srcFile, code, "utf8");
+    const compiler = isCpp ? "g++" : "gcc";
+    const compilerArgs = isCpp
+      ? ["-std=c++20", "-O2", srcFile, "-o", binFile]
+      : ["-std=c17", "-O2", srcFile, "-o", binFile];
+
+    const compileOut = await runIsolatedCommand(compiler, compilerArgs, tmpDir, "", 6000);
+    if (compileOut.exitCode !== 0 || !fs.existsSync(binFile)) {
+      return res.json({
+        success: false,
+        language,
+        stdout: compileOut.stdout,
+        stderr: compileOut.stderr || "Kompilyatsiya xatoligi yuz berdi.",
+        compileTimeMs: compileOut.durationMs,
+        runTimeMs: 0,
+        exitCode: compileOut.exitCode || 1,
+      });
+    }
+
+    const runOut = await runIsolatedCommand(binFile, [], tmpDir, stdinText, 5000);
+    return res.json({
+      success: runOut.exitCode === 0,
+      language,
+      stdout: runOut.stdout,
+      stderr: runOut.stderr,
+      compileTimeMs: compileOut.durationMs,
+      runTimeMs: runOut.durationMs,
+      exitCode: runOut.exitCode,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      error: err?.message || "Serverda kod bajarishda xatolik yuz berdi.",
+    });
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+});
+
 app.get("/api/ai-apps", async (_req, res) => {
   try {
     const sqlRows = await sqlDb.select().from(sqlPublishedAiApps);
@@ -12417,10 +13271,15 @@ app.post("/api/ai-apps", async (req, res) => {
     console.warn("[Publish AI App] SQL insert fallback:", err?.message);
   }
 
+  const reqOrigin =
+    (process.env.APP_URL ? process.env.APP_URL.replace(/\/+$/, "") : "") ||
+    `${req.protocol}://${req.get("host") || "localhost:3000"}`;
+
   return res.status(201).json({
     success: true,
     app: item,
-    publicUrl: `/?app=${encodeURIComponent(item.slug)}`,
+    publicUrl: `${reqOrigin}/app/${encodeURIComponent(item.slug)}/`,
+    liveUrl: `${reqOrigin}/live/${encodeURIComponent(item.slug)}`,
   });
 });
 
@@ -12840,11 +13699,83 @@ app.get("/sitemap.xml", (req, res) => {
 });
 
 // ==========================================
+// STANDALONE LIVE PUBLISHED APP HTML ROUTE
+// ==========================================
+app.get("/live/:slug", async (req, res) => {
+  const slug = String(req.params.slug || "").trim().toLowerCase();
+  let found = (db.publishedAiApps || []).find((a) => a.slug.toLowerCase() === slug);
+  if (found) {
+    found.viewsCount = (found.viewsCount || 0) + 1;
+    saveDb();
+  } else {
+    try {
+      const rows = await sqlDb
+        .select()
+        .from(sqlPublishedAiApps)
+        .where(eq(sqlPublishedAiApps.slug, slug))
+        .limit(1);
+      if (rows[0]) {
+        const r = rows[0];
+        found = {
+          id: `aiapp_${r.id}`,
+          slug: r.slug,
+          title: r.title,
+          description: r.description,
+          mode: (r.language as any) || "app",
+          prompt: "",
+          htmlCode: r.htmlContent,
+          authorId: r.authorId,
+          authorName: r.authorName,
+          viewsCount: (r.views || 0) + 1,
+          likesUserIds: [],
+          createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
+        };
+      }
+    } catch {}
+  }
+
+  if (!found) {
+    return res
+      .status(404)
+      .set({ "Content-Type": "text/html; charset=utf-8" })
+      .send(
+        `<!DOCTYPE html><html lang="uz"><head><meta charset="utf-8"><title>Topilmadi | KITEST</title></head><body style="font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center"><div><h1>404 · Sahifa topilmadi</h1><p>Bu havola o'chirilgan yoki mavjud emas.</p><a href="/" style="color:#38bdf8;font-weight:700">KITEST platformasiga qaytish</a></div></body></html>`
+      );
+  }
+
+  try {
+    await sqlDb
+      .update(sqlPublishedAiApps)
+      .set({ views: found.viewsCount })
+      .where(eq(sqlPublishedAiApps.slug, slug));
+  } catch {}
+
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  return res.status(200).send(found.htmlCode);
+});
+
+// ==========================================
 // VITE DEV SERVER & STATIC SERVING
 // ==========================================
 
 async function startServer() {
-  if (process.env.NODE_ENV !== "production") {
+  const distPath = path.join(process.cwd(), "dist");
+  const isBundledProduction =
+    process.env.NODE_ENV === "production" ||
+    ((process.argv[1] || "").endsWith(".cjs") && fs.existsSync(path.join(distPath, "index.html")));
+
+  // Support legacy /public/assets/* URLs identically in both dev and published internet builds
+  const distAssetsPath = path.join(distPath, "assets");
+  const publicAssetsPath = path.join(process.cwd(), "public", "assets");
+  if (fs.existsSync(distAssetsPath)) {
+    app.use("/public/assets", express.static(distAssetsPath));
+  }
+  if (fs.existsSync(publicAssetsPath)) {
+    app.use("/public/assets", express.static(publicAssetsPath));
+    app.use("/assets", express.static(publicAssetsPath));
+  }
+
+  if (!isBundledProduction) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -12864,7 +13795,6 @@ async function startServer() {
 
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     app.get("/book/:slug", (req, res) => {
       try {

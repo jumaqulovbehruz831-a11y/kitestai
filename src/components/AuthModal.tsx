@@ -145,7 +145,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         );
         onClose();
       } else {
-        setError(data.error || 'Google orqali kirishda xatolik yuz berdi');
+        setError(data.error || 'Google orqali kirişda xatolik yuz berdi');
       }
     } catch (err: unknown) {
       const parsed = getGoogleAuthErrorMessage(err);
@@ -156,7 +156,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   const handleAppleMockSignIn = () => {
-    setError("Apple ID orqali kirish xizmati tez kunda ishga tushiriladi. Hozircha Google, Face ID yoki Email tasdig'i orqali kiring!");
+    setError("Apple ID orqali kiriş xizmati tez kunda işga tuşiriladi. Hozirça Google, Face ID yoki Email tasdiği orqali kiring!");
   };
 
   const handleFaceModalVerified = async (
@@ -203,10 +203,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         );
         onClose();
       } else {
-        setError(data.error || 'Face ID orqali kirishda xatolik');
+        setError(data.error || 'Face ID orqali kirişda xatolik');
       }
     } catch {
-      setError("Server bilan bog'lanishda xatolik yuz berdi");
+      setError("Server bilan boğlanişda xatolik yuz berdi");
     } finally {
       setLoading(false);
     }
@@ -222,11 +222,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
       if (!resetVerificationProof) {
-        setError('Parolni tiklash uchun avval Email kodingizni tasdiqlang yoki Face ID orqali tiklang!');
+        setError('Parolni tiklaş uçun avval Email kodingizni tasdiqlang yoki Face ID orqali tiklang!');
         return;
       }
       if (confirmPassword && password !== confirmPassword) {
-        setError('Yangi parol va tasdiqlash paroli bir-biriga mos kelmadi!');
+        setError('Yangi parol va tasdiqlaş paroli bir-biriga mos kelmadi!');
         return;
       }
       setLoading(true);
@@ -250,10 +250,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
           onClose();
         } else {
-          setError(data.error || 'Parolni yangilashda xatolik yuz berdi');
+          setError(data.error || 'Parolni yangilaşda xatolik yuz berdi');
         }
       } catch {
-        setError("Server bilan bog'lanishda xatolik yuz berdi");
+        setError("Server bilan boğlanişda xatolik yuz berdi");
       } finally {
         setLoading(false);
       }
@@ -262,7 +262,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (mode === 'login') {
       if (!loginInput.trim() || !password) {
-        setError('Barcha maydonlarni to‘ldiring');
+        setError('Barça maydonlarni töldiring');
         return;
       }
 
@@ -304,22 +304,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           );
           onClose();
         } else {
-          setError(data.error || 'Login yoki parol noto‘g‘ri');
+          setError(data.error || 'Login yoki parol notöğri');
         }
       } catch {
-        setError("Server bilan bog'lanishda xatolik yuz berdi");
+        setError("Server bilan boğlanişda xatolik yuz berdi");
       } finally {
         setLoading(false);
       }
     } else {
       // Register Mode
       if (!username.trim() || !name.trim() || !email.trim() || !password) {
-        setError('Barcha majburiy maydonlarni to‘ldiring');
+        setError('Barça majburiy maydonlarni töldiring');
         return;
       }
 
       if (password.length < 4) {
-        setError('Parol kamida 4 ta belgidan iborat bo‘lishi kerak');
+        setError('Parol kamida 4 ta belgidan iborat bölişi kerak');
         return;
       }
 
@@ -329,7 +329,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
 
       if (!agreeTerms) {
-        setError('Davom etish uchun Foydalanish shartlariga rozilik bildiring');
+        setError('Davom etiş uçun Foydalaniş şartlariga rozilik bildiring');
         return;
       }
 
@@ -366,10 +366,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
           onClose();
         } else {
-          setError(data.error || 'Ro‘yxatdan o‘tishda xatolik yuz berdi');
+          setError(data.error || 'Röyxatdan ötişda xatolik yuz berdi');
         }
       } catch {
-        setError("Server bilan bog'lanishda xatolik yuz berdi");
+        setError("Server bilan boğlanişda xatolik yuz berdi");
       } finally {
         setLoading(false);
       }
@@ -414,15 +414,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <h2 className="text-2xl sm:text-[26px] font-black tracking-tight text-slate-900 mb-1">
               {mode === 'register'
-                ? 'Hisob yaratish'
+                ? 'Hisob yaratiş'
                 : mode === 'forgot'
-                ? 'Parolni tiklash'
-                : 'Tizimga kirish'}
+                ? 'Parolni tiklaş'
+                : 'Tizimga kiriş'}
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 font-medium">
               {mode === 'forgot'
-                ? 'Yangi parol o‘rnatib hisobingizga kiring'
-                : 'KITEST ta‘lim platformasiga xush kelibsiz!'}
+                ? 'Yangi parol örnatib hisobingizga kiring'
+                : 'KITEST ta‘lim platformasiga xuş kelibsiz!'}
             </p>
           </div>
 
@@ -460,10 +460,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 </div>
 
-                {/* 2. To'liq ismingiz */}
+                {/* 2. Töliq ismingiz */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    To&apos;liq ismingiz
+                    Töliq ismingiz
                   </label>
                   <div className="relative">
                     <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -615,8 +615,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <ScanFace className="w-4 h-4 text-sky-600" />
                   <span>
                     {enrolledFaceDataUrl
-                      ? '✅ Face ID biriktirildi (1-bosishda kirish faol)'
-                      : '👁️ Face ID qo‘shish (Kamera orqali 1-saqlash)'}
+                      ? '✅ Face ID biriktirildi (1-bosișda kiriş faol)'
+                      : '👁️ Face ID qöşiş (Kamera orqali 1-saqlaş)'}
                   </span>
                 </button>
 
@@ -630,11 +630,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500 cursor-pointer"
                   />
                   <label htmlFor="terms" className="text-xs text-slate-600 select-none cursor-pointer">
-                    Shartlarga roziman,{' '}
+                    Şartlarga roziman,{' '}
                     <span className="text-blue-600 font-semibold hover:underline">
-                      Foydalanish shartlari
+                      Foydalaniş şartlari
                     </span>{' '}
-                    bilan tanishib chiqdim
+                    bilan tanişib çiqdim
                   </label>
                 </div>
               </>
@@ -725,7 +725,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   className="w-full py-2.5 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <ScanFace className="w-4 h-4 text-amber-600" />
-                  <span>👁️ Yoki Face ID orqali parolni tiklash</span>
+                  <span>👁️ Yoki Face ID orqali parolni tiklaş</span>
                 </button>
               </>
             ) : (
@@ -790,7 +790,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   className="w-full py-2.5 px-3 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <ScanFace className="w-4 h-4 text-sky-600" />
-                  <span>👁️ Face ID orqali 1-soniyada kirish (Kamera)</span>
+                  <span>👁️ Face ID orqali 1-soniyada kiriş (Kamera)</span>
                 </button>
               </>
             )}
@@ -804,17 +804,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {mode === 'register' ? (
                 <>
                   <UserPlus className="w-4 h-4" />
-                  <span>{loading ? 'Yaratilmoqda...' : 'Ro‘yxatdan o‘tish'}</span>
+                  <span>{loading ? 'Yaratilmoqda...' : 'Röyxatdan ötiş'}</span>
                 </>
               ) : mode === 'forgot' ? (
                 <>
                   <Lock className="w-4 h-4" />
-                  <span>{loading ? 'Saqlanmoqda...' : '💾 Yangi Parolni Saqlash va Kirish'}</span>
+                  <span>{loading ? 'Saqlanmoqda...' : '💾 Yangi Parolni Saqlaş va Kiriş'}</span>
                 </>
               ) : (
                 <>
                   <LogIn className="w-4 h-4" />
-                  <span>{loading ? 'Kirilmoqda...' : 'Kirish'}</span>
+                  <span>{loading ? 'Kirilmoqda...' : 'Kiriş'}</span>
                 </>
               )}
             </button>
@@ -835,7 +835,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 disabled={loading}
                 onClick={handleRealGoogleModalSignIn}
                 className="py-2.5 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer disabled:opacity-50"
-                title="Google accountga kirish KITEST ilovasi uchun"
+                title="Google accountga kiriş KITEST ilovasi uçun"
               >
                 <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
                   <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -843,7 +843,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
                   <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
                 </svg>
-                <span className="truncate">Google bilan davom ettirish</span>
+                <span className="truncate">Google bilan davom ettiriş</span>
               </button>
 
               {/* Apple Button */}
@@ -855,7 +855,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <svg className="w-4 h-4 shrink-0 fill-current text-slate-900" viewBox="0 0 24 24">
                   <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.42c.67-.82 1.13-1.96.99-3.11-.97.04-2.16.65-2.85 1.46-.61.71-1.14 1.87-.99 2.99 1.09.08 2.18-.52 2.85-1.34z"/>
                 </svg>
-                <span className="truncate">Apple bilan davom ettirish</span>
+                <span className="truncate">Apple bilan davom ettiriş</span>
               </button>
             </div>
 
@@ -870,11 +870,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   }}
                   className="text-blue-600 font-bold hover:underline cursor-pointer"
                 >
-                  ← Kirish oynasiga qaytish
+                  ← Kiriş oynasiga qaytiş
                 </button>
               ) : mode === 'register' ? (
                 <span>
-                  Allaqachon hisobingiz bormi?{' '}
+                  Allaqaçon hisobingiz bormi?{' '}
                   <button
                     type="button"
                     onClick={() => {
@@ -883,12 +883,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     }}
                     className="text-blue-600 font-bold hover:underline cursor-pointer"
                   >
-                    Kirish
+                    Kiriş
                   </button>
                 </span>
               ) : (
                 <span>
-                  Hisobingiz yo‘qmi?{' '}
+                  Hisobingiz yöqmi?{' '}
                   <button
                     type="button"
                     onClick={() => {
@@ -897,7 +897,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     }}
                     className="text-blue-600 font-bold hover:underline cursor-pointer"
                   >
-                    Ro‘yxatdan o‘tish
+                    Röyxatdan ötiş
                   </button>
                 </span>
               )}
@@ -914,10 +914,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           mode={faceScannerMode}
           title={
             faceScannerMode === 'enroll'
-              ? '📸 Face ID Kiritish va Saqlash'
+              ? '📸 Face ID Kiritiş va Saqlaş'
               : faceScannerMode === 'forgot'
-              ? '🔑 Parolni Tiklash (Face ID)'
-              : '👁️ Face ID orqali Kirish'
+              ? '🔑 Parolni Tiklaş (Face ID)'
+              : '👁️ Face ID orqali Kiriş'
           }
           onClose={() => setFaceScannerMode(null)}
           onEnrolled={(url, descriptor) => {
@@ -962,8 +962,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         title={mode === 'register' ? 'Hisob yaratilmoqda' : 'Tizimga kirilmoqda'}
         subtitle={
           mode === 'register'
-            ? "Yangi o'quvchi profili yaratilmoqda va bazaga kiritilmoqda..."
-            : "Foydalanuvchi ma'lumotlari tekshirilmoqda va sessiya yuklanmoqda..."
+            ? "Yangi öquvçi profili yaratilmoqda va bazaga kiritilmoqda..."
+            : "Foydalanuvçi ma'lumotlari tekşirilmoqda va sessiya yuklanmoqda..."
         }
       />
     </>

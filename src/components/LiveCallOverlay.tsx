@@ -44,12 +44,16 @@ export interface IncomingCallSignalPayload {
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
   reason?: string;
+  _sigId?: string;
 }
 
 interface LiveCallOverlayProps {
   currentUser: User | null;
   session: ActiveCallSession | null;
   latestSignal: IncomingCallSignalPayload | null;
+  signalQueue?: IncomingCallSignalPayload[];
+  onConsumeSignals?: (sigIds: string[]) => void;
+  onForwardSignal?: (sig: IncomingCallSignalPayload) => void;
   soundEnabled?: boolean;
   onUpdateSession: React.Dispatch<React.SetStateAction<ActiveCallSession | null>>;
   onStopRingtone?: () => void;
@@ -86,6 +90,9 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
   currentUser,
   session,
   latestSignal,
+  signalQueue = [],
+  onConsumeSignals,
+  onForwardSignal,
   soundEnabled = true,
   onUpdateSession,
   onStopRingtone,
@@ -105,6 +112,9 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const activeCallIdRef = useRef<string | null>(null);
   const initializedOutgoingIdRef = useRef<string | null>(null);
+  const offerSentForCallRef = useRef<string | null>(null);
+  const processedSigKeysRef = useRef<Set<string>>(new Set());
+  const signalChainRef = useRef<Promise<void>>(Promise.resolve());
   const ringbackTimerRef = useRef<number | null>(null);
   const localVideoElRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoElRef = useRef<HTMLVideoElement | null>(null);
@@ -170,6 +180,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
     remoteStreamRef.current = null;
     pendingIceRef.current = [];
     initializedOutgoingIdRef.current = null;
+    offerSentForCallRef.current = null;
     activeCallIdRef.current = null;
   }, []);
 
@@ -205,7 +216,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
     if (silentTrack) fallbackStream.addTrack(silentTrack);
     localStreamRef.current = fallbackStream;
     setVideoEnabled(false);
-    setMediaNotice("Mikrofon/kameralar cheklangan (tinglash rejimi faol).");
+    setMediaNotice("Mikrofon/kameralar çeklangan (tinglaş rejimi faol).");
     return fallbackStream;
   }, []);
 
@@ -270,6 +281,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
       pc.onconnectionstatechange = () => {
         const state = pc.connectionState;
         if (state === 'connected') {
+          setMediaNotice(null);
           if (ringbackTimerRef.current) {
             window.clearInterval(ringbackTimerRef.current);
             ringbackTimerRef.current = null;
@@ -283,7 +295,15 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
                 }
               : prev
           );
+          attachMediaElements();
           playKitestSound('success', soundEnabled);
+        } else if (state === 'disconnected') {
+          setMediaNotice("Aloqa kuçsizlandi, qayta tiklanmoqda...");
+          try {
+            if (typeof (pc as any).restartIce === 'function') {
+              (pc as any).restartIce();
+            }
+          } catch {}
         } else if (state === 'failed' || state === 'closed') {
           onUpdateSession((prev) => {
             if (!prev || prev.callId !== callId) return prev;
@@ -353,16 +373,59 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
     }
   }, [session, cleanupPeerAndMedia]);
 
-  // Handle incoming signaling messages for the active call
+  // Fast HTTP signal polling backup during active calls (750ms) so ICE/offer/answer never stalls
   useEffect(() => {
-    if (!latestSignal || !session) return;
-    if (latestSignal.callId && latestSignal.callId !== session.callId) return;
+    if (!session || !currentUser?.id) return;
+    const pollSignals = async () => {
+      try {
+        const headers = await getKitestAuthHeaders();
+        const res = await fetch(
+          `/api/call/signals?userId=${encodeURIComponent(currentUser.id)}`,
+          { headers }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data?.signals)) {
+          for (const sig of data.signals) {
+            onForwardSignal?.(sig);
+          }
+        }
+      } catch {}
+    };
+    const timer = window.setInterval(() => {
+      void pollSignals();
+    }, 750);
+    return () => window.clearInterval(timer);
+  }, [session?.callId, currentUser?.id, onForwardSignal]);
 
-    const handleSignal = async () => {
+  // Process all queued signaling messages in strict FIFO order without drops
+  useEffect(() => {
+    const batch: IncomingCallSignalPayload[] = [
+      ...(Array.isArray(signalQueue) ? signalQueue : []),
+      ...(latestSignal ? [latestSignal] : []),
+    ];
+    if (batch.length === 0 || !session) return;
+
+    const processSingleSignal = async (sig: IncomingCallSignalPayload) => {
+      if (!sig || !sig.type) return;
+      if (sig.callId && sig.callId !== session.callId) return;
+
+      const dedupKey =
+        sig._sigId ||
+        `${sig.type}:${sig.callId}:${sig.sdp?.type || ''}:${sig.candidate?.candidate || ''}`;
+      if (processedSigKeysRef.current.has(dedupKey)) return;
+      processedSigKeysRef.current.add(dedupKey);
+      if (processedSigKeysRef.current.size > 300) {
+        const first = processedSigKeysRef.current.values().next().value;
+        if (first) processedSigKeysRef.current.delete(first);
+      }
+
       const targetId = session.peerUser.id;
       const callId = session.callId;
 
-      if (latestSignal.type === 'call:accept' && session.direction === 'outgoing') {
+      if (sig.type === 'call:accept' && session.direction === 'outgoing') {
+        if (offerSentForCallRef.current === callId) return;
+        offerSentForCallRef.current = callId;
         if (ringbackTimerRef.current) {
           window.clearInterval(ringbackTimerRef.current);
           ringbackTimerRef.current = null;
@@ -377,11 +440,14 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
         });
         await pc.setLocalDescription(offer);
         await sendSignal('call:offer', targetId, callId, { sdp: offer });
-      } else if (latestSignal.type === 'call:offer' && latestSignal.sdp) {
+      } else if (sig.type === 'call:offer' && sig.sdp) {
         const pc =
           pcRef.current ||
           (await createPeerConnection(targetId, callId, session.callType === 'video'));
-        await pc.setRemoteDescription(new RTCSessionDescription(latestSignal.sdp));
+        if (pc.remoteDescription && pc.signalingState !== 'have-local-offer') {
+          return;
+        }
+        await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
         for (const cand of pendingIceRef.current) {
           try {
             await pc.addIceCandidate(new RTCIceCandidate(cand));
@@ -396,8 +462,9 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
             ? { ...prev, status: 'connected', startedAt: prev.startedAt || Date.now() }
             : prev
         );
-      } else if (latestSignal.type === 'call:answer' && latestSignal.sdp && pcRef.current) {
-        await pcRef.current.setRemoteDescription(new RTCSessionDescription(latestSignal.sdp));
+      } else if (sig.type === 'call:answer' && sig.sdp && pcRef.current) {
+        if (pcRef.current.signalingState !== 'have-local-offer') return;
+        await pcRef.current.setRemoteDescription(new RTCSessionDescription(sig.sdp));
         for (const cand of pendingIceRef.current) {
           try {
             await pcRef.current.addIceCandidate(new RTCIceCandidate(cand));
@@ -409,18 +476,18 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
             ? { ...prev, status: 'connected', startedAt: prev.startedAt || Date.now() }
             : prev
         );
-      } else if (latestSignal.type === 'call:ice' && latestSignal.candidate) {
+      } else if (sig.type === 'call:ice' && sig.candidate) {
         if (pcRef.current && pcRef.current.remoteDescription) {
           try {
-            await pcRef.current.addIceCandidate(new RTCIceCandidate(latestSignal.candidate));
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(sig.candidate));
           } catch {}
         } else {
-          pendingIceRef.current.push(latestSignal.candidate);
+          pendingIceRef.current.push(sig.candidate);
         }
       } else if (
-        latestSignal.type === 'call:decline' ||
-        latestSignal.type === 'call:end' ||
-        latestSignal.type === 'call:busy'
+        sig.type === 'call:decline' ||
+        sig.type === 'call:end' ||
+        sig.type === 'call:busy'
       ) {
         onStopRingtone?.();
         playKitestSound('warning', soundEnabled);
@@ -429,15 +496,26 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
       }
     };
 
-    void handleSignal();
+    const consumedIds: string[] = [];
+    for (const sig of batch) {
+      if (sig._sigId) consumedIds.push(sig._sigId);
+      signalChainRef.current = signalChainRef.current
+        .then(() => processSingleSignal(sig))
+        .catch(() => {});
+    }
+    if (consumedIds.length > 0) {
+      onConsumeSignals?.(consumedIds);
+    }
   }, [
     latestSignal,
+    signalQueue,
     session,
     createPeerConnection,
     sendSignal,
     onUpdateSession,
     cleanupPeerAndMedia,
     onStopRingtone,
+    onConsumeSignals,
     soundEnabled,
   ]);
 
@@ -489,6 +567,10 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
   const handleAcceptIncoming = async () => {
     onStopRingtone?.();
     playKitestSound('success', soundEnabled);
+    if (remoteAudioElRef.current) {
+      remoteAudioElRef.current.muted = false;
+      remoteAudioElRef.current.play().catch(() => {});
+    }
     onUpdateSession((prev) => (prev ? { ...prev, status: 'connecting' } : null));
     await createPeerConnection(
       session.peerUser.id,
@@ -573,7 +655,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
             type="button"
             onClick={() => setIsMinimized(false)}
             className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-            title="Kattalashtirish"
+            title="Kattalaştiriş"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
@@ -581,7 +663,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
             type="button"
             onClick={() => void handleDeclineOrEnd()}
             className="p-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
-            title="Yakunlash"
+            title="Yakunlaş"
           >
             <PhoneOff className="w-3.5 h-3.5" />
           </button>
@@ -600,14 +682,14 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
           <div className="flex items-center gap-2 text-xs text-slate-300">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <span className="font-semibold">
-              {session.callType === 'video' ? 'Jonli Video Qo‘ng‘iroq' : 'Jonli Ovozli Qo‘ng‘iroq'}
+              {session.callType === 'video' ? 'Jonli Video Qönğiroq' : 'Jonli Ovozli Qönğiroq'}
             </span>
             <span className="text-slate-500">·</span>
             <span className="font-mono tabular-nums text-emerald-400">
               {session.status === 'ringing_out'
-                ? 'Chaqirilmoqda...'
+                ? 'Çaqirilmoqda...'
                 : session.status === 'ringing_in'
-                ? 'Kiruvchi qo‘ng‘iroq'
+                ? 'Kiruvçi qönğiroq'
                 : session.status === 'connecting'
                 ? 'Ulanmoqda...'
                 : formattedTime}
@@ -618,7 +700,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
               type="button"
               onClick={() => setIsMinimized(true)}
               className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-              title="Kichiklashtirish"
+              title="Kiçiklaştiriş"
             >
               <Minimize2 className="w-4 h-4" />
             </button>
@@ -710,7 +792,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
                 className="py-3.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 <PhoneOff className="w-4 h-4" />
-                <span>Rad etish</span>
+                <span>Rad etiş</span>
               </button>
               <button
                 type="button"
@@ -722,7 +804,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
                 ) : (
                   <PhoneIncoming className="w-4 h-4" />
                 )}
-                <span>Javob berish</span>
+                <span>Javob beriş</span>
               </button>
             </div>
           ) : (
@@ -735,7 +817,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
                     ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
                     : 'bg-slate-800 border-slate-700 hover:bg-slate-700 text-white'
                 }`}
-                title={micMuted ? 'Mikrofonni yoqish' : "Mikrofonni o'chirish"}
+                title={micMuted ? 'Mikrofonni yoqiş' : 'Mikrofonni öçiriş'}
               >
                 {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
               </button>
@@ -749,7 +831,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
                       ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
                       : 'bg-slate-800 border-slate-700 hover:bg-slate-700 text-white'
                   }`}
-                  title={videoEnabled ? "Kamerani o'chirish" : 'Kamerani yoqish'}
+                  title={videoEnabled ? 'Kamerani öçiriş' : 'Kamerani yoqiş'}
                 >
                   {videoEnabled ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
                 </button>
@@ -763,7 +845,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
                     ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
                     : 'bg-slate-800 border-slate-700 hover:bg-slate-700 text-white'
                 }`}
-                title={speakerEnabled ? "Ovozni o'chirish" : 'Ovozni yoqish'}
+                title={speakerEnabled ? 'Ovozni öçiriş' : 'Ovozni yoqiş'}
               >
                 {speakerEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
               </button>
@@ -774,7 +856,7 @@ export const LiveCallOverlay: React.FC<LiveCallOverlayProps> = ({
                 className="px-6 py-3.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm flex items-center gap-2 cursor-pointer shadow-lg shadow-rose-600/30"
               >
                 <PhoneOff className="w-5 h-5" />
-                <span>Tugatish</span>
+                <span>Tugatiş</span>
               </button>
             </div>
           )}

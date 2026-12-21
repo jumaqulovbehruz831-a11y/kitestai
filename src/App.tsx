@@ -93,6 +93,7 @@ import {
   KitestSplashScreen,
 } from './components/KitestKiteLogo';
 import { KitestFloatingRobotMascot } from './components/KitestFloatingRobotMascot';
+import { NewYearOverlay, triggerSantaFlightNow, triggerScreenEmotionBurst } from './components/NewYearOverlay';
 import { KitestAiSideDrawer } from './components/KitestAiSideDrawer';
 import { UzbekistanRegionsModal } from './components/UzbekistanRegionsModal';
 import {
@@ -104,6 +105,11 @@ import {
   InviteOnlineUsersModal,
   InviteModalOptions,
 } from './components/InviteOnlineUsersModal';
+import {
+  LiveCallOverlay,
+  ActiveCallSession,
+  IncomingCallSignalPayload,
+} from './components/LiveCallOverlay';
 import {
   User,
   TestItem,
@@ -454,7 +460,7 @@ export default function App() {
   // Single active session concurrency security alert ("bitta accountga bir paytning ozida ikkikishi kirib bolmasoin")
   const [isSecurityAlertOpen, setIsSecurityAlertOpen] = useState(false);
   const [securityAlertMessage, setSecurityAlertMessage] = useState(
-    "⚠️ Xavfsizlik ogohlantiruvi: Ushbu hisobga boshqa qurilmadan kirildi. Bir vaqtning o'zida ikkita kishi bitta hisobdan foydalana olmaydi!"
+    "⚠️ Xavfsizlik ogohlantiruvi: Uşbu hisobga boşqa qurilmadan kirildi. Bir vaqtning özida ikkita kişi bitta hisobdan foydalana olmaydi!"
   );
 
   // Theme state: read saved theme or default to clean Mohirdev light mode
@@ -540,6 +546,26 @@ export default function App() {
     playKitestSound('click', soundEnabled);
     const next = theme === 'dark' ? 'light' : 'dark';
     applyPlatformTheme(next);
+  };
+
+  const [newYearMode, setNewYearMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kitest_new_year_mode') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleNewYearMode = () => {
+    setNewYearMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('kitest_new_year_mode', String(next));
+        window.dispatchEvent(new Event('kitest:newyear-change'));
+      } catch {}
+      playKitestSound('click', soundEnabled);
+      return next;
+    });
   };
 
   const handleToggleSound = () => {
@@ -762,6 +788,138 @@ export default function App() {
   const [inviteModalOptions, setInviteModalOptions] = useState<InviteModalOptions | null>(null);
   const seenInviteIdsRef = useRef<Set<string>>(new Set());
 
+  // Real-time WebRTC Voice & Video Call State
+  const wsRef = useRef<WebSocket | null>(null);
+  const [activeCallSession, setActiveCallSession] = useState<ActiveCallSession | null>(null);
+  const activeCallSessionRef = useRef<ActiveCallSession | null>(null);
+  const [latestCallSignal, setLatestCallSignal] = useState<IncomingCallSignalPayload | null>(null);
+  const [callSignalQueue, setCallSignalQueue] = useState<IncomingCallSignalPayload[]>([]);
+  const seenCallRingIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    activeCallSessionRef.current = activeCallSession;
+    if (!activeCallSession) {
+      setCallSignalQueue([]);
+      setLatestCallSignal(null);
+    }
+  }, [activeCallSession]);
+
+  const sendWsCallPayload = useCallback((payload: Record<string, any>): boolean => {
+    const sock = wsRef.current;
+    if (sock && sock.readyState === WebSocket.OPEN) {
+      try {
+        sock.send(JSON.stringify(payload));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }, []);
+
+  const startLiveCall = useCallback(
+    (
+      targetUser: {
+        id: string;
+        name: string;
+        username?: string;
+        avatarUrl?: string;
+        role?: string;
+      },
+      callType: 'voice' | 'video' = 'voice'
+    ) => {
+      if (!currentUser || currentUser.isIncognito) {
+        openDedicatedAuthPage('login');
+        return;
+      }
+      if (!targetUser?.id || targetUser.id === currentUser.id) return;
+      const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      stopIncomingCallRingtone();
+      setIsInviteModalOpen(false);
+      setActiveCallSession({
+        callId,
+        direction: 'outgoing',
+        callType,
+        peerUser: {
+          id: targetUser.id,
+          name: targetUser.name || targetUser.username || 'Foydalanuvchi',
+          username: targetUser.username || targetUser.name || 'user',
+          avatarUrl: targetUser.avatarUrl,
+          role: targetUser.role,
+        },
+        status: 'ringing_out',
+        startedAt: Date.now(),
+      });
+    },
+    [currentUser]
+  );
+
+  const handleIncomingCallSignal = useCallback(
+    (sig: IncomingCallSignalPayload) => {
+      if (!sig || !sig.type || !sig.callId || !currentUser?.id) return;
+      if (sig.fromUserId === currentUser.id) return;
+      if (sig.targetUserId && sig.targetUserId !== currentUser.id) return;
+
+      if (sig.type === 'call:ring') {
+        if (seenCallRingIdsRef.current.has(sig.callId)) return;
+        seenCallRingIdsRef.current.add(sig.callId);
+
+        const currentActive = activeCallSessionRef.current;
+        if (currentActive && currentActive.callId !== sig.callId && currentActive.status !== 'ended') {
+          const busyPayload = {
+            type: 'call:busy',
+            callId: sig.callId,
+            callType: sig.callType || 'voice',
+            fromUserId: currentUser.id,
+            fromName: currentUser.name,
+            fromUsername: currentUser.username,
+            targetUserId: sig.fromUserId,
+          };
+          sendWsCallPayload(busyPayload);
+          fetch('/api/call/signal', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(busyPayload),
+          }).catch(() => {});
+          return;
+        }
+
+        setActiveCallSession({
+          callId: sig.callId,
+          direction: 'incoming',
+          callType: sig.callType === 'video' ? 'video' : 'voice',
+          peerUser: {
+            id: sig.fromUserId,
+            name: sig.fromName || sig.fromUsername || 'Foydalanuvchi',
+            username: sig.fromUsername || 'user',
+            avatarUrl: sig.fromAvatar,
+          },
+          status: 'ringing_in',
+          startedAt: Date.now(),
+        });
+        playIncomingCallRingtone();
+        return;
+      }
+
+      if (sig.type === 'call:decline' || sig.type === 'call:end' || sig.type === 'call:busy') {
+        stopIncomingCallRingtone();
+      }
+      const queuedSig: IncomingCallSignalPayload = {
+        ...sig,
+        _sigId: sig._sigId || `csig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      };
+      setCallSignalQueue((prev) => [...prev.slice(-80), queuedSig]);
+      setLatestCallSignal(queuedSig);
+    },
+    [currentUser?.id, currentUser?.name, currentUser?.username, sendWsCallPayload]
+  );
+
+  const consumeCallSignals = useCallback((sigIds: string[]) => {
+    if (!sigIds || sigIds.length === 0) return;
+    const dropSet = new Set(sigIds);
+    setCallSignalQueue((prev) => prev.filter((item) => !item._sigId || !dropSet.has(item._sigId)));
+  }, []);
+
   const openInviteModal = useCallback((opts?: InviteModalOptions) => {
     setInviteModalOptions(opts || { defaultType: 'quiz' });
     setIsInviteModalOpen(true);
@@ -776,8 +934,27 @@ export default function App() {
     pin?: string;
     testId?: string;
     targetTab?: string;
+    senderId?: string;
+    senderName?: string;
+    senderUsername?: string;
   }) => {
     const itype = String(inv.inviteType || '');
+    if (itype === 'voice_call' || itype === 'video_call') {
+      if (inv.senderId) {
+        const matchedSender = users.find((u) => u.id === inv.senderId);
+        startLiveCall(
+          matchedSender || {
+            id: inv.senderId,
+            name: inv.senderName || inv.senderUsername || 'Foydalanuvchi',
+            username: inv.senderUsername || 'user',
+          },
+          itype === 'video_call' ? 'video' : 'voice'
+        );
+      } else {
+        navigateTab('kitestgram');
+      }
+      return;
+    }
     if (itype === 'quiz') {
       if (inv.pin) {
         setLiteJoinPin(String(inv.pin));
@@ -986,9 +1163,23 @@ export default function App() {
               (u.username || '').toLowerCase() === prev.username.toLowerCase())
         );
         if (found) {
+          // CRITICAL: GET /api/state returns sanitizePublicUser (strips email, phone, faceIdEnabled, faceIdDataUrl, savedNotes, 2FA).
+          // Merge over prev so private self fields are NEVER wiped on state refresh!
           const mergedFound: User = {
+            ...prev,
             ...found,
             email: found.email || prev.email || '',
+            phone: (found as any).phone ?? prev.phone,
+            faceIdEnabled: (found as any).faceIdEnabled ?? prev.faceIdEnabled,
+            faceIdDataUrl: (found as any).faceIdDataUrl ?? prev.faceIdDataUrl,
+            emailVerified: (found as any).emailVerified ?? prev.emailVerified,
+            twoFactorEnabled: (found as any).twoFactorEnabled ?? prev.twoFactorEnabled,
+            twoFactorMethods: (found as any).twoFactorMethods ?? prev.twoFactorMethods,
+            twoFactorHasPin8: (found as any).twoFactorHasPin8 ?? prev.twoFactorHasPin8,
+            twoFactorBackupCodesRemaining:
+              (found as any).twoFactorBackupCodesRemaining ?? prev.twoFactorBackupCodesRemaining,
+            savedNotes: (found as any).savedNotes ?? prev.savedNotes,
+            claimedMissions: (found as any).claimedMissions ?? prev.claimedMissions,
           };
           const isFoundAdmin =
             mergedFound.role === 'admin' ||
@@ -1011,7 +1202,29 @@ export default function App() {
               .then((r) => r.json())
               .then((syncData) => {
                 if (syncData?.sessionToken) {
-                  setInMemoryUserSessionToken(syncData.sessionToken);
+                  setInMemoryUserSessionToken(syncData.sessionToken, {
+                    ephemeralOnly: isFoundAdmin,
+                  });
+                }
+                if (syncData?.user && syncData.user.id === mergedFound.id) {
+                  const fullSynced: User = {
+                    ...mergedFound,
+                    ...syncData.user,
+                    email: syncData.user.email || mergedFound.email || '',
+                  };
+                  const syncTime = new Date((fullSynced as any).updatedAt || 0).getTime();
+                  setCurrentUser((cur) => {
+                    if (!cur || cur.id !== fullSynced.id) return cur;
+                    const curTime = new Date((cur as any).updatedAt || 0).getTime();
+                    if (curTime > syncTime && syncTime > 0) return cur;
+                    try {
+                      if (fullSynced.role !== 'admin' && !fullSynced.isIncognito) {
+                        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(fullSynced));
+                      }
+                    } catch {}
+                    setInMemoryUserContext(fullSynced);
+                    return fullSynced;
+                  });
                 }
                 window.dispatchEvent(new Event('kitest:auth_ready'));
               })
@@ -1020,7 +1233,7 @@ export default function App() {
           setInMemoryUserContext(mergedFound);
           return mergedFound;
         } else {
-          // Automatically sync existing client session into server db.users so they are added to Foydalanuvchilar
+          // Automatically sync existing client session into server db.users so they are added to Foydalanuvçilar
           const existingToken = getInMemoryUserSessionToken();
           fetch('/api/auth/sync', {
             method: 'POST',
@@ -1029,8 +1242,13 @@ export default function App() {
           })
             .then((r) => r.json())
             .then((syncData) => {
-              if (syncData?.sessionToken && !prev.isIncognito && prev.role !== 'admin') {
-                setInMemoryUserSessionToken(syncData.sessionToken);
+              if (syncData?.sessionToken && !prev.isIncognito) {
+                const isPrevAdmin =
+                  prev.role === 'admin' ||
+                  (prev.email || '').trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+                setInMemoryUserSessionToken(syncData.sessionToken, {
+                  ephemeralOnly: isPrevAdmin,
+                });
               }
               if (syncData?.user) {
                 localStorage.setItem(
@@ -1110,6 +1328,7 @@ export default function App() {
     adminTokenFromServer?: string
   ) => {
     playKitestSound('success', soundEnabled);
+    setIsSecurityAlertOpen(false);
     setCurrentUser(user);
     setHasEnteredPortal(true);
     const isAdminAccount =
@@ -1495,6 +1714,11 @@ export default function App() {
               }
             }
           }
+          if (Array.isArray(data.pendingCallSignals) && data.pendingCallSignals.length > 0 && currentUser?.id) {
+            for (const sig of data.pendingCallSignals) {
+              handleIncomingCallSignal(sig);
+            }
+          }
         }
       } catch {}
     };
@@ -1713,6 +1937,22 @@ export default function App() {
         if (detail.theme === 'dark' || detail.theme === 'light') {
           applyPlatformTheme(detail.theme);
         }
+        if (detail.snowMode === 'on' || detail.snowMode === 'off' || detail.snowMode === 'toggle') {
+          setNewYearMode((prev) => {
+            const next = detail.snowMode === 'on' ? true : detail.snowMode === 'off' ? false : !prev;
+            try {
+              localStorage.setItem('kitest_new_year_mode', String(next));
+              window.dispatchEvent(new Event('kitest:newyear-change'));
+            } catch {}
+            return next;
+          });
+        }
+        if (detail.triggerSanta) {
+          triggerSantaFlightNow();
+        }
+        if (detail.emotionBurst) {
+          triggerScreenEmotionBurst(String(detail.emotionBurst), 14);
+        }
         const modal = String(detail.openModal || '').trim();
         if (modal === 'profile') {
           if (currentUser && !currentUser.isIncognito) {
@@ -1877,6 +2117,7 @@ export default function App() {
     const connectWs = () => {
       try {
         ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat`);
+        wsRef.current = ws;
         ws.onopen = () => {
           if (currentUser?.id && ws?.readyState === WebSocket.OPEN) {
             ws.send(
@@ -1891,8 +2132,12 @@ export default function App() {
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
+            if (typeof data?.type === 'string' && data.type.startsWith('call:')) {
+              handleIncomingCallSignal(data);
+              return;
+            }
             if (data.type === 'auth:force_logout') {
-              if (currentUser && data.userId === currentUser.id) {
+              if (currentUser && data.userId === currentUser.id && data.forceRevoke === true) {
                 const currentStoredToken = getInMemoryUserSessionToken();
                 if (data.newSessionToken && data.newSessionToken !== currentStoredToken) {
                   playKitestSound('warning', soundEnabled);
@@ -1904,7 +2149,7 @@ export default function App() {
                   } catch {}
                   setSecurityAlertMessage(
                     data.reason ||
-                      "⚠️ Xavfsizlik ogohlantiruvi: Ushbu hisobga boshqa qurilmadan kirildi. Bir vaqtning o'zida ikkita kishi bitta hisobdan foydalana olmaydi!"
+                      "⚠️ Xavfsizlik ogohlantiruvi: Sessiyangiz xavfsizlik sozlamalari orqali yakunlandi. Qaytadan kiring!"
                   );
                   setIsSecurityAlertOpen(true);
                 }
@@ -1960,6 +2205,7 @@ export default function App() {
           } catch {}
         };
         ws.onclose = () => {
+          if (wsRef.current === ws) wsRef.current = null;
           reconnectTimer = setTimeout(connectWs, 3500);
         };
       } catch {}
@@ -1967,10 +2213,11 @@ export default function App() {
 
     connectWs();
     return () => {
+      if (wsRef.current === ws) wsRef.current = null;
       if (ws) ws.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, [currentUser, soundEnabled, currentTab]);
+  }, [currentUser, soundEnabled, currentTab, handleIncomingCallSignal]);
 
   // User Presence & 2-Minute Inactivity Prompt ("har ikkiminutda korilmagan bolsa korish spraydi")
   useEffect(() => {
@@ -2010,21 +2257,22 @@ export default function App() {
     return () => clearInterval(timer);
   }, [currentUser, publishedBookSlug, publishedAppSlug, isAuthOpen, isAdminModalOpen, isSecurityAlertOpen]);
 
-  // Periodic active session validation (every 7 seconds)
+  // Periodic active session validation (only logs out on explicit security revocation)
   useEffect(() => {
     if (!currentUser || currentUser.isIncognito) return;
-    const currentStoredToken = getInMemoryUserSessionToken();
-    if (!currentStoredToken) return;
 
     const interval = setInterval(async () => {
+      const liveToken = getInMemoryUserSessionToken();
+      if (!liveToken) return;
       try {
         const res = await fetch(
           `/api/auth/session-check?userId=${encodeURIComponent(
             currentUser.id
-          )}&sessionToken=${encodeURIComponent(currentStoredToken)}`
+          )}&sessionToken=${encodeURIComponent(liveToken)}`
         );
         if (res.status === 409) {
-          const body = await res.json();
+          const body = await res.json().catch(() => ({}));
+          if (body?.explicitRevoked !== true) return;
           playKitestSound('warning', soundEnabled);
           setCurrentUser(null);
           setHasEnteredPortal(false);
@@ -2034,12 +2282,12 @@ export default function App() {
           } catch {}
           setSecurityAlertMessage(
             body.reason ||
-              "⚠️ Xavfsizlik ogohlantiruvi: Ushbu hisobga boshqa qurilmadan kirildi. Bir vaqtning o'zida ikkita kishi bitta hisobdan foydalana olmaydi!"
+              "⚠️ Xavfsizlik ogohlantiruvi: Sessiyangiz xavfsizlik sozlamalari orqali yakunlandi. Qaytadan kiring!"
           );
           setIsSecurityAlertOpen(true);
         }
       } catch {}
-    }, 7000);
+    }, 10000);
 
     return () => clearInterval(interval);
   }, [currentUser, soundEnabled]);
@@ -2209,7 +2457,7 @@ export default function App() {
                   type="button"
                   onClick={() => navigateTab('home')}
                   className="flex items-center gap-2.5 cursor-pointer text-left"
-                  title="Bosh sahifa"
+                  title="Boş sahifa"
                 >
                   <KitestKiteLogo size={34} showWordmark={true} showSlogan={true} />
                 </button>
@@ -2217,7 +2465,7 @@ export default function App() {
                   type="button"
                   onClick={() => setSidebarOpen(false)}
                   className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer"
-                  title="Menyuni yopish"
+                  title="Menyuni yopiş"
                 >
                   <PanelLeftClose className="w-4 h-4" />
                 </button>
@@ -2258,7 +2506,7 @@ export default function App() {
                       onClick={() => setIsProfileOpen(true)}
                       className="w-full py-1.5 px-3 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer"
                     >
-                      Profilni tahrirlash
+                      Profilni tahrirlaş
                     </button>
                   </div>
                 ) : (
@@ -2267,7 +2515,7 @@ export default function App() {
                       Mehmon rejimi
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Test natijalari va yutuqlarni saqlash uchun hisobingizga kiring.
+                      Test natijalari va yutuqlarni saqlaş uçun hisobingizga kiring.
                     </p>
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
@@ -2276,7 +2524,7 @@ export default function App() {
                         className="py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center justify-center gap-1 cursor-pointer"
                       >
                         <LogIn className="w-3 h-3" />
-                        <span>Kirish</span>
+                        <span>Kiriş</span>
                       </button>
                       <button
                         type="button"
@@ -2284,7 +2532,7 @@ export default function App() {
                         className="py-1.5 px-2 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1 border border-slate-200 dark:border-slate-700 cursor-pointer"
                       >
                         <UserPlus className="w-3 h-3" />
-                        <span>Ro&apos;yxatdan</span>
+                        <span>Röyxatdan</span>
                       </button>
                     </div>
                   </div>
@@ -2297,7 +2545,7 @@ export default function App() {
                   className="w-full py-2 px-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-sky-300 border border-blue-200 dark:border-blue-800/60 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <ScanFace className="w-4 h-4" />
-                  <span>Face ID bilan kirish</span>
+                  <span>Face ID bilan kiriş</span>
                 </button>
 
                 {/* #0 TOP FEATURE: KITEST QUIZ (KAHOOT-STYLE) */}
@@ -2331,7 +2579,7 @@ export default function App() {
                     }`}
                   >
                     <HomeIcon className="w-4 h-4 shrink-0" />
-                    <span>Bosh sahifa</span>
+                    <span>Boş sahifa</span>
                   </button>
 
                   <button
@@ -2406,7 +2654,7 @@ export default function App() {
                     }`}
                   >
                     <Brain className="w-4 h-4 shrink-0" />
-                    <span>Xotira O&apos;yinlari</span>
+                    <span>Xotira Öyinlari</span>
                   </button>
                 </div>
 
@@ -2459,7 +2707,7 @@ export default function App() {
                     }`}
                   >
                     <PlusCircle className="w-4 h-4 shrink-0" />
-                    <span>Test Yaratish</span>
+                    <span>Test Yaratiş</span>
                   </button>
 
                   <button
@@ -2546,7 +2794,7 @@ export default function App() {
                     }`}
                   >
                     <Target className="w-4 h-4 shrink-0" />
-                    <span>O&apos;quv rejalari</span>
+                    <span>Öquv rejalari</span>
                   </button>
 
                   <button
@@ -2572,7 +2820,7 @@ export default function App() {
                     }`}
                   >
                     <Compass className="w-4 h-4 shrink-0" />
-                    <span>Yo&apos;l xaritasi</span>
+                    <span>Yöl xaritasi</span>
                   </button>
 
                   <button
@@ -2662,7 +2910,7 @@ export default function App() {
                     }`}
                   >
                     <ShoppingBag className="w-4 h-4 shrink-0" />
-                    <span>Do&apos;kon</span>
+                    <span>Dökon</span>
                   </button>
                 </div>
 
@@ -2675,21 +2923,21 @@ export default function App() {
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Cheksiz AI tahlil, olimpiada testlari va maxsus sertifikatlar.
+                    Çeksiz AI tahlil, olimpiada testlari va maxsus sertifikatlar.
                   </p>
                   <button
                     type="button"
                     onClick={() => setIsPremiumModalOpen(true)}
                     className="w-full py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs cursor-pointer transition-colors"
                   >
-                    Faollashtirish
+                    Faollaştiriş
                   </button>
                 </div>
 
                 {/* TIZIM */}
                 <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                    Sozlamalar va Boshqaruv
+                    Sozlamalar va Boşqaruv
                   </div>
 
                   <button
@@ -2725,7 +2973,7 @@ export default function App() {
                     className="sidebar-neon-hover w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
                     <HelpCircle className="w-4 h-4 shrink-0" />
-                    <span>Qo&apos;llanma</span>
+                    <span>Qöllanma</span>
                   </button>
 
                   <button
@@ -2752,7 +3000,7 @@ export default function App() {
                       }`}
                     >
                       <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>Boshqaruv paneli</span>
+                      <span>Boşqaruv paneli</span>
                     </button>
                   )}
 
@@ -2762,7 +3010,7 @@ export default function App() {
                     className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-blue-600 dark:text-sky-400 hover:bg-blue-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
                     <LogIn className="w-4 h-4 shrink-0" />
-                    <span>Hisob almashtirish</span>
+                    <span>Hisob almaştiriş</span>
                   </button>
 
                   <button
@@ -2771,7 +3019,7 @@ export default function App() {
                     className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5 cursor-pointer whitespace-nowrap"
                   >
                     <LogOut className="w-4 h-4 shrink-0" />
-                    <span>Chiqish</span>
+                    <span>Çiqiş</span>
                   </button>
                 </div>
               </div>
@@ -2787,6 +3035,8 @@ export default function App() {
               isAdminUnlocked={isAdminUnlocked}
               theme={theme}
               onToggleTheme={handleToggleTheme}
+              newYearMode={newYearMode}
+              onToggleNewYearMode={handleToggleNewYearMode}
               onOpenBgCustomizer={() => setIsBgCustomizerOpen(true)}
               soundEnabled={soundEnabled}
               onToggleSound={handleToggleSound}
@@ -2817,6 +3067,7 @@ export default function App() {
               kitestGramUrl={externalLinks.kitestGramUrl}
               raqamliUstozUrl={externalLinks.raqamliUstozUrl}
               onOpenInviteModal={openInviteModal}
+              onOpenCallModal={() => openInviteModal({ defaultType: 'voice_call' })}
               onOpenQuizWithPin={(pin) => {
                 setLiteJoinPin(pin);
                 openKitestQuizWithCurtain('student');
@@ -3164,6 +3415,7 @@ export default function App() {
                         onRequireLogin={() => openDedicatedAuthPage('login')}
                         onOpenMajlis={() => navigateTab('majlis')}
                         onOpenInviteModal={openInviteModal}
+                        onStartCall={startLiveCall}
                       />
                     ) : currentTab === 'majlis' ? (
                       <MajlisView
@@ -3694,16 +3946,20 @@ export default function App() {
       {/* Floating Animated Score / Coins / Stars Reward Celebration Badge */}
       <FloatingScoreRewardOverlay soundEnabled={soundEnabled} />
 
-      {/* Emotsiyalar va Varraklar (Faqat harakat yoki so'z ustiga kelganda paydo bo'ladi) */}
+      {/* Yangi Yil Şukuhi: Qor yoğişi va uşuvçi Qorbobo çanasi */}
+      <NewYearOverlay enabled={newYearMode} />
+
+      {/* Emotsiyalar va Varraklar (Faqat harakat yoki söz ustiga kelganda paydo böladi) */}
       <FlyingKitesAndEmotionsOverlay
         soundEnabled={soundEnabled}
         enableAmbientKites={false}
       />
 
-      {/* 3D Floating Animated Robot Mascot with Speech Bubble */}
+      {/* 3D Floating Animated Draggable Robot Mascot with Speech Bubble */}
       <KitestFloatingRobotMascot
         onOpenAi={() => setIsAiSideDrawerOpen(true)}
         soundEnabled={soundEnabled}
+        newYearMode={newYearMode}
       />
 
       {/* AI Assistant Slide-Over Side Drawer ("chetda oynacha chiqadi") */}
@@ -3736,10 +3992,10 @@ export default function App() {
             </div>
             <div className="space-y-1.5">
               <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                Hisob ochish va natijalarni saqlash
+                Hisob oçiş va natijalarni saqlaş
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Ballaringiz, sertifikatlaringiz, test natijalaringiz va AI suhbatlaringiz doimiy saqlanishi uchun bepul ro&apos;yxatdan o&apos;ting!
+                Ballaringiz, sertifikatlaringiz, test natijalaringiz va AI suhbatlaringiz doimiy saqlanişi uçun bepul röyxatdan öting!
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
@@ -3758,7 +4014,7 @@ export default function App() {
                 }}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black shadow-md cursor-pointer"
               >
-                Ro&apos;yxatdan o&apos;tish
+                Röyxatdan ötiş
               </button>
             </div>
           </div>
@@ -3779,7 +4035,7 @@ export default function App() {
               {securityAlertMessage}
             </p>
             <div className="p-3 rounded-xl bg-red-950/40 border border-red-500/20 text-[11px] text-red-300 font-mono">
-              Xavfsizlik qoidasi: Bir vaqtning o'zida bitta hisobdan faqat bitta qurilma/foydalanuvchi foydalanishi mumkin.
+              Xavfsizlik qoidasi: Bir vaqtning özida bitta hisobdan faqat bitta qurilma/foydalanuvçi foydalanişi mumkin.
             </div>
             <button
               type="button"
@@ -3789,7 +4045,7 @@ export default function App() {
               }}
               className="w-full py-3 px-6 rounded-2xl bg-gradient-to-r from-red-600 via-rose-600 to-red-700 hover:from-red-500 hover:to-rose-500 text-white font-black text-sm shadow-lg shadow-red-600/40 cursor-pointer transition-all hover:scale-[1.02] active:scale-[0.98]"
             >
-              Tushundim (Qaytadan Kirish)
+              Tuşundim (Qaytadan Kiriş)
             </button>
           </div>
         </div>
@@ -3817,10 +4073,10 @@ export default function App() {
 
             <div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-black uppercase tracking-wider mb-2">
-                Sizni Chaqiryapti! (Jonli Taklif)
+                Sizni Çaqiryapti! (Jonli Taklif)
               </div>
               <h3 className="text-xl font-black text-white">
-                {incomingInvite.senderName || 'Foydalanuvchi'}
+                {incomingInvite.senderName || 'Foydalanuvçi'}
               </h3>
               <p className="text-xs text-emerald-400 font-mono mt-0.5">
                 @{incomingInvite.senderUsername}
@@ -3831,7 +4087,7 @@ export default function App() {
               <div className="text-xs font-bold text-amber-300">
                 {incomingInvite.activityLabel ||
                   (incomingInvite.inviteType === 'quiz'
-                    ? 'KITEST QUIZ Jonli O‘yin'
+                    ? 'KITEST QUIZ Jonli Öyin'
                     : incomingInvite.inviteType === 'duel'
                     ? '1v1 Jonli Algoritmik Duel'
                     : incomingInvite.inviteType === 'majlis'
@@ -3839,11 +4095,11 @@ export default function App() {
                     : incomingInvite.inviteType === 'kitestgram'
                     ? 'KitestGram Suhbat'
                     : incomingInvite.inviteType === 'test'
-                    ? 'Test Yechish Musobaqasi'
+                    ? 'Test Yeçiş Musobaqasi'
                     : 'P2P Valyuta Savdosi')}
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                {incomingInvite.senderName} sizni shu faoliyatga chaqirmoqda!
+                {incomingInvite.senderName} sizni şu faoliyatga çaqirmoqda!
               </p>
               {incomingInvite.pin && (
                 <div className="inline-block mt-1 px-3 py-1 rounded-lg bg-violet-600/40 border border-violet-400/40 text-xs font-mono font-black text-white">
@@ -3864,21 +4120,21 @@ export default function App() {
                 onClick={() => handleRespondToInvite(false)}
                 className="py-3 px-4 rounded-2xl bg-slate-800 hover:bg-rose-950/80 hover:border-rose-500/60 border border-slate-700 text-slate-300 hover:text-rose-300 font-black text-xs cursor-pointer transition-all"
               >
-                ❌ Rad etish
+                ❌ Rad etiş
               </button>
               <button
                 type="button"
                 onClick={() => handleRespondToInvite(true)}
                 className="py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-black text-xs shadow-lg shadow-emerald-600/40 cursor-pointer transition-all"
               >
-                ✅ Qo&apos;shilish
+                ✅ Qöşiliş
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Global Online Users Invite Modal */}
+      {/* Global Online Users Invite & Call Modal */}
       <InviteOnlineUsersModal
         isOpen={isInviteModalOpen}
         onClose={() => setIsInviteModalOpen(false)}
@@ -3887,10 +4143,25 @@ export default function App() {
         allUsers={users}
         soundEnabled={soundEnabled}
         initialOptions={inviteModalOptions}
+        onStartCall={startLiveCall}
         onRequireLogin={() => {
           setIsInviteModalOpen(false);
           openDedicatedAuthPage('login');
         }}
+      />
+
+      {/* Global Real-time WebRTC Voice & Video Call Overlay */}
+      <LiveCallOverlay
+        currentUser={currentUser}
+        session={activeCallSession}
+        latestSignal={latestCallSignal}
+        signalQueue={callSignalQueue}
+        onConsumeSignals={consumeCallSignals}
+        onForwardSignal={handleIncomingCallSignal}
+        soundEnabled={soundEnabled}
+        onUpdateSession={setActiveCallSession}
+        onStopRingtone={stopIncomingCallRingtone}
+        onWsSend={sendWsCallPayload}
       />
 
       {/* 2-Minute Inactivity Presence Prompt */}
@@ -3902,10 +4173,10 @@ export default function App() {
             </div>
             <div>
               <h3 className="text-lg font-black text-white">
-                Hali ham shu yerdamisiz?
+                Hali ham şu yerdamisiz?
               </h3>
               <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                Platformada 2 daqiqadan beri faollik kuzatilmadi. Tizimda davom etishni tasdiqlaysizmi?
+                Platformada 2 daqiqadan beri faollik kuzatilmadi. Tizimda davom etişni tasdiqlaysizmi?
               </p>
             </div>
             <button
@@ -3917,7 +4188,7 @@ export default function App() {
               }}
               className="w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 hover:from-indigo-500 hover:to-blue-500 text-white font-black text-xs shadow-lg shadow-indigo-600/40 cursor-pointer transition-all"
             >
-              ✅ Ha, davom etish
+              ✅ Ha, davom etiş
             </button>
           </div>
         </div>

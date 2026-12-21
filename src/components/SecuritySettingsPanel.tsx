@@ -1028,6 +1028,8 @@ export const SecuritySettingsPanel: React.FC<SecuritySettingsPanelProps> = ({
         <FaceIdScannerModal
           isOpen={faceScannerOpen}
           mode="enroll"
+          targetUser={currentUser}
+          initialLogin={currentUser.username || currentUser.email}
           soundEnabled={soundEnabled}
           onClose={() => setFaceScannerOpen(false)}
           onEnrolled={async (photoDataUrl: string, descriptor?: number[]) => {

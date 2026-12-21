@@ -515,61 +515,103 @@ export function makeBookSlug(title: string, idHint?: string): string {
   return `${base}${suffix}`;
 }
 
-export async function upsertUserSnapshotToSql(user: any): Promise<void> {
-  if (!user || !user.id) return;
+export async function upsertUserSnapshotToSql(user: any): Promise<boolean> {
+  if (!user || !user.id) return false;
   try {
     const cleanUid = String(user.id).trim();
     const cleanEmail = String(user.email || `${cleanUid}@kitest.uz`).trim().toLowerCase();
-    const serializedProfile = JSON.stringify(user);
+    const desiredUsername =
+      String(user.username || cleanEmail.split('@')[0] || 'user')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_') || `user_${cleanUid.slice(-5)}`;
+    const nowIso = new Date().toISOString();
+    const snapshotWithTimestamp = {
+      ...user,
+      id: cleanUid,
+      email: cleanEmail,
+      updatedAt: user.updatedAt || nowIso,
+    };
+    const serializedProfile = JSON.stringify(snapshotWithTimestamp);
 
-    const existing = await sqlDb
-      .select({ id: users.id })
+    // Match by exact uid first; if missing, match by email so we never duplicate the same account
+    const existingByUid = await sqlDb
+      .select({ id: users.id, uid: users.uid, email: users.email, username: users.username })
       .from(users)
       .where(eq(users.uid, cleanUid))
       .limit(1);
 
+    const existing =
+      existingByUid.length > 0
+        ? existingByUid
+        : await sqlDb
+            .select({ id: users.id, uid: users.uid, email: users.email, username: users.username })
+            .from(users)
+            .where(eq(users.email, cleanEmail))
+            .limit(1);
+
+    // Ensure username does not collide with a different user row
+    let safeUsername = desiredUsername;
+    const usernameCollision = await sqlDb
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.username, safeUsername))
+      .limit(1);
+    if (
+      usernameCollision.length > 0 &&
+      (!existing[0] || usernameCollision[0].id !== existing[0].id)
+    ) {
+      safeUsername = `${desiredUsername.slice(0, 42)}_${cleanUid.replace(/[^a-z0-9]/gi, '').slice(-5)}`;
+    }
+
+    const rowValues = {
+      email: cleanEmail,
+      username: safeUsername,
+      name: String(user.name || 'Foydalanuvchi'),
+      role: String(user.role || 'user'),
+      bio: String(user.bio || ''),
+      region: String(user.region || 'Toshkent shahri'),
+      district: String(user.district || 'Yunusobod tumani'),
+      institution: String(user.institution || 'KITEST Ishtirokchisi'),
+      avatarUrl: String(user.avatarUrl || ''),
+      rating: Number(user.rating) || 0,
+      totalScore: Number(user.totalScore) || 0,
+      coins: Number(user.coins) || 0,
+      stars: Number(user.stars) || 0,
+      profileJson: serializedProfile,
+      updatedAt: new Date(),
+    };
+
     if (existing.length > 0) {
+      // Preserve existing SQL uid to keep foreign keys (notes, aiConversations, etc.) intact
+      const preservedUid = existing[0].uid || cleanUid;
+      const persistedProfile =
+        preservedUid === cleanUid
+          ? serializedProfile
+          : JSON.stringify({ ...snapshotWithTimestamp, id: preservedUid });
       await sqlDb
         .update(users)
         .set({
-          email: cleanEmail,
-          username: String(user.username || 'user'),
-          name: String(user.name || 'Foydalanuvchi'),
-          role: String(user.role || 'user'),
-          bio: String(user.bio || ''),
-          region: String(user.region || 'Toshkent shahri'),
-          district: String(user.district || 'Yunusobod tumani'),
-          institution: String(user.institution || 'KITEST Ishtirokchisi'),
-          avatarUrl: String(user.avatarUrl || ''),
-          rating: Number(user.rating) || 0,
-          totalScore: Number(user.totalScore) || 0,
-          coins: Number(user.coins) || 0,
-          stars: Number(user.stars) || 0,
-          profileJson: serializedProfile,
-          updatedAt: new Date(),
+          ...rowValues,
+          profileJson: persistedProfile,
         })
         .where(eq(users.id, existing[0].id));
     } else {
-      await sqlDb.insert(users).values({
-        uid: cleanUid,
-        email: cleanEmail,
-        username: String(user.username || 'user'),
-        name: String(user.name || 'Foydalanuvchi'),
-        role: String(user.role || 'user'),
-        bio: String(user.bio || ''),
-        region: String(user.region || 'Toshkent shahri'),
-        district: String(user.district || 'Yunusobod tumani'),
-        institution: String(user.institution || 'KITEST Ishtirokchisi'),
-        avatarUrl: String(user.avatarUrl || ''),
-        rating: Number(user.rating) || 0,
-        totalScore: Number(user.totalScore) || 0,
-        coins: Number(user.coins) || 0,
-        stars: Number(user.stars) || 0,
-        profileJson: serializedProfile,
-      });
+      await sqlDb
+        .insert(users)
+        .values({
+          uid: cleanUid,
+          ...rowValues,
+        })
+        .onConflictDoUpdate({
+          target: users.uid,
+          set: rowValues,
+        });
     }
+    return true;
   } catch (err) {
-    console.warn('[GlobalMemory] upsertUserSnapshotToSql warning:', err);
+    console.error('[GlobalMemory] upsertUserSnapshotToSql failed:', err);
+    return false;
   }
 }
 
@@ -582,54 +624,92 @@ export async function deleteSqlUserByUid(uid: string): Promise<void> {
   }
 }
 
-export async function loadAllUserSnapshotsFromSql(): Promise<any[]> {
+export async function deleteSqlUserByUidOrEmail(uid?: string, email?: string): Promise<void> {
+  try {
+    const cleanUid = String(uid || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (cleanUid) {
+      await sqlDb.delete(users).where(eq(users.uid, cleanUid));
+    }
+    if (cleanEmail) {
+      await sqlDb.delete(users).where(eq(users.email, cleanEmail));
+    }
+  } catch (err) {
+    console.warn('[GlobalMemory] deleteSqlUserByUidOrEmail warning:', err);
+  }
+}
+
+function hydrateSqlUserRow(r: any): any | null {
+  if (!r || !r.uid || r.uid === 'kitest_root_admin' || String(r.uid).startsWith('incognito_')) {
+    return null;
+  }
+  let parsed: any = null;
+  try {
+    if (r.profileJson && r.profileJson !== '{}') {
+      parsed = JSON.parse(r.profileJson);
+    }
+  } catch {}
+  const fallbackEmail = String(r.email || `${r.uid}@kitest.uz`).trim().toLowerCase();
+  if (parsed && typeof parsed === 'object') {
+    return {
+      ...parsed,
+      id: r.uid || parsed.id,
+      email: (parsed.email || fallbackEmail).trim().toLowerCase(),
+      username: parsed.username || r.username || fallbackEmail.split('@')[0],
+      name: parsed.name || r.name || 'Foydalanuvchi',
+      role: parsed.role || r.role || 'user',
+      updatedAt:
+        parsed.updatedAt ||
+        (r.updatedAt ? new Date(r.updatedAt).toISOString() : new Date().toISOString()),
+    };
+  }
+  return {
+    id: r.uid,
+    name: r.name || 'Foydalanuvchi',
+    username: r.username || fallbackEmail.split('@')[0],
+    email: fallbackEmail,
+    password: 'sql_hydrated_account',
+    role: r.role || 'user',
+    rating: r.rating || 0,
+    ratingTitle: 'Ishtirokchi',
+    rank: 1,
+    solvedCount: 0,
+    submissionsCount: 0,
+    totalScore: r.totalScore || 0,
+    coins: r.coins || 0,
+    stars: r.stars || 0,
+    bio: r.bio || '',
+    region: r.region || 'Toshkent shahri',
+    district: r.district || 'Yunusobod tumani',
+    institution: r.institution || 'KITEST Ishtirokchisi',
+    avatarUrl: r.avatarUrl || '',
+    followersUserIds: [],
+    followingUserIds: [],
+    purchasedCertificates: [],
+    createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
+    updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : new Date().toISOString(),
+    isBanned: false,
+  };
+}
+
+export async function loadAllUserSnapshotsFromSqlResult(): Promise<{ users: any[]; ok: boolean }> {
   try {
     const rows = await sqlDb.select().from(users);
     const hydrated: any[] = [];
     for (const r of rows) {
-      if (r.uid === 'kitest_root_admin' || r.uid.startsWith('incognito_')) continue;
-      let parsed: any = null;
-      try {
-        if (r.profileJson && r.profileJson !== '{}') {
-          parsed = JSON.parse(r.profileJson);
-        }
-      } catch {}
-      if (parsed && parsed.id && parsed.email) {
-        hydrated.push(parsed);
-      } else if (r.email) {
-        hydrated.push({
-          id: r.uid,
-          name: r.name || 'Foydalanuvchi',
-          username: r.username || r.email.split('@')[0],
-          email: r.email,
-          password: 'sql_hydrated_account',
-          role: r.role || 'user',
-          rating: r.rating || 0,
-          ratingTitle: 'Ishtirokchi',
-          rank: 1,
-          solvedCount: 0,
-          submissionsCount: 0,
-          totalScore: r.totalScore || 0,
-          coins: r.coins || 0,
-          stars: r.stars || 0,
-          bio: r.bio || '',
-          region: r.region || 'Toshkent shahri',
-          district: r.district || 'Yunusobod tumani',
-          institution: r.institution || 'KITEST Ishtirokchisi',
-          avatarUrl: r.avatarUrl || '',
-          followersUserIds: [],
-          followingUserIds: [],
-          purchasedCertificates: [],
-          createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
-          isBanned: false,
-        });
-      }
+      const u = hydrateSqlUserRow(r);
+      if (u) hydrated.push(u);
     }
-    return hydrated;
+    return { users: hydrated, ok: true };
   } catch (err) {
     console.warn('[GlobalMemory] loadAllUserSnapshotsFromSql warning:', err);
-    return [];
+    return { users: [], ok: false };
   }
+}
+
+export async function loadAllUserSnapshotsFromSql(): Promise<any[]> {
+  const res = await loadAllUserSnapshotsFromSqlResult();
+  return res.users;
 }
 
 export async function upsertBook3dToSql(book: any): Promise<void> {

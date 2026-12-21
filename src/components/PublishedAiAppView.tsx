@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   RefreshCw,
   Sparkles,
@@ -48,6 +49,8 @@ export const PublishedAiAppView: React.FC<PublishedAiAppViewProps> = ({
   useEffect(() => {
     void loadApp();
   }, [slug]);
+
+  const liveRawUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/live/${encodeURIComponent(slug)}`;
 
   const handleCopyShareLink = () => {
     const shareUrl = `${window.location.origin}/app/${encodeURIComponent(slug)}/`;
@@ -133,6 +136,17 @@ export const PublishedAiAppView: React.FC<PublishedAiAppViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <a
+            href={liveRawUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            title="Mustaqil sahifada oçiş"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Live URL</span>
+          </a>
+
           <button
             type="button"
             onClick={handleCopyShareLink}
@@ -158,7 +172,7 @@ export const PublishedAiAppView: React.FC<PublishedAiAppViewProps> = ({
               className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>AI Studiyada Ochish</span>
+              <span>AI Studiyada Oçiş</span>
             </button>
           )}
         </div>

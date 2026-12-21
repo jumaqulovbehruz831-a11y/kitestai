@@ -212,9 +212,17 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
       setErrorMsg(usernameStatus.reason || 'Ushbu username band!');
       return;
     }
-    if (newPassword && newPassword !== confirmNewPassword) {
-      setErrorMsg('Yangi parollar bir-biriga mos kelmadi!');
-      return;
+    const trimmedNewPass = newPassword.trim();
+    const trimmedConfirmPass = confirmNewPassword.trim();
+    if (trimmedNewPass) {
+      if (trimmedNewPass.length < 4) {
+        setErrorMsg("Yangi parol kamida 4 ta belgidan iborat bölişi kerak!");
+        return;
+      }
+      if (trimmedNewPass !== trimmedConfirmPass) {
+        setErrorMsg('Yangi parollar bir-biriga mos kelmadi!');
+        return;
+      }
     }
 
     setSaving(true);
@@ -231,8 +239,8 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
           district,
           institution: institution.trim(),
           avatarUrl,
-          ...(isSelf && newPassword.trim().length >= 4
-            ? { newPassword: newPassword.trim(), confirmNewPassword: confirmNewPassword.trim() }
+          ...(isSelf && trimmedNewPass.length >= 4
+            ? { newPassword: trimmedNewPass, confirmNewPassword: trimmedConfirmPass }
             : {}),
         }),
       });

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   User,
   TestItem,
@@ -216,6 +216,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newUserPassword, setNewUserPassword] = useState('123456');
   const [newUserRegion, setNewUserRegion] = useState('Toshkent shahri');
   const [newUserScore, setNewUserScore] = useState(50);
+  const [adminUsersList, setAdminUsersList] = useState<User[]>([]);
+  const [adminUsersLoading, setAdminUsersLoading] = useState(false);
+
+  const mergedAdminUsers = useMemo(() => {
+    const byId = new Map<string, User>();
+    for (const u of users) {
+      if (u && u.id) byId.set(u.id, u);
+    }
+    for (const au of adminUsersList) {
+      if (!au || !au.id) continue;
+      const prev = byId.get(au.id);
+      byId.set(au.id, prev ? { ...prev, ...au, email: au.email || prev.email } : au);
+    }
+    return Array.from(byId.values());
+  }, [users, adminUsersList]);
 
   useEffect(() => {
     const fetchMonitor = async () => {
@@ -835,14 +850,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSecSectionLoading(false);
   };
 
+  const fetchAdminUsers = useCallback(async () => {
+    if (!activeAdminToken) return;
+    setAdminUsersLoading(true);
+    try {
+      const res = await fetch('/api/admin/users', { headers: adminHeaders });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.users)) {
+        setAdminUsersList(data.users);
+      }
+    } catch {}
+    setAdminUsersLoading(false);
+  }, [activeAdminToken]);
+
   useEffect(() => {
     if (!hasAdminAccess) return;
+    void fetchAdminUsers();
     if (activeSection === 'security_audit') void fetchSecurityOverview();
     if (activeSection === 'kitest_lite_admin') void fetchLiteRoomsAdmin();
     if (activeSection === 'memory_games_admin') void fetchMemoryGamesAdmin();
     if (activeSection === 'ai_apps_admin') void fetchAiAppsAdmin();
     if (activeSection === 'governance') void fetchGovernanceOverview();
-  }, [activeSection, hasAdminAccess]);
+  }, [activeSection, hasAdminAccess, users.length, fetchAdminUsers]);
 
   // All 100% submissions
   const perfectSubmissions = useMemo(
@@ -857,11 +886,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const sortedUsers = useMemo(
     () =>
-      [...users].sort((a, b) => {
-        if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-        return b.rating - a.rating;
+      [...mergedAdminUsers].sort((a, b) => {
+        if ((b.totalScore || 0) !== (a.totalScore || 0)) return (b.totalScore || 0) - (a.totalScore || 0);
+        return (b.rating || 0) - (a.rating || 0);
       }),
-    [users]
+    [mergedAdminUsers]
   );
 
   const filteredUsers = useMemo(() => {
@@ -1250,22 +1279,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           totalScore: Number(newUserScore) || 0,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setNewUserName('');
         setNewUserUsername('');
         setNewUserEmail('');
         setNewUserPassword('123456');
-        setRatingStatusMsg(data.message || "Yangi foydalanuvchi yaratildi!");
+        setRatingStatusMsg(data.message || "Yangi foydalanuvçi yaratildi!");
         await onRefreshData();
+      } else {
+        setRatingStatusMsg(`❌ ${data.error || "Foydalanuvçi yaratişda xatolik yuz berdi!"}`);
       }
-    } catch {}
+    } catch {
+      setRatingStatusMsg("❌ Server bilan boğlanişda xatolik yuz berdi!");
+    }
     setIsBusyAction(false);
   };
 
   const handleSaveEditedUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
+    if (editPassword.trim() && editPassword.trim().length < 4) {
+      setRatingStatusMsg("❌ Yangi parol kamida 4 ta belgidan iborat bölişi kerak!");
+      return;
+    }
     setIsBusyAction(true);
     try {
       const res = await fetch(`/api/admin/users/${editingUser.id}/score`, {
@@ -1296,26 +1333,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           permissions: editUserPermissions,
         }),
       });
+      const data = await res.json().catch(() => ({}));
 
       if (
+        res.ok &&
         editRole !== editingUser.role &&
         (editingUser.email || '').toLowerCase() !== ADMIN_EMAIL.toLowerCase()
       ) {
-        await fetch(`/api/admin/users/${editingUser.id}/role`, {
+        const roleRes = await fetch(`/api/admin/users/${editingUser.id}/role`, {
           method: 'PATCH',
           headers: adminHeaders,
           body: JSON.stringify({ role: editRole, isPremium: editIsPremium }),
         });
+        if (!roleRes.ok) {
+          const roleData = await roleRes.json().catch(() => ({}));
+          setRatingStatusMsg(`❌ ${roleData.error || "Rolni yangilaşda xatolik!"}`);
+        }
       }
 
       if (res.ok) {
         await onRefreshData();
+        setEditPassword('');
         setRatingStatusMsg(
-          `💾 ${editUserName || editingUser.name} barcha ma'lumotlari va huquqlari muvaffaqiyatli saqlandi!`
+          data.message ||
+            `💾 ${editUserName || editingUser.name} barça ma'lumotlari, paroli va huquqlari muvaffaqiyatli saqlandi!`
         );
         setEditingUser(null);
+      } else {
+        setRatingStatusMsg(`❌ ${data.error || "Ma'lumotlarni saqlaşda xatolik yuz berdi!"}`);
       }
-    } catch {}
+    } catch {
+      setRatingStatusMsg("❌ Server bilan boğlanişda xatolik yuz berdi!");
+    }
     setIsBusyAction(false);
   };
 
@@ -2135,7 +2184,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }`}
         >
           <Users className="w-4 h-4" />
-          <span>👥 Foydalanuvchilar ({users.length})</span>
+          <span>👥 Foydalanuvchilar ({mergedAdminUsers.length})</span>
         </button>
 
         <button
@@ -2931,7 +2980,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 text-xs">
-                  {users.slice(0, 15).map((u, uIdx) => (
+                  {sortedUsers.map((u, uIdx) => (
                     <tr key={`quick_u_${u.id}_${uIdx}`} className="hover:bg-slate-800/40">
                       <td className="py-2.5 px-3">
                         <div className="font-bold text-white flex items-center gap-1.5">
@@ -4778,9 +4827,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div className="p-5 rounded-2xl border border-emerald-500/40 bg-slate-900/85 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-black text-white flex items-center gap-2">
+                <h3 className="text-base font-black text-white flex items-center gap-2 flex-wrap">
                   <Users className="w-5 h-5 text-emerald-400" />
                   <span>👥 Foydalanuvchilarni Tahrirlash va Yangi Qo&apos;shish</span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-mono text-emerald-300">
+                    Jami: {mergedAdminUsers.length} ta
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchAdminUsers()}
+                    disabled={adminUsersLoading}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-sky-300 cursor-pointer disabled:opacity-50"
+                  >
+                    {adminUsersLoading ? 'Yangilanmoqda...' : '↻ Yangilaş'}
+                  </button>
                 </h3>
                 <p className="text-xs text-slate-400">
                   Istalgan foydalanuvchining ismi, @username, emaili, paroli, ballari, tangalari va huquqlarini tahrirlang va saqlang

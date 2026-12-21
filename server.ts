@@ -94,6 +94,7 @@ import {
   upsertVideoCourseToSql,
 } from "./src/db/globalMemoryRepo.ts";
 import { aiProjects as sqlAiProjects, quizUserStats as sqlQuizUserStats } from "./src/db/schema.ts";
+import { attachVoiceLiveWebSocket, normalizeUzbekForTts } from "./src/services/voiceLiveBridge.ts";
 
 dotenv.config();
 
@@ -2117,7 +2118,7 @@ interface ConnectedClientInfo {
   adminAlertMessage?: string;
 }
 
-const wss = new WebSocketServer({ server: httpServer, path: "/ws/chat" });
+const wss = new WebSocketServer({ noServer: true });
 const connectedClients = new Map<WebSocket, ConnectedClientInfo>();
 const httpPresenceMap = new Map<string, ConnectedClientInfo>();
 const userAdminAlerts = new Map<string, string>();
@@ -4171,9 +4172,10 @@ app.post("/api/ai/tts", async (req, res) => {
   const allowedVoices = ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"];
   const safeVoice = allowedVoices.includes(voice) ? voice : "Kore";
 
+  const normalizedUzbek = normalizeUzbekForTts(spokenText);
   const ttsPrompt = isSingMode
-    ? `Sing these lyrics joyfully, warmly, and melodically like a real upbeat song:\n${spokenText}`
-    : spokenText;
+    ? `Sing these Uzbek lyrics joyfully, warmly, and melodically like a real upbeat song:\n${normalizedUzbek}`
+    : normalizedUzbek;
 
   try {
     const interaction = await audioAi.interactions.create({
@@ -13809,6 +13811,29 @@ async function startServer() {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
+
+  const voiceWss = attachVoiceLiveWebSocket(httpServer);
+
+  httpServer.on("upgrade", (req, socket, head) => {
+    let pathname = "/";
+    try {
+      pathname = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`).pathname;
+    } catch {
+      pathname = (req.url || "/").split("?")[0];
+    }
+
+    if (pathname === "/ws/chat") {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit("connection", ws, req);
+      });
+    } else if (pathname === "/ws/voice-live") {
+      voiceWss.handleUpgrade(req, socket, head, (ws) => {
+        voiceWss.emit("connection", ws, req);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);

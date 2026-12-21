@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowUp,
+  Box,
+  Camera,
+  CameraOff,
   Code2,
   FlaskConical,
   Maximize2,
@@ -14,12 +17,22 @@ import {
   Rocket,
   SlidersHorizontal,
   Snowflake,
+  Sparkles,
   Trash2,
+  Triangle,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { getKitestAuthHeaders } from '../utils/authHeaders';
+import {
+  applyStageAction,
+  summarizeStageForAi,
+  tryInstantStageEdit,
+  VoiceHoloStage,
+  type StageActionPayload,
+  type StageObject,
+} from './VoiceHoloStage';
 
 export type VoiceAiLanguage =
   | 'auto'
@@ -33,7 +46,7 @@ export type VoiceAiLanguage =
   | 'fr-FR'
   | 'de-DE';
 
-type VoiceStage = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
+type VoiceStage = 'connecting' | 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
 
 export interface VoiceHistoryTurn {
   id: string;
@@ -49,7 +62,7 @@ interface VoiceAiModalProps {
 }
 
 const LANG_OPTIONS: Array<{ id: VoiceAiLanguage; label: string }> = [
-  { id: 'auto', label: 'Avto' },
+  { id: 'auto', label: 'Avto (Özbek)' },
   { id: 'uz-UZ', label: 'Özbek' },
   { id: 'ru-RU', label: 'Русский' },
   { id: 'en-US', label: 'English' },
@@ -61,14 +74,17 @@ const LANG_OPTIONS: Array<{ id: VoiceAiLanguage; label: string }> = [
   { id: 'de-DE', label: 'Deutsch' },
 ];
 
-const VOICE_OPTIONS = ['Kore', 'Puck', 'Zephyr'] as const;
+const VOICE_OPTIONS = ['Kore', 'Puck', 'Zephyr', 'Charon', 'Fenrir'] as const;
 
 const QUICK_PROMPTS = [
+  { id: 'tri', label: 'Uçburçak çiz (5 sm)', prompt: "Havoda eni 5 santimetr bo'lgan moviy uchburchak chiz va yuzasini ayt!", Icon: Triangle },
+  { id: 'cube', label: '3D Kub yarat', prompt: "Menga aylanadigan 3D kub yarat, tomoni 4 sm bo'lsin!", Icon: Box },
+  { id: 'solar', label: 'Quyosh sistemasi', prompt: "Quyosh sistemasini jonli animatsiya qilib ko'rsat!", Icon: Sparkles },
   { id: 'tests', label: 'Testlarga kir', prompt: 'Testlarga kir', Icon: FlaskConical },
-  { id: 'song', label: 'Qöşiq aytib ber', prompt: 'Menga quvnoq qöşiq aytib ber!', Icon: Music },
-  { id: 'app', label: 'Ilova yasash', prompt: 'Menga zamonaviy kalkulyator ilovasini yasab ber.', Icon: Rocket },
-  { id: 'code', label: 'Kod yozish', prompt: 'Python tilida oddiy son topiş öyinini yozib ber.', Icon: Code2 },
-  { id: 'santa', label: '3D Qorboboni uşir', prompt: 'Qorboboni uşir!', Icon: Snowflake },
+  { id: 'song', label: 'Qöşiq aytib ber', prompt: "Menga quvnoq o'zbekcha qo'shiq aytib ber!", Icon: Music },
+  { id: 'app', label: 'Kalkulyator yasash', prompt: "Menga zamonaviy interaktiv kalkulyator yasab ber!", Icon: Rocket },
+  { id: 'code', label: 'Kod yozish', prompt: "Python tilida oddiy son topish o'yinini yozib ber.", Icon: Code2 },
+  { id: 'santa', label: '3D Qorboboni uşir', prompt: 'Qorboboni uchir!', Icon: Snowflake },
 ];
 
 function isSingIntent(text: string): boolean {
@@ -79,14 +95,12 @@ function isSingIntent(text: string): boolean {
 }
 
 /**
- * 0ms instant screen-action router for common navigation & UI commands.
- * Dispatches `kitest:ai_action` immediately so the screen reacts without waiting for the LLM.
+ * Instant 0ms local UI/navigation router for crisp responsiveness.
  */
 function tryInstantScreenCommand(rawText: string): string | null {
   const t = rawText.toLowerCase().trim();
   if (!t || t.length > 64) return null;
-  // Let creation requests go through full AI ("test tuz", "yangi test yarat", "kitob yarat")
-  if (/(yarat|tuz|yasab|yoz|tahrir|ozgartir|özgartir|qo['‘’]?sh|qöş|create|build|make)/i.test(t)) {
+  if (/(yarat|tuz|yasab|yoz|tahrir|ozgartir|özgartir|chiz|çiz|qo['‘’]?sh|qöş|create|build|make|draw)/i.test(t)) {
     return null;
   }
 
@@ -96,8 +110,6 @@ function tryInstantScreenCommand(rawText: string): string | null {
 
   if (/(testlarga|testga|testlar\s+markazi|testlarni\s+och|тест[а-я]*\s*(открой|перейди)|open\s+tests?)/i.test(t)) {
     dispatch({ type: 'navigate', section: 'tests_list' });
-    if (/[а-яё]/i.test(t)) return 'Готово, открыл раздел тестов!';
-    if (/open\s+tests?/i.test(t)) return 'Sure, opening Tests right now!';
     return 'Hozir döstim, Testlar bölimini oçdim!';
   }
   if (/(bosh\s*sahifa|uyga\s*qayt|glavn|главн|home\s*page|go\s+home)/i.test(t)) {
@@ -116,13 +128,9 @@ function tryInstantScreenCommand(rawText: string): string | null {
     dispatch({ type: 'navigate', section: 'kitest_lite' });
     return 'KITEST QUIZ bölimini oçdim!';
   }
-  if (/(xotira\s*o['‘’]?yin|xotira\s*oyin|memory\s*game|игры\s*памят)/i.test(t)) {
+  if (/(xotira\s*o['‘’]?yin|xotira\s*oyin|memory\s*game)/i.test(t)) {
     dispatch({ type: 'navigate', section: 'memory_games' });
     return 'Xotira öyinlarini oçdim!';
-  }
-  if (/(xotira\s*markaz|memory\s*core)/i.test(t)) {
-    dispatch({ type: 'navigate', section: 'memory_core' });
-    return 'Xotira markazini oçdim!';
   }
   if (/(kitest\s*gram)/i.test(t)) {
     dispatch({ type: 'navigate', section: 'kitestgram' });
@@ -136,7 +144,7 @@ function tryInstantScreenCommand(rawText: string): string | null {
     dispatch({ type: 'navigate', section: 'majlis' });
     return 'Video Majlisni oçdim!';
   }
-  if (/(reyting|leaderboard|топ|top\s*reyting)/i.test(t)) {
+  if (/(reyting|leaderboard|top\s*reyting)/i.test(t)) {
     dispatch({ type: 'navigate', section: 'leaderboard' });
     return 'Reyting jadvalini oçdim!';
   }
@@ -152,7 +160,7 @@ function tryInstantScreenCommand(rawText: string): string | null {
     dispatch({ type: 'navigate', section: 'code_arena' });
     return 'Kod poligonini oçdim!';
   }
-  if (/(profil|hisobim|профил|my\s*profile)/i.test(t)) {
+  if (/(profil|hisobim|my\s*profile)/i.test(t)) {
     dispatch({ type: 'control_ui', openModal: 'profile' });
     return 'Profilingizni oçdim!';
   }
@@ -164,23 +172,23 @@ function tryInstantScreenCommand(rawText: string): string | null {
     dispatch({ type: 'control_ui', openModal: 'certificates' });
     return 'Sertifikatlar dökonini oçdim!';
   }
-  if (/(tun\s*rejim|qorong['‘’]?i|tungi|т[её]мн|dark\s*mode)/i.test(t)) {
+  if (/(tun\s*rejim|qorong['‘’]?i|tungi|dark\s*mode)/i.test(t)) {
     dispatch({ type: 'control_ui', theme: 'dark' });
     return 'Tun rejimini yoqdim!';
   }
-  if (/(kun\s*rejim|yorug['‘’]?|kunduz|светл|light\s*mode)/i.test(t)) {
+  if (/(kun\s*rejim|yorug['‘’]?|kunduz|light\s*mode)/i.test(t)) {
     dispatch({ type: 'control_ui', theme: 'light' });
     return 'Kun rejimini yoqdim!';
   }
-  if (/(qorni\s*o['‘’]?chir|qorni\s*ochir|qor\s*to['‘’]?xtat|выключи\s*снег|snow\s*off)/i.test(t)) {
+  if (/(qorni\s*o['‘’]?chir|qorni\s*ochir|qor\s*to['‘’]?xtat|snow\s*off)/i.test(t)) {
     dispatch({ type: 'control_ui', snowMode: 'off' });
     return 'Qorni öçirdim!';
   }
-  if (/(qorni\s*yoq|qor\s*yog|включи\s*снег|snow\s*on|let\s+it\s+snow)/i.test(t)) {
+  if (/(qorni\s*yoq|qor\s*yog|snow\s*on)/i.test(t)) {
     dispatch({ type: 'control_ui', snowMode: 'on' });
     return 'Qorni yoqdim, maza qiling!';
   }
-  if (/(qorbobo|santa|дед\s*мороз)/i.test(t)) {
+  if (/(qorbobo|santa)/i.test(t)) {
     dispatch({ type: 'control_ui', triggerSanta: true, emotionBurst: '🎄' });
     return 'Qorboboni osmonga uçirib yubordim!';
   }
@@ -188,7 +196,6 @@ function tryInstantScreenCommand(rawText: string): string | null {
     dispatch({ type: 'control_ui', emotionBurst: '🎉' });
     return 'Mana sizga bayram emotsiyalari!';
   }
-
   return null;
 }
 
@@ -209,6 +216,58 @@ function toggleGlobalNewYearMode(): boolean {
   return next;
 }
 
+/** Downsamples Float32 PCM audio from arbitrary browser sampleRate (e.g. 48kHz) to 16kHz Int16 LE base64. */
+function float32ToPcm16Base64(input: Float32Array, inputRate: number, targetRate = 16000): string {
+  let samples: Float32Array;
+  if (inputRate === targetRate) {
+    samples = input;
+  } else {
+    const ratio = inputRate / targetRate;
+    const outLen = Math.max(1, Math.round(input.length / ratio));
+    samples = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+      let acc = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        acc += input[j];
+        count++;
+      }
+      samples[i] = count > 0 ? acc / count : input[Math.min(start, input.length - 1)] || 0;
+    }
+  }
+  const int16 = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  const bytes = new Uint8Array(int16.buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
+  }
+  return btoa(binary);
+}
+
+/** Decodes base64 raw 16-bit LE PCM bytes into Float32Array for Web Audio gapless playback. */
+function pcm16Base64ToFloat32(base64: string): Float32Array {
+  const binary = atob(base64);
+  const byteLen = binary.length;
+  const bytes = new Uint8Array(byteLen);
+  for (let i = 0; i < byteLen; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const sampleCount = Math.floor(byteLen / 2);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+  const out = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+
 /**
  * Sky-blue volumetric cloud-swirl animated sphere rendered on HiDPI Canvas.
  */
@@ -216,10 +275,11 @@ const SkyCloudVoiceOrb: React.FC<{
   stage: VoiceStage;
   isMicMuted: boolean;
   isSinging: boolean;
+  compact: boolean;
   expanded: boolean;
   audioLevelRef: React.MutableRefObject<number>;
   onTap: () => void;
-}> = ({ stage, isMicMuted, isSinging, expanded, audioLevelRef, onTap }) => {
+}> = ({ stage, isMicMuted, isSinging, compact, expanded, audioLevelRef, onTap }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef(stage);
   stageRef.current = stage;
@@ -249,7 +309,7 @@ const SkyCloudVoiceOrb: React.FC<{
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const rect = canvas.getBoundingClientRect();
-      const size = Math.max(140, Math.round(rect.width));
+      const size = Math.max(56, Math.round(rect.width));
       const targetPx = Math.round(size * dpr);
       if (canvas.width !== targetPx || canvas.height !== targetPx) {
         canvas.width = targetPx;
@@ -263,29 +323,27 @@ const SkyCloudVoiceOrb: React.FC<{
         st === 'listening' && !micMuted
           ? audioLevelRef.current
           : singing && st === 'speaking'
-          ? 0.36 + 0.25 * Math.sin(now * 0.011) + 0.14 * Math.sin(now * 0.019 + 0.8)
+          ? 0.36 + 0.25 * Math.sin(now * 0.011)
           : st === 'speaking'
-          ? 0.28 + 0.22 * Math.sin(now * 0.009) + 0.12 * Math.sin(now * 0.017 + 1.1)
-          : st === 'thinking' || st === 'transcribing'
-          ? 0.2 + 0.08 * Math.sin(now * 0.005)
-          : 0.03;
+          ? 0.28 + 0.24 * Math.sin(now * 0.009) + 0.1 * Math.sin(now * 0.017 + 1.1)
+          : st === 'thinking' || st === 'transcribing' || st === 'connecting'
+          ? 0.22 + 0.09 * Math.sin(now * 0.006)
+          : 0.04;
 
       smoothLevel += (targetLevel - smoothLevel) * Math.min(1, dt * 11);
 
       const speed =
         singing && st === 'speaking'
-          ? 1.35
-          : st === 'thinking' || st === 'transcribing'
-          ? 1.6
+          ? 1.4
+          : st === 'thinking' || st === 'connecting'
+          ? 1.7
           : st === 'speaking'
-          ? 1.05
+          ? 1.15
           : st === 'listening' && !micMuted
-          ? 0.65 + smoothLevel * 0.85
-          : 0.26;
+          ? 0.7 + smoothLevel * 0.9
+          : 0.28;
 
-      if (!prefersReduced) {
-        phase += dt * speed;
-      }
+      if (!prefersReduced) phase += dt * speed;
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -293,19 +351,16 @@ const SkyCloudVoiceOrb: React.FC<{
 
       const cx = size / 2;
       const cy = size / 2;
-      const scaleBreath = 1 + smoothLevel * (st === 'speaking' ? 0.055 : 0.04);
-      const r = size * 0.455 * scaleBreath;
+      const scaleBreath = 1 + smoothLevel * (st === 'speaking' ? 0.06 : 0.045);
+      const r = size * 0.45 * scaleBreath;
 
       const halo = ctx.createRadialGradient(cx, cy, r * 0.72, cx, cy, size * 0.5);
-      if (micMuted && st === 'idle') {
-        halo.addColorStop(0, 'rgba(148, 163, 184, 0.16)');
-        halo.addColorStop(1, 'rgba(148, 163, 184, 0)');
-      } else if (st === 'error') {
-        halo.addColorStop(0, 'rgba(244, 63, 94, 0.22)');
+      if (st === 'error') {
+        halo.addColorStop(0, 'rgba(244, 63, 94, 0.28)');
         halo.addColorStop(1, 'rgba(244, 63, 94, 0)');
       } else {
-        halo.addColorStop(0, `rgba(66, 145, 248, ${0.14 + smoothLevel * 0.16})`);
-        halo.addColorStop(1, 'rgba(66, 145, 248, 0)');
+        halo.addColorStop(0, `rgba(56, 189, 248, ${0.18 + smoothLevel * 0.22})`);
+        halo.addColorStop(1, 'rgba(56, 189, 248, 0)');
       }
       ctx.fillStyle = halo;
       ctx.beginPath();
@@ -318,18 +373,14 @@ const SkyCloudVoiceOrb: React.FC<{
       ctx.clip();
 
       const sky = ctx.createLinearGradient(cx - r * 0.25, cy - r, cx + r * 0.25, cy + r);
-      if (micMuted && st === 'idle') {
-        sky.addColorStop(0, '#629ef0');
-        sky.addColorStop(0.55, '#9dc4f8');
-        sky.addColorStop(1, '#e6f1fe');
-      } else if (st === 'error') {
+      if (st === 'error') {
         sky.addColorStop(0, '#e16a7c');
         sky.addColorStop(0.55, '#f4a3af');
         sky.addColorStop(1, '#ffeef1');
-      } else if (singing && st === 'speaking') {
-        sky.addColorStop(0, '#2e86f8');
-        sky.addColorStop(0.45, '#59b2ff');
-        sky.addColorStop(1, '#e2f2ff');
+      } else if (st === 'speaking') {
+        sky.addColorStop(0, '#1d8cf8');
+        sky.addColorStop(0.45, '#59c0ff');
+        sky.addColorStop(1, '#e0f4ff');
       } else {
         sky.addColorStop(0, '#3e8ff7');
         sky.addColorStop(0.48, '#66adfd');
@@ -340,100 +391,43 @@ const SkyCloudVoiceOrb: React.FC<{
 
       ctx.save();
       ctx.translate(cx, cy);
-      const tilt =
-        -0.34 +
-        Math.sin(phase * 0.48) * 0.08 +
-        (st === 'speaking' ? Math.sin(phase * 1.6) * 0.045 : 0);
-      ctx.rotate(tilt);
+      ctx.rotate(-0.34 + Math.sin(phase * 0.48) * 0.08);
 
-      const waveY = (x: number, amp: number, freq: number, shift: number) =>
-        Math.sin(x * freq + phase * 1.2 + shift) * amp +
-        Math.cos(x * freq * 0.55 - phase * 0.7 + shift) * (amp * 0.55);
-
-      const buildCloudHorizon = (
-        yBase: number,
-        amp: number,
-        freq: number,
-        shift: number,
-        topAlpha: number,
-        midAlpha: number,
-        botAlpha: number,
-        blurPx: number
-      ) => {
-        ctx.save();
-        ctx.filter = `blur(${blurPx}px)`;
-        const grad = ctx.createLinearGradient(0, yBase - r * 0.35, 0, r * 1.25);
-        grad.addColorStop(0, `rgba(255, 255, 255, ${topAlpha})`);
-        grad.addColorStop(0.22, `rgba(255, 255, 255, ${midAlpha})`);
-        grad.addColorStop(0.62, `rgba(220, 238, 255, ${botAlpha})`);
-        grad.addColorStop(1, `rgba(182, 217, 255, ${botAlpha * 0.72})`);
-
-        ctx.fillStyle = grad;
+      const lift = smoothLevel * r * 0.16;
+      const drawWave = (yBase: number, amp: number, freq: number, shift: number, alpha: number) => {
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
         ctx.beginPath();
         ctx.moveTo(-r * 1.35, r * 1.45);
-        const steps = 42;
-        for (let i = 0; i <= steps; i++) {
-          const t = i / steps;
-          const x = -r * 1.35 + t * r * 2.7;
-          const y = yBase + waveY(x / r, amp, freq, shift);
+        for (let i = 0; i <= 28; i++) {
+          const x = -r * 1.35 + (i / 28) * r * 2.7;
+          const y =
+            yBase +
+            Math.sin((x / r) * freq + phase * 1.2 + shift) * amp +
+            Math.cos((x / r) * freq * 0.55 - phase * 0.7 + shift) * (amp * 0.5);
           ctx.lineTo(x, y);
         }
         ctx.lineTo(r * 1.35, r * 1.45);
         ctx.closePath();
         ctx.fill();
-        ctx.restore();
       };
+      drawWave(r * 0.04 - lift * 0.6, r * (0.065 + smoothLevel * 0.05), 2.1, 0.2, 0.52);
+      drawWave(r * 0.18 - lift * 0.35, r * (0.055 + smoothLevel * 0.06), 2.6, 1.8, 0.72);
+      drawWave(r * 0.32 - lift * 0.1, r * 0.045, 1.8, 3.2, 0.48);
 
-      const lift = smoothLevel * r * 0.14;
-      buildCloudHorizon(r * 0.04 - lift * 0.6, r * (0.06 + smoothLevel * 0.05), 2.1, 0.2, 0.25, 0.78, 0.55, 16);
-      buildCloudHorizon(r * 0.14 - lift * 0.4, r * (0.05 + smoothLevel * 0.06), 2.7, 1.9, 0.55, 0.94, 0.68, 10);
-      buildCloudHorizon(r * 0.26 - lift * 0.15, r * (0.045 + smoothLevel * 0.04), 1.8, 3.3, 0.18, 0.7, 0.42, 18);
-
-      const puffDefs = [
-        { x: -0.62, y: 0.18, pr: 0.46, speed: 0.5, a: 0.46 },
-        { x: -0.18, y: 0.12, pr: 0.42, speed: -0.4, a: 0.58 },
-        { x: 0.26, y: 0.06, pr: 0.48, speed: 0.35, a: 0.52 },
-        { x: 0.68, y: -0.02, pr: 0.4, speed: -0.55, a: 0.44 },
-        { x: 0.08, y: 0.38, pr: 0.56, speed: 0.3, a: 0.36 },
-      ];
-      for (let i = 0; i < puffDefs.length; i++) {
-        const p = puffDefs[i];
-        const px = p.x * r + Math.sin(phase * p.speed + i * 1.4) * (r * 0.11);
-        const py = p.y * r + Math.cos(phase * (p.speed * 0.8) + i) * (r * 0.06) - lift * 0.5;
-        const pr = p.pr * r * (1 + smoothLevel * 0.16);
-        const g = ctx.createRadialGradient(px, py, pr * 0.08, px, py, pr);
-        g.addColorStop(0, `rgba(255, 255, 255, ${p.a})`);
-        g.addColorStop(0.45, `rgba(240, 248, 255, ${p.a * 0.55})`);
-        g.addColorStop(1, 'rgba(255, 255, 255, 0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(px, py, pr, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      const wispX = Math.sin(phase * 0.45) * r * 0.2;
-      const wispY = -r * 0.45 + Math.cos(phase * 0.35) * r * 0.08;
-      const wispG = ctx.createRadialGradient(wispX, wispY, 0, wispX, wispY, r * 0.62);
-      wispG.addColorStop(0, 'rgba(130, 193, 255, 0.28)');
-      wispG.addColorStop(0.6, 'rgba(108, 178, 255, 0.08)');
-      wispG.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = wispG;
+      const puffG = ctx.createRadialGradient(-r * 0.15, r * 0.1 - lift * 0.5, 0, -r * 0.15, r * 0.1, r * 0.65);
+      puffG.addColorStop(0, 'rgba(255,255,255,0.68)');
+      puffG.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = puffG;
       ctx.beginPath();
-      ctx.arc(wispX, wispY, r * 0.62, 0, Math.PI * 2);
+      ctx.arc(-r * 0.15, r * 0.1, r * 0.65, 0, Math.PI * 2);
       ctx.fill();
-
-      const bottomTint = ctx.createLinearGradient(0, r * 0.35, 0, r * 1.1);
-      bottomTint.addColorStop(0, 'rgba(182, 217, 255, 0)');
-      bottomTint.addColorStop(1, 'rgba(155, 200, 255, 0.34)');
-      ctx.fillStyle = bottomTint;
-      ctx.fillRect(-r * 1.3, r * 0.3, r * 2.6, r * 1.0);
 
       ctx.restore();
 
       const rim = ctx.createRadialGradient(cx, cy - r * 0.15, r * 0.72, cx, cy, r);
       rim.addColorStop(0, 'rgba(255, 255, 255, 0)');
-      rim.addColorStop(0.92, 'rgba(255, 255, 255, 0.16)');
-      rim.addColorStop(1, 'rgba(255, 255, 255, 0.45)');
+      rim.addColorStop(0.92, 'rgba(255, 255, 255, 0.22)');
+      rim.addColorStop(1, 'rgba(255, 255, 255, 0.55)');
       ctx.fillStyle = rim;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -449,29 +443,17 @@ const SkyCloudVoiceOrb: React.FC<{
     return () => cancelAnimationFrame(rafId);
   }, [audioLevelRef]);
 
-  const ariaAction =
-    stage === 'listening'
-      ? 'Gapni töxtatib yuboriş'
-      : stage === 'speaking'
-      ? 'AI ovozini töxtatiş va gapiriş'
-      : 'Ovozli suhbatni boşlaş';
-
   return (
-    <div className="relative flex items-center justify-center">
-      {isSinging && stage === 'speaking' && (
+    <div className="relative flex items-center justify-center shrink-0">
+      {isSinging && stage === 'speaking' && !compact && (
         <div className="pointer-events-none absolute inset-0" aria-hidden="true">
           {['♪', '♫', '♪', '♬'].map((note, idx) => (
             <motion.span
               key={idx}
               initial={{ opacity: 0, y: 12, x: (idx - 1.5) * 34 }}
               animate={{ opacity: [0, 0.9, 0], y: -56 - idx * 8, x: (idx - 1.5) * 44 }}
-              transition={{
-                duration: 2.2,
-                delay: idx * 0.45,
-                repeat: Infinity,
-                ease: 'easeOut',
-              }}
-              className="absolute left-1/2 top-1/4 text-xl font-bold text-sky-500 dark:text-sky-300"
+              transition={{ duration: 2.2, delay: idx * 0.45, repeat: Infinity, ease: 'easeOut' }}
+              className="absolute left-1/2 top-1/4 text-xl font-bold text-sky-400"
             >
               {note}
             </motion.span>
@@ -481,15 +463,17 @@ const SkyCloudVoiceOrb: React.FC<{
       <button
         type="button"
         onClick={onTap}
-        aria-label={ariaAction}
-        className="relative flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-400/40 cursor-pointer active:scale-[0.98] transition-transform duration-150"
+        aria-label={stage === 'speaking' ? 'AI ovozini töxtatiş' : 'Jonli ovoz tugmasi'}
+        className="relative flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-4 focus-visible:ring-sky-400/40 cursor-pointer active:scale-[0.97] transition-transform"
       >
         <canvas
           ref={canvasRef}
           className={`block select-none transition-all duration-200 ${
-            expanded
-              ? 'w-[252px] h-[252px] sm:w-[296px] sm:h-[296px] md:w-[320px] md:h-[320px]'
-              : 'w-[196px] h-[196px] sm:w-[214px] sm:h-[214px]'
+            compact
+              ? 'w-[58px] h-[58px] sm:w-[68px] sm:h-[68px]'
+              : expanded
+              ? 'w-[228px] h-[228px] sm:w-[272px] sm:h-[272px]'
+              : 'w-[186px] h-[186px] sm:w-[206px] sm:h-[206px]'
           }`}
         />
       </button>
@@ -500,10 +484,10 @@ const SkyCloudVoiceOrb: React.FC<{
 const AmbientVoiceSnow: React.FC = () => {
   const flakes = useMemo(
     () =>
-      Array.from({ length: 18 }, (_, idx) => ({
+      Array.from({ length: 14 }, (_, idx) => ({
         id: idx,
-        left: `${(idx * 5.7 + (idx % 5) * 2.1) % 100}%`,
-        size: 3 + (idx % 3) * 1.4,
+        left: `${(idx * 7.1 + (idx % 5) * 2.1) % 100}%`,
+        size: 3 + (idx % 3) * 1.3,
         duration: 8 + (idx % 6) * 1.7,
         delay: -(idx * 0.9),
         drift: (idx % 2 === 0 ? 1 : -1) * (8 + (idx % 4) * 5),
@@ -517,46 +501,15 @@ const AmbientVoiceSnow: React.FC = () => {
         <motion.span
           key={f.id}
           initial={{ y: '-8%', x: 0, opacity: 0 }}
-          animate={{ y: '108%', x: f.drift, opacity: [0, 0.72, 0.55, 0] }}
-          transition={{
-            duration: f.duration,
-            delay: f.delay,
-            repeat: Infinity,
-            ease: 'linear',
-          }}
-          style={{
-            left: f.left,
-            width: `${f.size}px`,
-            height: `${f.size}px`,
-          }}
-          className="absolute top-0 rounded-full bg-sky-200/80 dark:bg-white/60 shadow-[0_0_6px_rgba(186,230,253,0.75)]"
+          animate={{ y: '108%', x: f.drift, opacity: [0, 0.65, 0.45, 0] }}
+          transition={{ duration: f.duration, delay: f.delay, repeat: Infinity, ease: 'linear' }}
+          style={{ left: f.left, width: `${f.size}px`, height: `${f.size}px` }}
+          className="absolute top-0 rounded-full bg-sky-200/75 dark:bg-white/55"
         />
       ))}
     </div>
   );
 };
-
-const PillSnowCapSvg: React.FC = () => (
-  <svg
-    viewBox="0 0 96 14"
-    fill="none"
-    aria-hidden="true"
-    className="pointer-events-none absolute -top-[7px] left-1/2 -translate-x-1/2 w-[92px] h-[13px]"
-  >
-    <path
-      d="M4 11C6 7 12 6 16 8C20 4 28 3 34 7C41 2 52 1.5 58 6C64 3 73 4 78 8C83 6.5 89 7.5 92 11C84 12.5 14 12.5 4 11Z"
-      fill="url(#voiceSnowCapDocked)"
-      stroke="rgba(148,163,184,0.22)"
-      strokeWidth="0.6"
-    />
-    <defs>
-      <linearGradient id="voiceSnowCapDocked" x1="48" y1="2" x2="48" y2="13" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#FFFFFF" />
-        <stop offset="1" stopColor="#E2EDF8" />
-      </linearGradient>
-    </defs>
-  </svg>
-);
 
 export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
   isOpen,
@@ -565,14 +518,15 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [stage, setStage] = useState<VoiceStage>('idle');
+  const [isLiveConnected, setIsLiveConnected] = useState(false);
   const [isSinging, setIsSinging] = useState(false);
   const [language, setLanguage] = useState<VoiceAiLanguage>('auto');
   const [voiceName, setVoiceName] = useState<(typeof VOICE_OPTIONS)[number]>('Kore');
-  const [handsFree, setHandsFree] = useState(true);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [isMicMuted, setIsMicMuted] = useState(false);
-  const [speechRate, setSpeechRate] = useState<number>(1.2);
-  const [voiceEngine, setVoiceEngine] = useState<'turbo' | 'hd'>('turbo');
+  const [cameraActive, setCameraActive] = useState(false);
+  const [stageOpen, setStageOpen] = useState(false);
+  const [stageObjects, setStageObjects] = useState<StageObject[]>([]);
   const [newYearOn, setNewYearOn] = useState<boolean>(readNewYearMode);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -580,277 +534,54 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
 
   const [textInput, setTextInput] = useState('');
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const [lastAiText, setLastAiText] = useState('');
+  const [liveInputText, setLiveInputText] = useState('');
+  const [liveOutputText, setLiveOutputText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [history, setHistory] = useState<VoiceHistoryTurn[]>([]);
 
-  const audioLevelRef = useRef<number>(0);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const recognitionRef = useRef<any>(null);
-  const liveTextRef = useRef('');
-  const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const melodyCtxRef = useRef<AudioContext | null>(null);
-  const melodyTimerRef = useRef<number>(0);
-  const rafRef = useRef<number>(0);
-
+  const audioLevelRef = useRef(0);
+  const wsRef = useRef<WebSocket | null>(null);
   const activeRef = useRef(false);
-  const submittingRef = useRef(false);
-  const hasSpokenRef = useRef(false);
-  const spokeStartedAtRef = useRef(0);
-  const lastSpeechAtRef = useRef(0);
-  const stageRef = useRef<VoiceStage>('idle');
-  stageRef.current = stage;
-
-  const handsFreeRef = useRef(handsFree);
-  handsFreeRef.current = handsFree;
-  const speakerMutedRef = useRef(speakerMuted);
-  speakerMutedRef.current = speakerMuted;
   const micMutedRef = useRef(isMicMuted);
   micMutedRef.current = isMicMuted;
+  const speakerMutedRef = useRef(speakerMuted);
+  speakerMutedRef.current = speakerMuted;
   const langRef = useRef(language);
   langRef.current = language;
   const voiceRef = useRef(voiceName);
   voiceRef.current = voiceName;
-  const speechRateRef = useRef(speechRate);
-  speechRateRef.current = speechRate;
-  const voiceEngineRef = useRef(voiceEngine);
-  voiceEngineRef.current = voiceEngine;
+  const stageObjectsRef = useRef<StageObject[]>(stageObjects);
+  stageObjectsRef.current = stageObjects;
+  const stageRef = useRef<VoiceStage>('idle');
+  stageRef.current = stage;
+  const liveConnectedRef = useRef(false);
+  liveConnectedRef.current = isLiveConnected;
+
+  // Audio I/O refs (16kHz input capture + 24kHz gapless playback queue)
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const inputAudioCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const outputAudioCtxRef = useRef<AudioContext | null>(null);
+  const nextStartTimeRef = useRef(0);
+  const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const aiSpeakingTimerRef = useRef<number>(0);
+
+  // Live Camera refs
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const frameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoTimerRef = useRef<number>(0);
+
+  // Transcript accumulators
+  const pendingInputBufRef = useRef('');
+  const pendingOutputBufRef = useRef('');
+  const fallbackAudioElRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
     const syncSnow = () => setNewYearOn(readNewYearMode());
     window.addEventListener('kitest:newyear-change', syncSnow);
     return () => window.removeEventListener('kitest:newyear-change', syncSnow);
   }, []);
-
-  const stopBackingMelody = useCallback(() => {
-    if (melodyTimerRef.current) {
-      window.clearInterval(melodyTimerRef.current);
-      melodyTimerRef.current = 0;
-    }
-    try {
-      if (melodyCtxRef.current) {
-        melodyCtxRef.current.close().catch(() => {});
-        melodyCtxRef.current = null;
-      }
-    } catch {}
-    setIsSinging(false);
-  }, []);
-
-  const startBackingMelody = useCallback(() => {
-    stopBackingMelody();
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      melodyCtxRef.current = ctx;
-      const master = ctx.createGain();
-      master.gain.value = 0.095;
-      master.connect(ctx.destination);
-
-      // Warm cheerful pop-festive arpeggio loop (C - Am - F - G)
-      const seq = [
-        261.63, 329.63, 392.0, 523.25,
-        220.0, 261.63, 329.63, 440.0,
-        174.61, 220.0, 261.63, 349.23,
-        196.0, 246.94, 293.66, 392.0,
-      ];
-      let step = 0;
-
-      const playNote = () => {
-        if (!melodyCtxRef.current || !activeRef.current) return;
-        const freq = seq[step % seq.length];
-        const t = ctx.currentTime;
-        const osc = ctx.createOscillator();
-        const env = ctx.createGain();
-        osc.type = step % 4 === 0 ? 'triangle' : 'sine';
-        osc.frequency.setValueAtTime(freq, t);
-        env.gain.setValueAtTime(0.001, t);
-        env.gain.exponentialRampToValueAtTime(step % 4 === 0 ? 0.6 : 0.35, t + 0.03);
-        env.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
-        osc.connect(env);
-        env.connect(master);
-        osc.start(t);
-        osc.stop(t + 0.42);
-        step += 1;
-      };
-
-      playNote();
-      melodyTimerRef.current = window.setInterval(playNote, 320);
-      setIsSinging(true);
-    } catch {}
-  }, [stopBackingMelody]);
-
-  const stopAudioPlayback = useCallback(() => {
-    stopBackingMelody();
-    try {
-      if (audioElRef.current) {
-        audioElRef.current.pause();
-        audioElRef.current.currentTime = 0;
-        audioElRef.current = null;
-      }
-    } catch {}
-    try {
-      window.speechSynthesis?.cancel();
-    } catch {}
-  }, [stopBackingMelody]);
-
-  const stopCaptureOnly = useCallback(() => {
-    cancelAnimationFrame(rafRef.current);
-    audioLevelRef.current = 0;
-    hasSpokenRef.current = false;
-    spokeStartedAtRef.current = 0;
-    lastSpeechAtRef.current = 0;
-
-    try {
-      if (recognitionRef.current) {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-        recognitionRef.current = null;
-      }
-    } catch {}
-    try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.onstop = null;
-        mediaRecorderRef.current.stop();
-      }
-    } catch {}
-    mediaRecorderRef.current = null;
-    try {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-        mediaStreamRef.current = null;
-      }
-    } catch {}
-    try {
-      if (audioCtxRef.current) {
-        audioCtxRef.current.close().catch(() => {});
-        audioCtxRef.current = null;
-      }
-    } catch {}
-  }, []);
-
-  const stopEverything = useCallback(() => {
-    activeRef.current = false;
-    stopCaptureOnly();
-    stopAudioPlayback();
-    setStage('idle');
-    setMenuOpen(false);
-    setSettingsOpen(false);
-    setPlusMenuOpen(false);
-  }, [stopCaptureOnly, stopAudioPlayback]);
-
-  const speakReply = useCallback(
-    async (text: string, singMode = false): Promise<void> => {
-      if (!text.trim() || speakerMutedRef.current || !activeRef.current) return;
-      setStage('speaking');
-      const rate = speechRateRef.current || 1.2;
-      const shouldUseTurboRace = !singMode && voiceEngineRef.current === 'turbo';
-      const cleanedForSpeech = text
-        .replace(/```[\s\S]*?```/g, ' Kod tayyorlandi. ')
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-        .replace(/[#*_`>~]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, singMode ? 480 : 185);
-
-      if (cleanedForSpeech) {
-        const controller = shouldUseTurboRace ? new AbortController() : null;
-        const abortTimer = shouldUseTurboRace
-          ? window.setTimeout(() => controller?.abort(), 1650)
-          : 0;
-        try {
-          const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-          const res = await fetch('/api/ai/tts', {
-            method: 'POST',
-            headers: hdrs,
-            signal: controller?.signal,
-            body: JSON.stringify({
-              text: cleanedForSpeech,
-              voice: singMode ? 'Zephyr' : voiceRef.current,
-              sing: singMode,
-            }),
-          });
-          if (abortTimer) window.clearTimeout(abortTimer);
-          const data = await res.json().catch(() => ({}));
-          if (res.ok && data?.audioBase64 && activeRef.current) {
-            if (singMode) startBackingMelody();
-            const mime = data.mimeType || 'audio/wav';
-            await new Promise<void>((resolve) => {
-              const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
-              audio.playbackRate = singMode ? 1.0 : rate;
-              audioElRef.current = audio;
-              audio.onended = () => {
-                audioElRef.current = null;
-                stopBackingMelody();
-                resolve();
-              };
-              audio.onerror = () => {
-                audioElRef.current = null;
-                stopBackingMelody();
-                resolve();
-              };
-              audio.play().catch(() => {
-                audioElRef.current = null;
-                stopBackingMelody();
-                resolve();
-              });
-            });
-            return;
-          }
-        } catch {
-          if (abortTimer) window.clearTimeout(abortTimer);
-        }
-      }
-
-      stopBackingMelody();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window && activeRef.current) {
-        if (singMode) startBackingMelody();
-        await new Promise<void>((resolve) => {
-          try {
-            window.speechSynthesis.cancel();
-            const utter = new SpeechSynthesisUtterance(cleanedForSpeech || text.slice(0, 185));
-            utter.lang =
-              langRef.current === 'auto'
-                ? navigator.language || 'uz-UZ'
-                : langRef.current;
-            utter.rate = singMode ? 0.98 : Math.min(1.5, Math.max(0.95, rate));
-            utter.pitch = singMode ? 1.15 : 1.0;
-            utter.onend = () => {
-              stopBackingMelody();
-              resolve();
-            };
-            utter.onerror = () => {
-              stopBackingMelody();
-              resolve();
-            };
-            window.speechSynthesis.speak(utter);
-          } catch {
-            stopBackingMelody();
-            resolve();
-          }
-        });
-      }
-    },
-    [startBackingMelody, stopBackingMelody]
-  );
-
-  const blobToBase64 = (blob: Blob): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error("Audio o'qilmadi"));
-      reader.readAsDataURL(blob);
-    });
-
-  const startListeningRef = useRef<() => Promise<void>>(async () => {});
-  const finishAndSendSpeechRef = useRef<() => void>(() => {});
 
   const appendTurn = useCallback((role: 'user' | 'ai', text: string) => {
     const clean = text.trim();
@@ -866,318 +597,684 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
     ]);
   }, []);
 
-  const executePromptFast = useCallback(
-    async (finalText: string) => {
-      const singReq = isSingIntent(finalText);
-      appendTurn('user', finalText);
+  const syncStageContextToLive = useCallback((objects: StageObject[]) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'context_update',
+          language: langRef.current,
+          stageSummary: summarizeStageForAi(objects),
+        })
+      );
+    } catch {}
+  }, []);
 
-      // 0ms instant navigation / screen control without waiting for LLM!
-      const instantReply = tryInstantScreenCommand(finalText);
-      if (instantReply) {
-        setLastAiText(instantReply);
-        appendTurn('ai', instantReply);
-        await speakReply(instantReply, false);
+  const clearPlaybackQueue = useCallback(() => {
+    if (aiSpeakingTimerRef.current) {
+      window.clearTimeout(aiSpeakingTimerRef.current);
+      aiSpeakingTimerRef.current = 0;
+    }
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {}
+    }
+    activeSourcesRef.current = [];
+    nextStartTimeRef.current = 0;
+    try {
+      if (fallbackAudioElRef.current) {
+        fallbackAudioElRef.current.pause();
+        fallbackAudioElRef.current = null;
+      }
+    } catch {}
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {}
+    setIsSinging(false);
+  }, []);
+
+  const ensureOutputAudioCtx = useCallback((): AudioContext | null => {
+    try {
+      const existing = outputAudioCtxRef.current;
+      if (existing && existing.state !== 'closed') {
+        if (existing.state === 'suspended') {
+          existing.resume().catch(() => {});
+        }
+        return existing;
+      }
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx({ sampleRate: 24000 });
+      outputAudioCtxRef.current = ctx;
+      nextStartTimeRef.current = ctx.currentTime;
+      return ctx;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const schedulePcmChunk = useCallback(
+    (base64Pcm: string) => {
+      if (speakerMutedRef.current || !activeRef.current) return;
+      const ctx = ensureOutputAudioCtx();
+      if (!ctx) return;
+
+      const floatSamples = pcm16Base64ToFloat32(base64Pcm);
+      if (floatSamples.length === 0) return;
+
+      const buffer = ctx.createBuffer(1, floatSamples.length, 24000);
+      buffer.getChannelData(0).set(floatSamples);
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+
+      const now = ctx.currentTime;
+      if (nextStartTimeRef.current < now + 0.02) {
+        nextStartTimeRef.current = now + 0.04;
+      }
+      source.start(nextStartTimeRef.current);
+      nextStartTimeRef.current += buffer.duration;
+      activeSourcesRef.current.push(source);
+
+      setStage('speaking');
+      source.onended = () => {
+        activeSourcesRef.current = activeSourcesRef.current.filter((s) => s !== source);
+        if (activeSourcesRef.current.length === 0 && activeRef.current) {
+          if (aiSpeakingTimerRef.current) window.clearTimeout(aiSpeakingTimerRef.current);
+          aiSpeakingTimerRef.current = window.setTimeout(() => {
+            if (activeSourcesRef.current.length === 0 && activeRef.current && stageRef.current === 'speaking') {
+              setStage(micMutedRef.current ? 'idle' : 'listening');
+              setIsSinging(false);
+            }
+          }, 180);
+        }
+      };
+    },
+    [ensureOutputAudioCtx]
+  );
+
+  const handleApplyStageAction = useCallback(
+    (payload: StageActionPayload) => {
+      setStageObjects((prev) => {
+        const next = applyStageAction(prev, payload);
+        stageObjectsRef.current = next;
+        syncStageContextToLive(next);
+        return next;
+      });
+      if (payload.action !== 'clear') {
+        setStageOpen(true);
+        setExpanded(true);
+      }
+    },
+    [syncStageContextToLive]
+  );
+
+  const handleToolCallFromLive = useCallback(
+    (name: string, args: Record<string, any>) => {
+      if (name === 'create_or_update_stage_object') {
+        handleApplyStageAction({
+          action: args.action || 'add',
+          target: args.target,
+          kind: args.kind,
+          label: args.label,
+          widthCm: typeof args.widthCm === 'number' ? args.widthCm : Number(args.widthCm) || undefined,
+          heightCm: typeof args.heightCm === 'number' ? args.heightCm : Number(args.heightCm) || undefined,
+          radiusCm: typeof args.radiusCm === 'number' ? args.radiusCm : Number(args.radiusCm) || undefined,
+          depthCm: typeof args.depthCm === 'number' ? args.depthCm : Number(args.depthCm) || undefined,
+          sides: typeof args.sides === 'number' ? args.sides : Number(args.sides) || undefined,
+          color: args.color,
+          rotation: typeof args.rotation === 'number' ? args.rotation : undefined,
+          scale: typeof args.scale === 'number' ? args.scale : undefined,
+          x: typeof args.x === 'number' ? args.x : undefined,
+          y: typeof args.y === 'number' ? args.y : undefined,
+          formula: args.formula,
+          text: args.text,
+          animate: args.animate,
+        });
         return;
       }
 
-      setStage('thinking');
-      const reply = await onVoiceCommand(finalText);
-      if (!activeRef.current) return;
+      if (name === 'create_rich_visual') {
+        handleApplyStageAction({
+          action: 'add',
+          mode: args.mode === 'html' ? 'html' : 'svg',
+          kind: args.mode === 'html' ? 'html' : 'svg',
+          label: args.label || 'Tasvir',
+          widthCm: typeof args.widthCm === 'number' ? args.widthCm : args.mode === 'html' ? 11 : 8.5,
+          heightCm: typeof args.heightCm === 'number' ? args.heightCm : args.mode === 'html' ? 8 : 7,
+          color: args.color,
+          svgMarkup: args.svgMarkup,
+          htmlMarkup: args.htmlMarkup,
+        });
+        return;
+      }
 
-      const safeReply = String(reply || 'Tayyor!').trim();
-      setLastAiText(safeReply);
-      appendTurn('ai', safeReply);
-
-      await speakReply(safeReply, singReq);
-    },
-    [appendTurn, onVoiceCommand, speakReply]
-  );
-
-  const submitCommandText = useCallback(
-    async (rawText: string) => {
-      const finalText = rawText.trim();
-      if (!finalText || submittingRef.current || !activeRef.current) return;
-      submittingRef.current = true;
-      setErrorMsg('');
-      stopCaptureOnly();
-      stopAudioPlayback();
-      setLiveTranscript('');
-      liveTextRef.current = '';
-
-      try {
-        await executePromptFast(finalText);
-        if (!activeRef.current) return;
-        setStage('idle');
-        if (handsFreeRef.current && !micMutedRef.current) {
-          window.setTimeout(() => {
-            if (activeRef.current && handsFreeRef.current && !micMutedRef.current) {
-              void startListeningRef.current();
-            }
-          }, 70);
+      if (name === 'navigate_or_control_app') {
+        const action = String(args.action || '');
+        if (action === 'navigate' && args.section) {
+          window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: { type: 'navigate', section: args.section } }));
+        } else if (action === 'theme' && args.theme) {
+          window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: { type: 'control_ui', theme: args.theme } }));
+        } else if (action === 'snow' && args.snowMode) {
+          window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: { type: 'control_ui', snowMode: args.snowMode } }));
+        } else if (action === 'santa') {
+          window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: { type: 'control_ui', triggerSanta: true, emotionBurst: '🎄' } }));
+        } else if (action === 'open_modal' && args.openModal) {
+          window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: { type: 'control_ui', openModal: args.openModal } }));
+        } else if (action === 'emotion') {
+          window.dispatchEvent(new CustomEvent('kitest:ai_action', { detail: { type: 'control_ui', emotionBurst: args.emotion || '🎉' } }));
         }
-      } catch (err: any) {
-        if (!activeRef.current) return;
-        setStage('error');
-        setErrorMsg(err?.message || "Buyruqni bajarishda xatolik yuz berdi.");
-      } finally {
-        submittingRef.current = false;
+        return;
+      }
+
+      if (name === 'run_platform_command' && args.prompt) {
+        void onVoiceCommand(String(args.prompt));
       }
     },
-    [executePromptFast, stopAudioPlayback, stopCaptureOnly]
+    [handleApplyStageAction, onVoiceCommand]
   );
 
-  const processCapturedAudio = useCallback(
-    async (audioBlob: Blob | null, fallbackSpeechText: string) => {
-      if (submittingRef.current || !activeRef.current) return;
-      submittingRef.current = true;
-      setErrorMsg('');
+  // Stop live camera safely
+  const stopCamera = useCallback(() => {
+    if (videoTimerRef.current) {
+      window.clearInterval(videoTimerRef.current);
+      videoTimerRef.current = 0;
+    }
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+    if (videoElRef.current) {
+      videoElRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  }, []);
 
-      try {
-        let finalText = fallbackSpeechText.trim();
+  // Start live front camera & stream 1 FPS JPEG frames to Gemini Live Vision
+  const startCamera = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg('Brauzeringiz kamerani qöllab-quvvatlamaydi.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+      if (!activeRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      cameraStreamRef.current = stream;
+      setCameraActive(true);
+      setExpanded(true);
+      setStageOpen(true);
 
-        // Speed optimization: if browser SpeechRecognition already gave a clear phrase,
-        // skip the slow 1.5–2.5s cloud STT round-trip so AI responds like a real friend!
-        const shouldUseCloudStt = finalText.length < 3 && audioBlob && audioBlob.size > 1600;
-        if (shouldUseCloudStt && audioBlob) {
-          setStage('transcribing');
+      // Attach stream on next tick once <video> mounts
+      window.setTimeout(() => {
+        if (videoElRef.current && cameraStreamRef.current) {
+          videoElRef.current.srcObject = cameraStreamRef.current;
+          videoElRef.current.play().catch(() => {});
+        }
+      }, 60);
+
+      if (!frameCanvasRef.current) {
+        frameCanvasRef.current = document.createElement('canvas');
+      }
+
+      // Send 1 FPS compressed JPEG frames straight to Gemini 4 Live Vision
+      const sendFrame = () => {
+        const video = videoElRef.current;
+        const ws = wsRef.current;
+        if (!video || !ws || ws.readyState !== WebSocket.OPEN || video.readyState < 2) return;
+        const c = frameCanvasRef.current;
+        if (!c) return;
+        const w = 512;
+        const h = Math.max(288, Math.round((video.videoHeight / Math.max(1, video.videoWidth)) * w));
+        if (c.width !== w || c.height !== h) {
+          c.width = w;
+          c.height = h;
+        }
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(video, 0, 0, w, h);
+        const dataUrl = c.toDataURL('image/jpeg', 0.62);
+        const base64 = dataUrl.split(',')[1];
+        if (base64) {
           try {
-            const audioBase64 = await blobToBase64(audioBlob);
-            const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
-            const tRes = await fetch('/api/ai/transcribe', {
-              method: 'POST',
-              headers: hdrs,
-              body: JSON.stringify({
-                audioBase64,
-                mimeType: audioBlob.type || 'audio/webm',
-                language: langRef.current,
-              }),
-            });
-            const tData = await tRes.json().catch(() => ({}));
-            if (tRes.ok && tData?.text && String(tData.text).trim()) {
-              finalText = String(tData.text).trim();
-            }
+            ws.send(JSON.stringify({ type: 'video', data: base64 }));
           } catch {}
         }
+      };
 
-        if (!activeRef.current) return;
-        if (!finalText) {
-          setStage('idle');
-          if (handsFreeRef.current && !micMutedRef.current) {
-            window.setTimeout(() => {
-              if (activeRef.current && handsFreeRef.current && !micMutedRef.current) {
-                void startListeningRef.current();
-              }
-            }, 120);
-          } else {
-            setErrorMsg('Ovoz eşitilmadi. Qayta gapirib köring.');
-          }
-          return;
-        }
+      if (videoTimerRef.current) window.clearInterval(videoTimerRef.current);
+      window.setTimeout(sendFrame, 400);
+      videoTimerRef.current = window.setInterval(sendFrame, 1000);
+    } catch (err: any) {
+      setErrorMsg(
+        err?.name === 'NotAllowedError'
+          ? 'Kamera ruxsati berilmadi. Brauzer sozlamalaridan ruxsat bering.'
+          : 'Kamerani yoqib bölmadi.'
+      );
+    }
+  }, []);
 
-        setLiveTranscript('');
-        liveTextRef.current = '';
-        await executePromptFast(finalText);
-        if (!activeRef.current) return;
-
-        setStage('idle');
-        if (handsFreeRef.current && !micMutedRef.current) {
-          window.setTimeout(() => {
-            if (activeRef.current && handsFreeRef.current && !micMutedRef.current) {
-              void startListeningRef.current();
-            }
-          }, 70);
-        }
-      } catch (err: any) {
-        if (!activeRef.current) return;
-        setStage('error');
-        setErrorMsg(err?.message || 'Ovozli buyruqni bajarishda xatolik yuz berdi.');
-      } finally {
-        submittingRef.current = false;
+  const stopMicCapture = useCallback(() => {
+    audioLevelRef.current = 0;
+    try {
+      if (processorRef.current) {
+        processorRef.current.onaudioprocess = null;
+        processorRef.current.disconnect();
+        processorRef.current = null;
       }
-    },
-    [executePromptFast]
-  );
+    } catch {}
+    try {
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+      }
+    } catch {}
+    try {
+      if (inputAudioCtxRef.current && inputAudioCtxRef.current.state !== 'closed') {
+        inputAudioCtxRef.current.close().catch(() => {});
+        inputAudioCtxRef.current = null;
+      }
+    } catch {}
+  }, []);
 
-  const startListening = useCallback(async () => {
-    if (micMutedRef.current || submittingRef.current) return;
-    stopAudioPlayback();
-    stopCaptureOnly();
-    setErrorMsg('');
-    setLiveTranscript('');
-    liveTextRef.current = '';
-    chunksRef.current = [];
-    hasSpokenRef.current = false;
-    spokeStartedAtRef.current = 0;
-    lastSpeechAtRef.current = 0;
+  const startMicCapture = useCallback(async () => {
+    if (micMutedRef.current || !activeRef.current) return;
+    stopMicCapture();
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setStage('error');
       setErrorMsg('Brauzeringiz mikrofonni qöllab-quvvatlamaydi.');
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       if (!activeRef.current || micMutedRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
-      mediaStreamRef.current = stream;
+      micStreamRef.current = stream;
 
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        const ctx = new AudioCtx();
-        audioCtxRef.current = ctx;
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        source.connect(analyser);
-        const bins = new Uint8Array(analyser.frequencyBinCount);
-        const listenStartedAt = Date.now();
-
-        const tickLevel = () => {
-          if (!activeRef.current || !mediaStreamRef.current || micMutedRef.current) return;
-          analyser.getByteFrequencyData(bins);
-          let sum = 0;
-          for (let i = 0; i < bins.length; i++) sum += bins[i];
-          const lvl = Math.min(1, sum / (bins.length * 85));
-          audioLevelRef.current = lvl;
-
-          const now = Date.now();
-          // Ultra-snappy 460ms auto-VAD silence trigger so voice replies feel instant!
-          if (handsFreeRef.current && stageRef.current === 'listening' && now - listenStartedAt > 220) {
-            if (lvl > 0.13 || liveTextRef.current.length > 0) {
-              if (!spokeStartedAtRef.current) spokeStartedAtRef.current = now;
-              if (now - spokeStartedAtRef.current > 130 || liveTextRef.current.length > 2) {
-                hasSpokenRef.current = true;
-              }
-              lastSpeechAtRef.current = now;
-            } else if (hasSpokenRef.current && now - lastSpeechAtRef.current > 460) {
-              finishAndSendSpeechRef.current();
-              return;
-            }
-          }
-
-          rafRef.current = requestAnimationFrame(tickLevel);
-        };
-        tickLevel();
-      } catch {}
-
-      const candidateTypes = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-        'audio/ogg;codecs=opus',
-      ];
-      const mimeType =
-        typeof MediaRecorder !== 'undefined'
-          ? candidateTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || ''
-          : '';
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 })
-        : new MediaRecorder(stream);
-      mediaRecorderRef.current = recorder;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-      recorder.start(200);
-
-      // Parallel browser SpeechRecognition for instant zero-lag captions & shortcut STT
-      const SpeechRec =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (SpeechRec) {
-        try {
-          const rec = new SpeechRec();
-          rec.lang = langRef.current === 'auto' ? navigator.language || 'uz-UZ' : langRef.current;
-          rec.continuous = true;
-          rec.interimResults = true;
-          rec.onresult = (event: any) => {
-            let txt = '';
-            for (let i = 0; i < event.results.length; i++) {
-              txt += event.results[i][0]?.transcript || '';
-            }
-            const trimmed = txt.trim();
-            liveTextRef.current = trimmed;
-            setLiveTranscript(trimmed);
-            if (trimmed) {
-              hasSpokenRef.current = true;
-              lastSpeechAtRef.current = Date.now();
-            }
-          };
-          rec.onerror = () => {};
-          rec.start();
-          recognitionRef.current = rec;
-        } catch {}
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx({ sampleRate: 16000 });
+      inputAudioCtxRef.current = ctx;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
       }
 
-      setStage('listening');
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      processorRef.current = processor;
+
+      // Silent sink so onaudioprocess fires cleanly without feedback
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(ctx.destination);
+
+      processor.onaudioprocess = (ev) => {
+        if (!activeRef.current || micMutedRef.current) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        let sum = 0;
+        for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+        const rms = Math.sqrt(sum / Math.max(1, input.length));
+        audioLevelRef.current = Math.min(1, rms * 5.2);
+
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN && liveConnectedRef.current) {
+          const base64Pcm = float32ToPcm16Base64(input, ctx.sampleRate, 16000);
+          try {
+            ws.send(JSON.stringify({ type: 'audio', audio: base64Pcm }));
+          } catch {}
+        }
+      };
+
+      if (stageRef.current !== 'speaking' && stageRef.current !== 'connecting') {
+        setStage('listening');
+      }
     } catch (err: any) {
-      setStage('error');
       setErrorMsg(
         err?.name === 'NotAllowedError'
-          ? 'Mikrofon ruxsati berilmadi. Brauzer sozlamalaridan ruxsat bering.'
-          : 'Mikrofonni işga tuşirib bölmadi. Pastdan yozishingiz mumkin.'
+          ? 'Mikrofon ruxsati berilmadi. Pastdan yozishingiz mumkin.'
+          : 'Mikrofonni işga tuşirib bölmadi.'
       );
     }
-  }, [stopAudioPlayback, stopCaptureOnly]);
+  }, [stopMicCapture]);
 
-  startListeningRef.current = startListening;
-
-  const finishAndSendSpeech = useCallback(() => {
-    const rec = mediaRecorderRef.current;
-    const interimCopy = liveTextRef.current;
-    if (rec && rec.state !== 'inactive') {
-      rec.onstop = () => {
-        const type = rec.mimeType || 'audio/webm';
-        const blob = chunksRef.current.length > 0 ? new Blob(chunksRef.current, { type }) : null;
-        chunksRef.current = [];
-        stopCaptureOnly();
-        void processCapturedAudio(blob, interimCopy);
-      };
+  const closeLiveWs = useCallback(() => {
+    if (wsRef.current) {
       try {
-        rec.stop();
-      } catch {
-        stopCaptureOnly();
-        void processCapturedAudio(null, interimCopy);
-      }
-    } else {
-      stopCaptureOnly();
-      void processCapturedAudio(null, interimCopy);
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+      } catch {}
+      wsRef.current = null;
     }
-  }, [processCapturedAudio, stopCaptureOnly]);
+    setIsLiveConnected(false);
+    liveConnectedRef.current = false;
+  }, []);
 
-  finishAndSendSpeechRef.current = finishAndSendSpeech;
+  const stopEverything = useCallback(() => {
+    activeRef.current = false;
+    stopMicCapture();
+    stopCamera();
+    clearPlaybackQueue();
+    closeLiveWs();
+    try {
+      if (outputAudioCtxRef.current && outputAudioCtxRef.current.state !== 'closed') {
+        outputAudioCtxRef.current.close().catch(() => {});
+        outputAudioCtxRef.current = null;
+      }
+    } catch {}
+    setStage('idle');
+    setMenuOpen(false);
+    setSettingsOpen(false);
+    setPlusMenuOpen(false);
+  }, [clearPlaybackQueue, closeLiveWs, stopCamera, stopMicCapture]);
 
+  const connectLiveWs = useCallback(() => {
+    if (!activeRef.current) return;
+    closeLiveWs();
+    setStage('connecting');
+    setErrorMsg('');
+
+    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const wsUrl = `${proto}://${window.location.host}/ws/voice-live?voice=${encodeURIComponent(
+      voiceRef.current
+    )}&lang=${encodeURIComponent(langRef.current)}`;
+
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      if (!activeRef.current) {
+        ws.close();
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'start',
+          voice: voiceRef.current,
+          language: langRef.current,
+          stageSummary: summarizeStageForAi(stageObjectsRef.current),
+        })
+      );
+    };
+
+    ws.onmessage = (ev) => {
+      if (!activeRef.current) return;
+      let msg: any;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ready') {
+        setIsLiveConnected(true);
+        liveConnectedRef.current = true;
+        setErrorMsg('');
+        setStage(micMutedRef.current ? 'idle' : 'listening');
+        void ensureOutputAudioCtx();
+        if (!micMutedRef.current && !micStreamRef.current) {
+          void startMicCapture();
+        }
+        return;
+      }
+
+      if (msg.type === 'audio' && msg.audio) {
+        schedulePcmChunk(msg.audio);
+        return;
+      }
+
+      if (msg.type === 'interim_input' && msg.text) {
+        setLiveInputText(String(msg.text));
+        return;
+      }
+
+      if (msg.type === 'input_transcript' && msg.text) {
+        const piece = String(msg.text);
+        pendingInputBufRef.current = (pendingInputBufRef.current + ' ' + piece).trim();
+        setLiveInputText(pendingInputBufRef.current);
+        // Apply 0ms local stage edit immediately while Gemini confirms!
+        const instantEdit = tryInstantStageEdit(piece, stageObjectsRef.current.length > 0);
+        if (instantEdit) {
+          handleApplyStageAction(instantEdit);
+        }
+        return;
+      }
+
+      if (msg.type === 'output_transcript' && msg.text) {
+        // Flush completed user transcript to history before showing AI reply
+        if (pendingInputBufRef.current) {
+          appendTurn('user', pendingInputBufRef.current);
+          pendingInputBufRef.current = '';
+        }
+        const piece = String(msg.text);
+        pendingOutputBufRef.current = (pendingOutputBufRef.current + piece).trimStart();
+        setLiveOutputText(pendingOutputBufRef.current);
+        return;
+      }
+
+      if (msg.type === 'tool_call' && msg.name) {
+        handleToolCallFromLive(String(msg.name), msg.args || {});
+        return;
+      }
+
+      if (msg.type === 'interrupted') {
+        clearPlaybackQueue();
+        pendingOutputBufRef.current = '';
+        setLiveOutputText('');
+        setStage(micMutedRef.current ? 'idle' : 'listening');
+        return;
+      }
+
+      if (msg.type === 'turn_complete') {
+        if (pendingInputBufRef.current) {
+          appendTurn('user', pendingInputBufRef.current);
+          pendingInputBufRef.current = '';
+        }
+        if (pendingOutputBufRef.current) {
+          appendTurn('ai', pendingOutputBufRef.current);
+          pendingOutputBufRef.current = '';
+        }
+        if (activeSourcesRef.current.length === 0) {
+          setStage(micMutedRef.current ? 'idle' : 'listening');
+          setIsSinging(false);
+        }
+        return;
+      }
+
+      if (msg.type === 'error') {
+        setErrorMsg(String(msg.message || 'Jonli ulanishda xatolik yuz berdi.'));
+        setStage('error');
+        return;
+      }
+
+      if (msg.type === 'closed') {
+        setIsLiveConnected(false);
+        liveConnectedRef.current = false;
+      }
+    };
+
+    ws.onerror = () => {
+      if (!activeRef.current) return;
+      setIsLiveConnected(false);
+      liveConnectedRef.current = false;
+      setErrorMsg('Jonli server bilan aloqa uzildi. Qayta ulanish uchun sharni bosing.');
+      setStage('error');
+    };
+
+    ws.onclose = () => {
+      setIsLiveConnected(false);
+      liveConnectedRef.current = false;
+    };
+  }, [
+    appendTurn,
+    clearPlaybackQueue,
+    closeLiveWs,
+    ensureOutputAudioCtx,
+    handleApplyStageAction,
+    handleToolCallFromLive,
+    schedulePcmChunk,
+    startMicCapture,
+  ]);
+
+  // Open / close lifecycle
   useEffect(() => {
     if (isOpen) {
       activeRef.current = true;
       setErrorMsg('');
+      setLiveInputText('');
+      setLiveOutputText('');
       setIsMicMuted(false);
       micMutedRef.current = false;
-      void startListening();
+      connectLiveWs();
     } else {
       stopEverything();
     }
     return () => {
       stopEverything();
     };
-  }, [isOpen, startListening, stopEverything]);
+  }, [isOpen, connectLiveWs, stopEverything]);
+
+  // Reconnect cleanly when user changes Voice or Language inside an open session
+  const prevVoiceLangRef = useRef(`${voiceName}:${language}`);
+  useEffect(() => {
+    const key = `${voiceName}:${language}`;
+    if (!isOpen || prevVoiceLangRef.current === key) return;
+    prevVoiceLangRef.current = key;
+    if (activeRef.current) {
+      connectLiveWs();
+    }
+  }, [voiceName, language, isOpen, connectLiveWs]);
+
+  // Send typed or quick-button command cleanly (instant local + Gemini Live!)
+  const sendCommand = useCallback(
+    async (rawText: string) => {
+      const text = rawText.trim();
+      if (!text || !activeRef.current) return;
+      setErrorMsg('');
+      clearPlaybackQueue();
+      setLiveInputText(text);
+      setLiveOutputText('');
+      pendingInputBufRef.current = '';
+      pendingOutputBufRef.current = '';
+      if (isSingIntent(text)) setIsSinging(true);
+
+      // 0ms instant navigation shortcut
+      const instantNav = tryInstantScreenCommand(text);
+      if (instantNav && !isLiveConnected) {
+        appendTurn('user', text);
+        appendTurn('ai', instantNav);
+        setLiveOutputText(instantNav);
+        return;
+      }
+
+      // 0ms instant local stage edit (e.g. "enini 5 sm qil")
+      const instantEdit = tryInstantStageEdit(text, stageObjectsRef.current.length > 0);
+      if (instantEdit) {
+        handleApplyStageAction(instantEdit);
+      }
+
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && liveConnectedRef.current) {
+        appendTurn('user', text);
+        setStage('thinking');
+        ws.send(JSON.stringify({ type: 'text', text }));
+        return;
+      }
+
+      // Fallback to REST assistant if Live WS isn't connected
+      appendTurn('user', text);
+      setStage('thinking');
+      try {
+        const reply = await onVoiceCommand(text);
+        if (!activeRef.current) return;
+        const safeReply = String(reply || 'Tayyor!').trim();
+        setLiveOutputText(safeReply);
+        appendTurn('ai', safeReply);
+        setStage('speaking');
+        try {
+          const hdrs = await getKitestAuthHeaders({ 'Content-Type': 'application/json' });
+          const r = await fetch('/api/ai/tts', {
+            method: 'POST',
+            headers: hdrs,
+            body: JSON.stringify({ text: safeReply.slice(0, 220), voice: voiceRef.current }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (r.ok && d?.audioBase64 && activeRef.current) {
+            const audio = new Audio(`data:${d.mimeType || 'audio/wav'};base64,${d.audioBase64}`);
+            fallbackAudioElRef.current = audio;
+            audio.onended = () => setStage(micMutedRef.current ? 'idle' : 'listening');
+            audio.onerror = () => setStage(micMutedRef.current ? 'idle' : 'listening');
+            await audio.play().catch(() => setStage('idle'));
+          } else {
+            setStage(micMutedRef.current ? 'idle' : 'listening');
+          }
+        } catch {
+          setStage(micMutedRef.current ? 'idle' : 'listening');
+        }
+      } catch (err: any) {
+        setStage('error');
+        setErrorMsg(err?.message || 'Buyruqni bajarishda xatolik.');
+      }
+    },
+    [appendTurn, clearPlaybackQueue, handleApplyStageAction, isLiveConnected, onVoiceCommand]
+  );
 
   const handleToggleMic = () => {
+    void ensureOutputAudioCtx();
     if (!isMicMuted) {
       micMutedRef.current = true;
       setIsMicMuted(true);
-      stopCaptureOnly();
+      stopMicCapture();
+      try {
+        wsRef.current?.send(JSON.stringify({ type: 'audio_stream_end' }));
+      } catch {}
       if (stage === 'listening') setStage('idle');
     } else {
       micMutedRef.current = false;
       setIsMicMuted(false);
-      if (stage === 'idle' || stage === 'error') {
-        void startListening();
+      if (!isLiveConnected) {
+        connectLiveWs();
+      } else {
+        void startMicCapture();
       }
+    }
+  };
+
+  const handleToggleCamera = () => {
+    void ensureOutputAudioCtx();
+    if (cameraActive) {
+      stopCamera();
+    } else {
+      void startCamera();
     }
   };
 
@@ -1185,18 +1282,20 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
     setMenuOpen(false);
     setSettingsOpen(false);
     setPlusMenuOpen(false);
-    if (stage === 'listening') {
-      finishAndSendSpeech();
-    } else if (stage === 'speaking') {
-      stopAudioPlayback();
-      if (!isMicMuted) void startListening();
-      else setStage('idle');
-    } else if (stage === 'idle' || stage === 'error') {
-      if (isMicMuted) {
-        micMutedRef.current = false;
-        setIsMicMuted(false);
-      }
-      void startListening();
+    void ensureOutputAudioCtx();
+    if (stage === 'speaking') {
+      clearPlaybackQueue();
+      setStage(micMutedRef.current ? 'idle' : 'listening');
+      return;
+    }
+    if (!isLiveConnected || stage === 'error') {
+      connectLiveWs();
+      return;
+    }
+    if (isMicMuted) {
+      micMutedRef.current = false;
+      setIsMicMuted(false);
+      void startMicCapture();
     }
   };
 
@@ -1206,23 +1305,51 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
     if (!val) return;
     setTextInput('');
     setPlusMenuOpen(false);
-    void submitCommandText(val);
+    void sendCommand(val);
   };
+
+  const handleUpdateStageObj = useCallback(
+    (id: string, patch: Partial<StageObject>) => {
+      setStageObjects((prev) => {
+        const next = prev.map((o) => (o.id === id ? { ...o, ...patch } : o));
+        stageObjectsRef.current = next;
+        syncStageContextToLive(next);
+        return next;
+      });
+    },
+    [syncStageContextToLive]
+  );
+
+  const handleRemoveStageObj = useCallback(
+    (id: string) => {
+      setStageObjects((prev) => {
+        const next = prev.filter((o) => o.id !== id);
+        stageObjectsRef.current = next;
+        syncStageContextToLive(next);
+        return next;
+      });
+    },
+    [syncStageContextToLive]
+  );
+
+  const handleClearStage = useCallback(() => {
+    setStageObjects([]);
+    stageObjectsRef.current = [];
+    syncStageContextToLive([]);
+  }, [syncStageContextToLive]);
 
   if (!isOpen) return null;
 
-  const captionText = (() => {
+  const isStudioVisible = stageOpen || cameraActive || stageObjects.length > 0;
+
+  const statusBadge = (() => {
     if (errorMsg) return errorMsg;
-    if (stage === 'listening' && liveTranscript) return `“${liveTranscript}”`;
-    if (stage === 'transcribing') return 'Tahlil qilinmoqda...';
-    if (stage === 'thinking') return 'KITESTAI öylamoqda...';
-    if (stage === 'speaking' && isSinging) return lastAiText.slice(0, expanded ? 180 : 110);
-    if (stage === 'speaking' && lastAiText) {
-      return lastAiText.replace(/```[\s\S]*?```/g, '[Kod ekranda]').slice(0, expanded ? 160 : 96);
-    }
-    if (stage === 'listening') return 'Gapiring, sizni eşityapman';
-    if (isMicMuted && stage === 'idle') return 'Mikrofon öçirilgan';
-    return '';
+    if (stage === 'connecting') return 'Jonli ovozga ulanmoqda...';
+    if (stage === 'thinking') return 'O‘ylayapman...';
+    if (stage === 'speaking') return isSinging ? 'Kuylamoqda...' : 'Gapirmoqda...';
+    if (stage === 'listening') return cameraActive ? 'Tinglayapman · Sizni köryapman' : 'Tinglayapman, gapiring...';
+    if (isMicMuted) return 'Mikrofon öçirilgan';
+    return 'Tayyor';
   })();
 
   return (
@@ -1235,18 +1362,39 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
         className={
           expanded
-            ? 'fixed inset-0 z-[120] bg-white dark:bg-[#070b14] text-slate-900 dark:text-white flex flex-col justify-between overflow-hidden select-none'
-            : 'fixed right-3 bottom-3 sm:right-5 sm:bottom-5 z-[120] w-[328px] sm:w-[356px] max-w-[calc(100vw-1.5rem)] h-[468px] sm:h-[504px] max-h-[calc(100vh-1.5rem)] rounded-[28px] bg-white dark:bg-[#070b14] text-slate-900 dark:text-white border border-slate-200/80 dark:border-slate-800 shadow-[0_24px_72px_rgba(15,23,42,0.2)] flex flex-col justify-between overflow-hidden select-none'
+            ? 'fixed inset-0 z-[120] bg-[#060b16] text-white flex flex-col justify-between overflow-hidden select-none'
+            : 'fixed right-3 bottom-3 sm:right-5 sm:bottom-5 z-[120] w-[336px] sm:w-[372px] max-w-[calc(100vw-1.5rem)] h-[490px] sm:h-[520px] max-h-[calc(100vh-1.5rem)] rounded-[28px] bg-white dark:bg-[#070b14] text-slate-900 dark:text-white border border-slate-200/80 dark:border-slate-800 shadow-[0_24px_72px_rgba(15,23,42,0.22)] flex flex-col justify-between overflow-hidden select-none'
         }
       >
-        {newYearOn && <AmbientVoiceSnow />}
+        {/* Live Mirrored Camera Background (AR Vision Mode) */}
+        {cameraActive && (
+          <video
+            ref={videoElRef}
+            autoPlay
+            playsInline
+            muted
+            className="absolute inset-0 w-full h-full object-cover -scale-x-100 opacity-85 z-0"
+          />
+        )}
+
+        {/* Ambient Studio Backdrop */}
+        {isStudioVisible && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 z-0 ${
+              cameraActive
+                ? 'bg-gradient-to-b from-slate-950/55 via-slate-950/20 to-slate-950/75'
+                : 'bg-[radial-gradient(ellipse_at_top,#0f2947_0%,#060b16_62%,#04070f_100%)]'
+            }`}
+          />
+        )}
+
+        {newYearOn && !cameraActive && <AmbientVoiceSnow />}
 
         {/* Top Floating Controls */}
         <div
-          className={`relative z-20 w-full flex items-center justify-between ${
-            expanded
-              ? 'px-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:pt-5'
-              : 'px-3.5 pt-3.5'
+          className={`relative z-30 w-full flex items-center justify-between gap-2 ${
+            expanded ? 'px-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:pt-4' : 'px-3.5 pt-3.5'
           }`}
         >
           <button
@@ -1258,7 +1406,11 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
             }}
             aria-label="Suhbat tarixi"
             title="Suhbat tarixi"
-            className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-[0_6px_22px_rgba(15,23,42,0.08)] flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className={`w-10 h-10 rounded-full border shadow-sm flex items-center justify-center transition-colors cursor-pointer ${
+              isStudioVisible
+                ? 'bg-slate-950/55 border-white/20 text-white backdrop-blur-md hover:bg-slate-900/80'
+                : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
           >
             <svg viewBox="0 0 24 24" className="w-[18px] h-[18px]" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
               <line x1="5" y1="9.2" x2="19" y2="9.2" />
@@ -1266,9 +1418,41 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
             </svg>
           </button>
 
+          {/* Compact Mode Pill */}
           <div className="relative">
-            {newYearOn && <PillSnowCapSvg />}
-            <div className="flex items-center rounded-full bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-[0_6px_22px_rgba(15,23,42,0.08)] overflow-hidden">
+            <div
+              className={`flex items-center rounded-full border shadow-sm overflow-hidden ${
+                isStudioVisible
+                  ? 'bg-slate-950/55 border-white/20 text-white backdrop-blur-md'
+                  : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 text-slate-800 dark:text-slate-200'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !stageOpen;
+                  setStageOpen(next);
+                  if (next) setExpanded(true);
+                }}
+                title="AR çizma sahnasi"
+                className={`w-9 h-9 flex items-center justify-center transition-colors cursor-pointer ${
+                  stageOpen || stageObjects.length > 0 ? 'text-sky-400' : 'hover:opacity-80'
+                }`}
+              >
+                <Sparkles className="w-[16px] h-[16px]" />
+              </button>
+              <span className="w-px h-4 bg-current opacity-15" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={handleToggleCamera}
+                title={cameraActive ? 'Kamerani öçiriş' : 'Kamerani yoqiş (AI sizni körsin)'}
+                className={`w-9 h-9 flex items-center justify-center transition-colors cursor-pointer ${
+                  cameraActive ? 'text-emerald-400' : 'hover:opacity-80'
+                }`}
+              >
+                {cameraActive ? <Camera className="w-[16px] h-[16px]" /> : <CameraOff className="w-[16px] h-[16px]" />}
+              </button>
+              <span className="w-px h-4 bg-current opacity-15" aria-hidden="true" />
               <button
                 type="button"
                 onClick={() => {
@@ -1278,40 +1462,32 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                 }}
                 aria-label="Til va ovoz sozlamalari"
                 title="Til va ovoz sozlamalari"
-                className={`w-10 h-10 flex items-center justify-center transition-colors cursor-pointer ${
-                  settingsOpen
-                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
-                    : 'text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-                }`}
+                className="w-9 h-9 flex items-center justify-center hover:opacity-80 transition-colors cursor-pointer"
               >
-                <SlidersHorizontal className="w-[17px] h-[17px]" />
+                <SlidersHorizontal className="w-[16px] h-[16px]" />
               </button>
-              <span className="w-px h-4 bg-slate-200/80 dark:bg-slate-800" aria-hidden="true" />
+              <span className="w-px h-4 bg-current opacity-15" aria-hidden="true" />
               <button
                 type="button"
                 onClick={() => {
                   const next = toggleGlobalNewYearMode();
                   setNewYearOn(next);
                 }}
-                aria-label={newYearOn ? 'Qorni öçiriş' : 'Qorni yoqiş'}
                 title={newYearOn ? 'Qorni öçiriş' : 'Qorni yoqiş'}
-                className={`w-10 h-10 flex items-center justify-center transition-colors cursor-pointer ${
-                  newYearOn
-                    ? 'text-slate-900 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800/70'
-                    : 'text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                className={`w-9 h-9 flex items-center justify-center cursor-pointer ${
+                  newYearOn ? 'text-sky-400' : 'opacity-50'
                 }`}
               >
-                <Snowflake className="w-[18px] h-[18px]" />
+                <Snowflake className="w-[16px] h-[16px]" />
               </button>
-              <span className="w-px h-4 bg-slate-200/80 dark:bg-slate-800" aria-hidden="true" />
+              <span className="w-px h-4 bg-current opacity-15" aria-hidden="true" />
               <button
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
-                aria-label={expanded ? 'Çetga kiçraytiriş' : 'Töliq ekran'}
-                title={expanded ? 'AI çetiga joylaş' : 'Töliq ekran qiliş'}
-                className="w-10 h-10 flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                aria-label={expanded ? 'Kiçraytiriş' : 'Töliq ekran'}
+                className="w-9 h-9 flex items-center justify-center hover:opacity-80 cursor-pointer"
               >
-                {expanded ? <Minimize2 className="w-[16px] h-[16px]" /> : <Maximize2 className="w-[16px] h-[16px]" />}
+                {expanded ? <Minimize2 className="w-[15px] h-[15px]" /> : <Maximize2 className="w-[15px] h-[15px]" />}
               </button>
             </div>
 
@@ -1322,33 +1498,31 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: -8, scale: 0.96 }}
                   transition={{ duration: 0.16 }}
-                  className="absolute right-0 mt-2.5 w-[280px] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_18px_50px_rgba(15,23,42,0.16)] p-3.5 space-y-3.5 z-30"
+                  className="absolute right-0 mt-2.5 w-[276px] rounded-3xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white border border-slate-200/80 dark:border-slate-800 shadow-[0_18px_50px_rgba(15,23,42,0.28)] p-3.5 space-y-3.5 z-40"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-slate-900 dark:text-white">Til va ovoz</span>
+                    <span className="text-sm font-semibold">Til va ovoz</span>
                     <button
                       type="button"
                       onClick={() => setSettingsOpen(false)}
-                      className="w-7 h-7 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 cursor-pointer"
+                      className="w-7 h-7 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Til (Avto — barça tillar)
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 max-h-36 overflow-y-auto">
+                    <div className="text-xs font-medium text-slate-500">Til</div>
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 max-h-36 overflow-y-auto">
                       {LANG_OPTIONS.map((l) => (
                         <button
                           key={l.id}
                           type="button"
                           onClick={() => setLanguage(l.id)}
-                          className={`py-1.5 px-2 rounded-xl text-xs font-medium transition-colors cursor-pointer whitespace-nowrap truncate ${
+                          className={`py-1.5 px-2 rounded-xl text-xs font-medium transition-colors cursor-pointer truncate ${
                             language === l.id
-                              ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                              ? 'bg-white dark:bg-slate-950 text-sky-600 dark:text-sky-400 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           {l.label}
@@ -1358,8 +1532,8 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">AI ovozi</div>
-                    <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80">
+                    <div className="text-xs font-medium text-slate-500">Jonli ovoz</div>
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
                       {VOICE_OPTIONS.map((v) => (
                         <button
                           key={v}
@@ -1367,8 +1541,8 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                           onClick={() => setVoiceName(v)}
                           className={`py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                             voiceName === v
-                              ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                              ? 'bg-white dark:bg-slate-950 text-sky-600 dark:text-sky-400 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           {v}
@@ -1377,92 +1551,23 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Sözlaşiş tezligi
-                    </div>
-                    <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80">
-                      {[1.0, 1.2, 1.4].map((spd) => (
-                        <button
-                          key={spd}
-                          type="button"
-                          onClick={() => setSpeechRate(spd)}
-                          className={`py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                            speechRate === spd
-                              ? 'bg-white dark:bg-slate-950 text-sky-600 dark:text-sky-400 shadow-sm'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                          }`}
-                        >
-                          {spd.toFixed(1)}x
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Ovoz rejimi
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80">
-                      <button
-                        type="button"
-                        onClick={() => setVoiceEngine('turbo')}
-                        className={`py-1.5 px-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                          voiceEngine === 'turbo'
-                            ? 'bg-white dark:bg-slate-950 text-sky-600 dark:text-sky-400 shadow-sm'
-                            : 'text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        ⚡ Tezkor
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setVoiceEngine('hd')}
-                        className={`py-1.5 px-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                          voiceEngine === 'hd'
-                            ? 'bg-white dark:bg-slate-950 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                            : 'text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        🎙️ Tabiiy HD
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
                     <button
                       type="button"
                       onClick={() =>
                         setSpeakerMuted((m) => {
                           const next = !m;
-                          if (next) stopAudioPlayback();
+                          if (next) clearPlaybackQueue();
                           return next;
                         })
                       }
-                      className="w-full flex items-center justify-between py-1 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                      className="w-full flex items-center justify-between py-1 text-xs font-medium cursor-pointer"
                     >
                       <span className="flex items-center gap-2">
                         {speakerMuted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-sky-500" />}
                         AI ovozi
                       </span>
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {speakerMuted ? 'Öçik' : 'Yoqilgan'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setHandsFree((h) => !h)}
-                      className="w-full flex items-center justify-between py-1 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
-                    >
-                      <span>Avto-davom suhbat</span>
-                      <span
-                        className={`w-9 h-5 rounded-full p-0.5 transition-colors flex items-center ${
-                          handsFree ? 'bg-slate-900 dark:bg-sky-500 justify-end' : 'bg-slate-200 dark:bg-slate-700 justify-start'
-                        }`}
-                      >
-                        <span className="w-4 h-4 rounded-full bg-white shadow-sm" />
-                      </span>
+                      <span className="text-slate-500">{speakerMuted ? 'Öçik' : 'Yoqilgan'}</span>
                     </button>
                   </div>
                 </motion.div>
@@ -1471,67 +1576,91 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
           </div>
         </div>
 
-        {/* Center Focal Anchor: Living Sky-Blue Swirling Cloud Orb */}
+        {/* Main Content: Either Live Holographic/AR Stage OR Pure Living Orb */}
         <main
-          className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 min-h-0"
+          className="relative z-10 flex-1 flex flex-col items-center justify-center min-h-0 overflow-hidden"
           onClick={() => {
             if (settingsOpen) setSettingsOpen(false);
             if (plusMenuOpen) setPlusMenuOpen(false);
           }}
         >
-          <div className={`flex flex-col items-center ${expanded ? 'gap-7' : 'gap-4'}`}>
-            <SkyCloudVoiceOrb
-              stage={stage}
-              isMicMuted={isMicMuted}
-              isSinging={isSinging}
-              expanded={expanded}
-              audioLevelRef={audioLevelRef}
-              onTap={handleOrbTap}
-            />
+          {isStudioVisible ? (
+            <div className="relative w-full h-full flex flex-col">
+              <div className="flex-1 relative min-h-0">
+                <VoiceHoloStage
+                  objects={stageObjects}
+                  arCameraActive={cameraActive}
+                  onUpdateObject={handleUpdateStageObj}
+                  onRemoveObject={handleRemoveStageObj}
+                  onClearAll={handleClearStage}
+                />
+              </div>
 
-            <div className="min-h-[38px] max-w-md text-center px-2">
-              <AnimatePresence mode="wait">
-                {captionText && (
-                  <motion.p
-                    key={captionText.slice(0, 28)}
-                    initial={{ opacity: 0, y: 5 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.14 }}
-                    className={`leading-relaxed ${expanded ? 'text-sm sm:text-[15px]' : 'text-xs sm:text-[13px]'} ${
-                      errorMsg
-                        ? 'text-rose-600 dark:text-rose-400 font-medium'
-                        : stage === 'listening' && liveTranscript
-                        ? 'text-slate-900 dark:text-white font-medium'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {captionText}
-                  </motion.p>
+              {/* Subtle Live Captions Overlay */}
+              <div className="pointer-events-none px-4 pb-1 flex flex-col items-center text-center gap-1">
+                {liveInputText && (
+                  <div className="px-3 py-1 rounded-full bg-slate-950/60 backdrop-blur-md text-[11px] sm:text-xs text-sky-100/95 max-w-lg truncate">
+                    “{liveInputText}”
+                  </div>
                 )}
-              </AnimatePresence>
-              {stage === 'listening' && liveTranscript && (
-                <button
-                  type="button"
-                  onClick={finishAndSendSpeech}
-                  className="mt-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
-                >
-                  Hozir yuboriş
-                </button>
-              )}
+                {liveOutputText && (
+                  <div className="px-3.5 py-1.5 rounded-2xl bg-slate-950/65 backdrop-blur-md text-xs sm:text-sm text-white max-w-xl leading-snug line-clamp-2">
+                    {liveOutputText}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-col items-center gap-4 px-4">
+              <SkyCloudVoiceOrb
+                stage={stage}
+                isMicMuted={isMicMuted}
+                isSinging={isSinging}
+                compact={false}
+                expanded={expanded}
+                audioLevelRef={audioLevelRef}
+                onTap={handleOrbTap}
+              />
+
+              <div className="min-h-[44px] max-w-md text-center px-2 space-y-1">
+                {liveInputText && stage !== 'speaking' && (
+                  <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-white leading-snug">
+                    “{liveInputText}”
+                  </p>
+                )}
+                <p
+                  className={`text-xs sm:text-[13px] leading-relaxed ${
+                    errorMsg
+                      ? 'text-rose-500 font-medium'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {stage === 'speaking' && liveOutputText ? liveOutputText.slice(0, expanded ? 180 : 120) : statusBadge}
+                </p>
+              </div>
+            </div>
+          )}
         </main>
 
-        {/* Bottom Floating Bar */}
+        {/* Bottom Floating Control Bar */}
         <div
-          className={`relative z-20 w-full flex justify-center ${
-            expanded
-              ? 'px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2 sm:px-6 sm:pb-7'
-              : 'px-3 pb-3 pt-1'
+          className={`relative z-30 w-full flex justify-center ${
+            expanded ? 'px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 sm:px-6 sm:pb-5' : 'px-3 pb-3 pt-1'
           }`}
         >
-          <div className={`relative w-full flex items-center gap-2 ${expanded ? 'max-w-lg' : ''}`}>
+          <div className={`relative w-full flex items-center gap-2 ${expanded ? 'max-w-2xl' : ''}`}>
+            {isStudioVisible && (
+              <SkyCloudVoiceOrb
+                stage={stage}
+                isMicMuted={isMicMuted}
+                isSinging={isSinging}
+                compact
+                expanded={expanded}
+                audioLevelRef={audioLevelRef}
+                onTap={handleOrbTap}
+              />
+            )}
+
             <AnimatePresence>
               {plusMenuOpen && (
                 <motion.div
@@ -1539,7 +1668,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.96 }}
                   transition={{ duration: 0.16 }}
-                  className="absolute left-0 bottom-[56px] w-60 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_16px_44px_rgba(15,23,42,0.16)] p-2 space-y-0.5 z-30"
+                  className="absolute left-0 bottom-[62px] w-64 rounded-3xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white border border-slate-200/80 dark:border-slate-800 shadow-[0_16px_44px_rgba(15,23,42,0.28)] p-2 space-y-0.5 z-40"
                 >
                   {QUICK_PROMPTS.map(({ id, label, prompt, Icon }) => (
                     <button
@@ -1547,9 +1676,9 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                       type="button"
                       onClick={() => {
                         setPlusMenuOpen(false);
-                        void submitCommandText(prompt);
+                        void sendCommand(prompt);
                       }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl text-xs sm:text-sm text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl text-xs sm:text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
                     >
                       <Icon className="w-4 h-4 text-sky-500 shrink-0" />
                       <span className="truncate">{label}</span>
@@ -1563,7 +1692,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                       stopEverything();
                       onClose();
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl text-xs sm:text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl text-xs sm:text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
                   >
                     <MessageSquareText className="w-4 h-4 text-slate-500 shrink-0" />
                     <span>Matnli chatga ötiş</span>
@@ -1574,7 +1703,11 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
 
             <form
               onSubmit={handleSendTyped}
-              className="flex-1 h-11 sm:h-12 rounded-full bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-[0_6px_26px_rgba(15,23,42,0.09)] flex items-center pl-1 pr-1.5 gap-0.5 min-w-0"
+              className={`flex-1 h-11 sm:h-12 rounded-full border shadow-lg flex items-center pl-1 pr-1.5 gap-0.5 min-w-0 ${
+                isStudioVisible
+                  ? 'bg-slate-950/65 border-white/20 text-white backdrop-blur-xl'
+                  : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800'
+              }`}
             >
               <button
                 type="button"
@@ -1584,8 +1717,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                   setPlusMenuOpen((v) => !v);
                 }}
                 aria-label="Tezkor buyruqlar"
-                title="Tezkor buyruqlar"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer shrink-0"
               >
                 <Plus className="w-[18px] h-[18px]" />
               </button>
@@ -1594,15 +1726,19 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                 type="text"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
-                placeholder="KITESTAI dan söra"
-                className="flex-1 min-w-0 bg-transparent text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none px-1"
+                placeholder={isStudioVisible ? 'Masalan: enini 5 sm qil, rangini qizil qil...' : 'KITESTAI ga ayting yoki yozing...'}
+                className={`flex-1 min-w-0 bg-transparent text-sm focus:outline-none px-1 ${
+                  isStudioVisible ? 'text-white placeholder-white/55' : 'text-slate-900 dark:text-white placeholder-slate-400'
+                }`}
               />
 
               {textInput.trim() && (
                 <button
                   type="submit"
                   aria-label="Yuboriş"
-                  className="w-8 h-8 rounded-full bg-slate-950 dark:bg-white text-white dark:text-slate-950 flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
+                  className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90 ${
+                    isStudioVisible ? 'bg-sky-500 text-white' : 'bg-slate-950 dark:bg-white text-white dark:text-slate-950'
+                  }`}
                 >
                   <ArrowUp className="w-4 h-4" />
                 </button>
@@ -1613,13 +1749,12 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
               type="button"
               onClick={handleToggleMic}
               aria-label={isMicMuted ? 'Mikrofonni yoqiş' : 'Mikrofonni öçiriş'}
-              title={isMicMuted ? 'Mikrofonni yoqiş' : 'Mikrofonni öçiriş'}
-              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border shadow-[0_6px_22px_rgba(15,23,42,0.08)] flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                isMicMuted
-                  ? 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 text-slate-900 dark:text-slate-100'
-                  : stage === 'listening'
-                  ? 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-300'
-                  : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 text-slate-900 dark:text-slate-100'
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border shadow-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                stage === 'listening' && !isMicMuted
+                  ? 'bg-sky-500 border-sky-400 text-white'
+                  : isStudioVisible
+                  ? 'bg-slate-950/65 border-white/20 text-white backdrop-blur-xl'
+                  : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 text-slate-900 dark:text-white'
               }`}
             >
               {isMicMuted ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
@@ -1632,8 +1767,9 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                 onClose();
               }}
               aria-label="Suhbatni yopiş"
-              title="Suhbatni yopiş"
-              className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-slate-950 dark:bg-white text-white dark:text-slate-950 shadow-[0_8px_24px_rgba(15,23,42,0.18)] flex items-center justify-center hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0"
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full shadow-lg flex items-center justify-center hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 ${
+                isStudioVisible ? 'bg-white text-slate-950' : 'bg-slate-950 dark:bg-white text-white dark:text-slate-950'
+              }`}
             >
               <X className="w-[18px] h-[18px]" />
             </button>
@@ -1649,23 +1785,23 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 onClick={() => setMenuOpen(false)}
-                className="absolute inset-0 z-30 bg-slate-950/25 backdrop-blur-[2px]"
+                className="absolute inset-0 z-40 bg-slate-950/35 backdrop-blur-[2px]"
               />
               <motion.aside
                 initial={{ x: '-100%' }}
                 animate={{ x: 0 }}
                 exit={{ x: '-100%' }}
                 transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                className={`absolute left-0 top-0 bottom-0 z-40 bg-white dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 shadow-2xl flex flex-col ${
+                className={`absolute left-0 top-0 bottom-0 z-50 bg-white dark:bg-slate-950 text-slate-900 dark:text-white border-r border-slate-200/80 dark:border-slate-800 shadow-2xl flex flex-col ${
                   expanded ? 'w-[300px] sm:w-[340px]' : 'w-[86%]'
                 }`}
               >
                 <div className="px-4 py-3.5 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-sm font-semibold text-slate-900 dark:text-white">Suhbat tarixi</span>
+                  <span className="text-sm font-semibold">Suhbat tarixi</span>
                   <button
                     type="button"
                     onClick={() => setMenuOpen(false)}
-                    className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 cursor-pointer"
+                    className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1673,27 +1809,21 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
 
                 <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5">
                   {history.length === 0 ? (
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed pt-2">
-                      Hali ovozli suhbat bölmadi. Istalgan tilda gapiring — savol-javoblar şu yerda saqlanadi.
+                    <p className="text-xs sm:text-sm text-slate-500 leading-relaxed pt-2">
+                      Hali ovozli suhbat bölmadi. Istalgan tilda gapiring — jonli javoblar va buyruqlar şu yerda saqlanadi.
                     </p>
                   ) : (
                     history.map((turn) => (
                       <div key={turn.id} className="space-y-0.5">
                         <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                          <span
-                            className={
-                              turn.role === 'user'
-                                ? 'font-medium text-slate-700 dark:text-slate-200'
-                                : 'font-medium text-sky-600 dark:text-sky-400'
-                            }
-                          >
+                          <span className={turn.role === 'user' ? 'font-medium text-slate-700 dark:text-slate-200' : 'font-medium text-sky-500'}>
                             {turn.role === 'user' ? 'Siz' : 'KITESTAI'}
                           </span>
-                          <span aria-hidden="true">·</span>
+                          <span>·</span>
                           <span className="tabular-nums">{turn.at}</span>
                         </div>
-                        <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
-                          {turn.text.replace(/```[\s\S]*?```/g, '[Kod tayyorlandi]')}
+                        <p className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
+                          {turn.text}
                         </p>
                       </div>
                     ))

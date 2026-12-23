@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
 import { User } from '../types';
 import { playKitestSound } from './KitestEmblem';
 import { KitestKiteLogo } from './KitestKiteLogo';
 import { signInWithRealGooglePopup, getGoogleAuthErrorMessage } from '../firebase';
 import { REGIONS_LIST, UZBEKISTAN_LOCATIONS } from '../constants/uzbekistanLocations';
+import type { VerifiedGooglePrefill } from './GoogleContinueModal';
 import {
   EmailOtpVerificationBlock,
   TwoFactorChallengeData,
@@ -81,6 +82,9 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
   const [resetVerificationProof, setResetVerificationProof] = useState('');
   const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
+  const [verifiedGoogle, setVerifiedGoogle] = useState<VerifiedGooglePrefill | null>(null);
+  const [googleNotice, setGoogleNotice] = useState('');
+  const preservePrefillRef = useRef(false);
 
   useEffect(() => {
     setErrorMsg('');
@@ -88,6 +92,11 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
     setShowForgot(false);
     setResetVerificationProof('');
     setTwoFaChallenge(null);
+    if (preservePrefillRef.current) {
+      preservePrefillRef.current = false;
+    } else if (mode === 'login') {
+      setGoogleNotice('');
+    }
   }, [mode]);
 
   const cleanUsername = username.trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '_');
@@ -224,6 +233,8 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
           region,
           district,
           institution: institution.trim() || 'KITEST Ishtirokchisi',
+          avatarUrl: verifiedGoogle?.avatarUrl || undefined,
+          googleIdToken: verifiedGoogle?.idToken || undefined,
         }),
       });
       const data = await res.json();
@@ -307,10 +318,52 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
   const handleGoogleSignIn = async () => {
     if (googleLoading) return;
     setErrorMsg('');
+    setGoogleNotice('');
     setGoogleLoading(true);
     playKitestSound('click', soundEnabled);
     try {
       const verified = await signInWithRealGooglePopup();
+
+      // Signup mode: verify Google email only, place green checkmark, let user fill remaining fields
+      if (mode === 'register') {
+        const checkRes = await fetch('/api/auth/google-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: verified.email,
+            name: verified.name,
+            avatarUrl: verified.photoURL,
+            idToken: verified.idToken,
+            googleUid: verified.uid,
+          }),
+        });
+        const checkData = await checkRes.json();
+        if (!checkRes.ok) {
+          setErrorMsg(checkData.error || 'Google emailini tasdiqlaşda xatolik.');
+          return;
+        }
+        if (checkData.exists) {
+          setErrorMsg('Bu Google hisobi allaqaçon röyxatdan ötgan! Kiriş bölimidan kiring.');
+          setLoginIdentifier(checkData.verifiedEmail || verified.email);
+          return;
+        }
+        const gEmail = checkData.verifiedEmail || verified.email;
+        setVerifiedGoogle({
+          email: gEmail,
+          name: checkData.verifiedName || verified.name,
+          avatarUrl: checkData.verifiedAvatarUrl || verified.photoURL,
+          idToken: verified.idToken,
+          uid: checkData.verifiedUid || verified.uid,
+        });
+        setEmail(gEmail);
+        setName((prev) => prev || checkData.verifiedName || verified.name || '');
+        setUsername((prev) => prev || gEmail.split('@')[0].replace(/[^a-z0-9_]/gi, '_').toLowerCase());
+        setGoogleNotice('Email Google orqali tasdiqlandi! Qolgan qatorlarni töldirib "Röyxatdan ötiş" tugmasini bosing.');
+        playKitestSound('success', soundEnabled);
+        return;
+      }
+
+      // Login mode: only existing accounts log in; unregistered accounts switch to register with green checkmark
       const res = await fetch('/api/auth/google-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -320,12 +373,30 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
           avatarUrl: verified.photoURL,
           idToken: verified.idToken,
           googleUid: verified.uid,
+          requireExistingOnly: true,
           region,
           district,
           institution: institution.trim() || 'Google Account Foydalanuvchisi',
         }),
       });
       const data = await res.json();
+      if (res.status === 404 && data.needsRegistration) {
+        const gEmail = data.verifiedEmail || verified.email;
+        preservePrefillRef.current = true;
+        setVerifiedGoogle({
+          email: gEmail,
+          name: data.verifiedName || verified.name,
+          avatarUrl: data.verifiedAvatarUrl || verified.photoURL,
+          idToken: verified.idToken,
+          uid: data.verifiedUid || verified.uid,
+        });
+        setEmail(gEmail);
+        setName((prev) => prev || data.verifiedName || verified.name || '');
+        setUsername((prev) => prev || gEmail.split('@')[0].replace(/[^a-z0-9_]/gi, '_').toLowerCase());
+        setGoogleNotice('Siz hali röyxatdan ötmagansiz! Istasangiz qolgan maydonlarni töldirib röyxatdan öting — email tasdiqlandi.');
+        onSwitchMode('register');
+        return;
+      }
       if (res.ok && data.requires2FA && data.challengeToken) {
         setTwoFaChallenge({
           challengeToken: data.challengeToken,
@@ -453,6 +524,13 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
                 : 'O‘zingizga noyob @username tanlang va platformaga qo‘shiling'}
             </p>
           </div>
+
+          {googleNotice && mode === 'register' && (
+            <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{googleNotice}</span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-2">
@@ -645,17 +723,49 @@ export const DedicatedAuthPage: React.FC<DedicatedAuthPageProps> = ({
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-300">Email manzilingiz</label>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-300">Email manzilingiz</label>
+                  {verifiedGoogle && (
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Tasdiqlandi
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVerifiedGoogle(null);
+                          setGoogleNotice('');
+                          setEmail('');
+                        }}
+                        className="text-[11px] text-slate-400 hover:text-white underline cursor-pointer"
+                      >
+                        Almashtirish
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Mail className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 ${verifiedGoogle ? 'text-emerald-400' : 'text-slate-400'}`} />
                   <input
                     type="email"
+                    readOnly={Boolean(verifiedGoogle)}
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      if (verifiedGoogle) return;
+                      setEmail(e.target.value);
+                    }}
                     placeholder="email@gmail.com"
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    className={`w-full pl-10 py-2.5 rounded-xl border text-sm text-white focus:outline-none ${
+                      verifiedGoogle
+                        ? 'pr-10 bg-emerald-950/50 border-emerald-500/70 font-semibold'
+                        : 'pr-4 bg-slate-900 border-slate-700 focus:border-indigo-500'
+                    }`}
                     required
                   />
+                  {verifiedGoogle && (
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  )}
                 </div>
               </div>
 

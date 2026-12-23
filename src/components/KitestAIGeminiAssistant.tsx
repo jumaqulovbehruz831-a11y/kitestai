@@ -854,7 +854,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
   const [projectDesc, setProjectDesc] = useState<string>(initialArtifact?.description || '');
   const [projectType, setProjectType] = useState<string>(initialArtifact?.mode || 'website');
   const [activeModel, setActiveModel] = useState<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'>(
-    'gemini-4-hydrogen'
+    'gemini-3.5-flash-lite'
   );
   const [projectFiles, setProjectFiles] = useState<ProjectFileItem[]>(() =>
     Array.isArray(initialArtifact?.files) && initialArtifact.files.length > 0
@@ -1660,9 +1660,7 @@ export const KitestAIGeminiAssistant: React.FC<KitestAIGeminiAssistantProps> = (
             preferredModel:
               options?.isVoice || reasoningMode === 'fast'
                 ? 'gemini-3.5-flash-lite'
-                : activeModel && activeModel !== 'gemini-4-hydrogen'
-                ? activeModel
-                : 'gemini-helium',
+                : activeModel || 'gemini-3.5-flash-lite',
             history: historyPayload,
             userName: currentUser?.name || "Foydalanuvchi",
             clientMutationId,

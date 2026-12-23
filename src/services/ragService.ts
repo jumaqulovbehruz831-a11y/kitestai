@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { PDFParse } from 'pdf-parse';
+import zlib from 'node:zlib';
 import mammoth from 'mammoth';
 
 export interface TextChunk {
@@ -12,6 +12,43 @@ export function normalizeVector(vec: number[]): number[] {
   const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0));
   if (!norm || !isFinite(norm)) return vec;
   return vec.map((v) => v / norm);
+}
+
+function extractReadablePdfFallback(buffer: Buffer): string {
+  const parts: string[] = [];
+  const raw = buffer.toString('latin1');
+  const collectTextOps = (content: string) => {
+    const tjMatches = content.match(/\((?:\\.|[^\\()])*\)\s*Tj/g) || [];
+    for (const m of tjMatches) {
+      const inner = m.slice(1, m.lastIndexOf(')'));
+      const clean = inner.replace(/\\n/g, '\n').replace(/\\r/g, '').replace(/\\([()\\])/g, '$1').trim();
+      if (clean && /[A-Za-z0-9\u0400-\u04FF]{2,}/.test(clean)) parts.push(clean);
+    }
+    const arrMatches = content.match(/\[(?:[^\]]+)\]\s*TJ/g) || [];
+    for (const m of arrMatches) {
+      const segs = m.match(/\((?:\\.|[^\\()])*\)/g) || [];
+      const line = segs
+        .map((s) => s.slice(1, -1).replace(/\\([()\\])/g, '$1'))
+        .join('')
+        .trim();
+      if (line && /[A-Za-z0-9\u0400-\u04FF]{2,}/.test(line)) parts.push(line);
+    }
+  };
+
+  collectTextOps(raw);
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match: RegExpExecArray | null;
+  while ((match = streamRegex.exec(raw)) !== null) {
+    const streamBuf = Buffer.from(match[1], 'latin1');
+    try {
+      const inflated = zlib.inflateSync(streamBuf).toString('latin1');
+      collectTextOps(inflated);
+    } catch {
+      // Non-FlateDecode or binary stream — skip silently
+    }
+    if (parts.length > 5000) break;
+  }
+  return parts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export async function extractDocumentTextFromBase64(params: {
@@ -27,16 +64,42 @@ export async function extractDocumentTextFromBase64(params: {
   const mime = (params.mimeType || '').toLowerCase();
 
   if (lowerName.endsWith('.pdf') || mime.includes('pdf')) {
-    const parser = new PDFParse({ data: buffer });
-    try {
-      const result = await parser.getText();
-      return {
-        text: (result.text || '').trim(),
-        fileType: 'pdf',
-      };
-    } finally {
-      await parser.destroy().catch(() => {});
+    const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+    if (apiKey && rawBase64.length <= 26_000_000) {
+      try {
+        const ai = new GoogleGenAI({ apiKey });
+        const response = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'application/pdf',
+                    data: rawBase64,
+                  },
+                },
+                {
+                  text: 'Extract all readable text from this PDF faithfully in its original language, preserving headings and paragraph breaks. Return ONLY the extracted text with no commentary.',
+                },
+              ],
+            },
+          ],
+        });
+        const text = (response.text || '').trim();
+        if (text) {
+          return { text, fileType: 'pdf' };
+        }
+      } catch (err) {
+        console.warn('[ragService] Gemini PDF extraction fallback triggered:', err);
+      }
     }
+
+    return {
+      text: extractReadablePdfFallback(buffer),
+      fileType: 'pdf',
+    };
   }
 
   if (

@@ -231,7 +231,7 @@ export async function resilientGenerateContent(
 ) {
   const candidates = buildModelCandidateList(params.preferredModel, params.models);
   const retries = Math.max(1, params.maxRetriesPerModel ?? 2);
-  const callTimeoutMs = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 60_000;
+  const callTimeoutMs = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 22_000;
   let lastErr: any = null;
   const errorsByModel: Array<{ model: string; status: number | string; message: string }> = [];
 

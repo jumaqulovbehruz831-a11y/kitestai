@@ -996,7 +996,7 @@ export const KitestAiSideDrawer: React.FC<KitestAiSideDrawerProps> = ({
             allowAutoMemory,
             deepReasoning: options?.isVoice ? false : deepMode,
             isVoice: Boolean(options?.isVoice),
-            preferredModel: options?.isVoice || !deepMode ? 'gemini-3.5-flash-lite' : 'gemini-helium',
+            preferredModel: 'gemini-3.5-flash-lite',
             clientMutationId,
             activeWorkspace:
               workspaceOpen && workspaceProject?.files?.length

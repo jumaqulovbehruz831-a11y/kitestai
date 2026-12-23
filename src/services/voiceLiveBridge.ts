@@ -1,12 +1,16 @@
 import type http from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import {
+  EndSensitivity,
   GoogleGenAI,
   Modality,
+  StartSensitivity,
+  ThinkingLevel,
   Type,
   type FunctionDeclaration,
   type LiveServerMessage,
 } from "@google/genai";
+import { matchInstantTemplate } from "./instantVisualTemplates.ts";
 
 // Dedicated module-scope Live API client on v1beta (SDK 3.x defaults to v1 where Live API returns 404).
 let cachedLiveAi: GoogleGenAI | null = null;
@@ -28,6 +32,222 @@ function getLiveGeminiClient(): GoogleGenAI | null {
     });
   }
   return cachedLiveAi;
+}
+
+let cachedFastAi: GoogleGenAI | null = null;
+let cachedFastApiKey = "";
+
+function getFastGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  if (!cachedFastAi || cachedFastApiKey !== apiKey) {
+    cachedFastApiKey = apiKey;
+    cachedFastAi = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return cachedFastAi;
+}
+
+function pcm16ToWavBase64(pcmBytes: Buffer, sampleRate = 24000, channels = 1): string {
+  const byteRate = sampleRate * channels * 2;
+  const blockAlign = channels * 2;
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + pcmBytes.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcmBytes.length, 40);
+  return Buffer.concat([header, pcmBytes]).toString("base64");
+}
+
+/**
+ * Fast native Uzbek TTS powered by Gemini 4 Live PCM -> WAV.
+ * Completely avoids the 10 req/day Free Tier quota on gemini-3.8-flash-lite-tts.
+ */
+export async function synthesizeUzbekSpeechWav(
+  text: string,
+  voice = "Kore",
+  sing = false
+): Promise<{ audioBase64: string; mimeType: string } | null> {
+  const liveAi = getLiveGeminiClient();
+  if (!liveAi) return null;
+  const cleanText = stripCodeFromSpeech(normalizeUzbekForTts(text)).slice(0, sing ? 420 : 220);
+  if (!cleanText) return null;
+  const safeVoice = VOICE_ALLOWED.has(voice) ? voice : "Kore";
+
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let finished = false;
+    let sessionRef: any = null;
+
+    const done = (result: { audioBase64: string; mimeType: string } | null) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try {
+        sessionRef?.close();
+      } catch {}
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      if (chunks.length > 0) {
+        done({ audioBase64: pcm16ToWavBase64(Buffer.concat(chunks), 24000, 1), mimeType: "audio/wav" });
+      } else {
+        done(null);
+      }
+    }, 9000);
+
+    liveAi.live
+      .connect({
+        model: "gemini-4-live",
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: safeVoice },
+            },
+          },
+          systemInstruction: sing
+            ? "Sing the provided Uzbek lyrics warmly, joyfully, and melodically. Nothing else."
+            : "Read ONLY the exact Uzbek text provided warmly, fluently, and naturally in native Uzbek pronunciation. Do not add extra words.",
+        },
+        callbacks: {
+          onopen: () => {},
+          onmessage: (msg: LiveServerMessage) => {
+            if (finished) return;
+            for (const part of msg.serverContent?.modelTurn?.parts || []) {
+              if (part.inlineData?.data) {
+                chunks.push(Buffer.from(part.inlineData.data, "base64"));
+              }
+            }
+            if (msg.serverContent?.turnComplete) {
+              if (chunks.length > 0) {
+                done({
+                  audioBase64: pcm16ToWavBase64(Buffer.concat(chunks), 24000, 1),
+                  mimeType: "audio/wav",
+                });
+              } else {
+                done(null);
+              }
+            }
+          },
+          onerror: () => done(null),
+          onclose: () => {
+            if (chunks.length > 0) {
+              done({
+                audioBase64: pcm16ToWavBase64(Buffer.concat(chunks), 24000, 1),
+                mimeType: "audio/wav",
+              });
+            } else {
+              done(null);
+            }
+          },
+        },
+      })
+      .then((session) => {
+        if (finished) {
+          try {
+            session.close();
+          } catch {}
+          return;
+        }
+        sessionRef = session;
+        session.sendClientContent({
+          turns: [{ role: "user", parts: [{ text: cleanText }] }],
+          turnComplete: true,
+        });
+      })
+      .catch(() => done(null));
+  });
+}
+
+function stripCodeFromSpeech(text: string): string {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<html[\s\S]*?<\/html>/gi, " ")
+    .replace(/<[^>]{1,120}>/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractCleanSvg(raw: string): string | null {
+  const s = String(raw || "")
+    .replace(/```[a-z]*\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  const m = s.match(/<svg[\s\S]*<\/svg>/i);
+  if (!m) return null;
+  return m[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .trim();
+}
+
+function extractCleanHtml(raw: string): string | null {
+  let s = String(raw || "")
+    .replace(/```html?\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  if (!s.toLowerCase().includes("<")) return null;
+  if (!/<html/i.test(s)) {
+    s = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;background:#020617;color:#fff;font-family:system-ui,sans-serif}</style></head><body>${s}</body></html>`;
+  }
+  return s;
+}
+
+async function generateCustomVisualFast(
+  mode: "svg" | "html",
+  prompt: string,
+  label: string,
+  color?: string
+): Promise<{ mode: "svg" | "html"; svgMarkup?: string; htmlMarkup?: string } | null> {
+  const fastAi = getFastGeminiClient();
+  if (!fastAi) return null;
+
+  const instruction =
+    mode === "html"
+      ? `Build a complete, compact, self-contained interactive HTML5 document (inline <style> and <script>, under 3.5KB total, NO external URLs/CDNs) for: "${label} — ${prompt}". Dark sleek background (#020617), accent ${color || "#38bdf8"}, smooth animation, touch-friendly controls, fits 100vw x 100vh with no scrollbars. Return ONLY raw HTML starting with <!DOCTYPE html>. Zero explanation.`
+      : `Draw a clean, vibrant, smoothly animated SVG illustration (<svg viewBox="0 0 360 260" xmlns="http://www.w3.org/2000/svg">) for: "${label} — ${prompt}". Keep it compact (under 3.5KB, 12-28 crisp vector shapes with gradients and 1-2 gentle CSS/SMIL animations) so it renders instantaneously. Dark rounded backdrop (#0f172a) when fitting, accent ${color || "#38bdf8"}. NO scripts, NO external URLs. Return ONLY raw <svg>...</svg>. Zero explanation.`;
+
+  try {
+    const res = await fastAi.interactions.create({
+      model: "gemini-3.5-flash-lite",
+      input: instruction,
+      store: false,
+    });
+    const out = res.output_text || "";
+    if (mode === "html") {
+      const htmlMarkup = extractCleanHtml(out);
+      if (htmlMarkup) return { mode: "html", htmlMarkup };
+    }
+    const svgMarkup = extractCleanSvg(out);
+    if (svgMarkup) return { mode: "svg", svgMarkup };
+    // Fallback cross-check if model returned HTML instead of SVG
+    const htmlFallback = extractCleanHtml(out);
+    if (htmlFallback) return { mode: "html", htmlMarkup: htmlFallback };
+    return null;
+  } catch (err: any) {
+    console.warn("[VoiceLive] fast visual generation error:", err?.message || err);
+    return null;
+  }
 }
 
 /**
@@ -143,43 +363,43 @@ const stageObjectTool: FunctionDeclaration = {
   },
 };
 
-const richVisualTool: FunctionDeclaration = {
-  name: "create_rich_visual",
+const drawAnythingTool: FunctionDeclaration = {
+  name: "draw_anything_instantly",
   description:
-    "Creates ANY custom visual, detailed SVG illustration, diagram, animated scene, solar system, house, heart, animal, character, car, OR a complete interactive mini-app/calculator/simulation/game in HTML/CSS/JS right on the live holographic AR stage. Use this whenever the user asks to visualize, bring their imagination to life, or build something beyond basic geometric shapes.",
+    "Instantly draws ANY custom visual, illustration, animal, scene, vehicle, space object, anatomy, OR builds an interactive mini-app/game/calculator/clock/simulation on the holographic AR stage. NEVER write SVG or HTML code yourself! Just pass a short label and prompt — the visual builder renders it in one instant shot with ZERO code shown.",
   parameters: {
     type: Type.OBJECT,
     properties: {
       mode: {
         type: Type.STRING,
-        description: "Either 'svg' (fast rich vector drawing/illustration/diagram) or 'html' (interactive live mini-app, physics simulation, clock, calculator, animated scene, canvas animation).",
+        description: "Either 'svg' (fast rich animated illustration/drawing/scene) or 'html' (interactive mini-app, calculator, clock, game, piano, physics sim).",
+      },
+      template: {
+        type: Type.STRING,
+        description: "Optional instant template id if it matches: solar_system | heart | house | car | rocket | robot | flower | atom | uzbekistan_flag | globe | butterfly | calculator | clock | dna | piano | game_catch.",
       },
       label: {
         type: Type.STRING,
-        description: "Short Uzbek title (e.g. 'Quyosh sistemasi', 'Kalkulyator', 'Zamonaviy uy').",
+        description: "Short Uzbek title (e.g. 'Quyosh sistemasi', 'Mushukcha', 'Kalkulyator').",
+      },
+      prompt: {
+        type: Type.STRING,
+        description: "Brief 5-15 word visual description of what to draw or build.",
       },
       widthCm: {
         type: Type.NUMBER,
-        description: "Display width in centimeters (default 8 for SVG, 11 for interactive HTML).",
+        description: "Display width in centimeters (default 9 for svg, 10 for html).",
       },
       heightCm: {
         type: Type.NUMBER,
-        description: "Display height in centimeters (default 7 for SVG, 8 for interactive HTML).",
-      },
-      svgMarkup: {
-        type: Type.STRING,
-        description: "Complete self-contained <svg viewBox='0 0 320 240'>...</svg> markup with vibrant gradients, glow effects, and clean shapes. NO scripts or external URLs.",
-      },
-      htmlMarkup: {
-        type: Type.STRING,
-        description: "Complete self-contained HTML document (inline <style> and <script>, no external CDNs) for an interactive widget, animation, canvas scene, physics sim, or mini-game.",
+        description: "Display height in centimeters (default 7 for svg, 8 for html).",
       },
       color: {
         type: Type.STRING,
-        description: "Accent hex color.",
+        description: "Main accent hex color.",
       },
     },
-    required: ["mode", "label"],
+    required: ["mode", "label", "prompt"],
   },
 };
 
@@ -241,11 +461,13 @@ function buildLiveSystemInstruction(lang: string, stageSummary: string): string 
     ? `\nHozirgi ekrandagi (AR sahnadagi) obyektlar:\n${stageSummary}\n`
     : `\nHozircha AR sahnada hech qanday obyekt yo'q.\n`;
 
-  return `Sen KITESTAI — insondek ravon, samimiy, aqlli, do'stona va o'ta tezkor ovozli sun'iy intellektsan!
-TIL VA TALAFUZ:
+  return `Sen KITESTAI — insondek ravon, samimiy, aqlli, chaqqon va o'ta tezkor ovozli sun'iy intellektsan!
+TIL, TEZLIK VA TALAFFUZ:
 ${langGuide}
-- O'zbekcha gapirganda sof, chiroyli, jonli va tabiiy o'zbek tilida gapir (masalan: "Albatta, hozir chizaman!", "Mana do'stim, eni besh santimetr bo'ldi!", "Qanday ajoyib fikr!").
-- Javoblaring juda ixcham va jonli bo'lsin (1–2 qisqa jumla), faqat qo'shiq, ertak yoki batafsil tushuntirish so'ralsa kengroq gapir.
+- GAPIRISH TUGAGAN ZAHOTI 0.1 SONIYADA SHATTA, DARHOL JAVOB BER! O'ylanib o'tirma, cho'zma!
+- JUDA TEZ, chaqqon, jonli va g'ayratli tempda gapir! Sekin gapirma!
+- O'zbekcha gapirganda sof, chiroyli, jonli va tabiiy o'zbek tilida gapir (masalan: "Ha, tayyor!", "Albatta, chizdim!", "Mana, eni besh santimetr!").
+- Har bir javobing MAKSIMUM 1 qisqa va aniq jumla bo'lsin (faqat qo'shiq yoki ertak so'ralsa uzunroq ayt).
 - Qo'shiq so'ralsa quvnoq, qofiyali, samimiy o'zbekcha qo'shiq kuylab ber!
 
 KO'RISH (KAMERA VISION):
@@ -253,13 +475,14 @@ KO'RISH (KAMERA VISION):
 - "Meni ko'ryapsanmi?", "Qo'limda nima bor?", "Bu nima?" kabi savollarga ko'rganlaringga qarab darhol aniq va samimiy javob ber.
 
 JONLI YARATISH VA BOSHQARISH (AR SAHNA):
+- HECH QACHON kod yozma, kod o'qima, HTML/SVG teglarini aytma! Hamma narsani BIRTAMDA sahnada tayyor chizib ber va shunchaki qisqa "Mana, tayyor!" deb ayt!
 - Foydalanuvchi XOHLAGAN narsani havoda ko'rsatishni, chizishni, tasavvurini jonlantirishni yoki yasashni so'rasa — DARHOL mos funksiyani chaqir:
   * Oddiy shakllar, 3D jismlar (kub, shar, piramida, silindr), grafiklar (y=x^2, sin(x)), matn/formulalar, o'lchamini o'zgartirish ("enini 5 sm qil", "bo'yini 7 sm qil", "radiusini 3 sm qil"), rangini o'zgartirish, aylantirish, kattalashtirish, siljitish, o'chirish → **create_or_update_stage_object** funksiyasini chaqir!
-  * Tasavvurdagi istalgan murakkab rasm/sahnalar (uy, mashina, yurak, dinozavr, gul, daraxt, robot, kosmos, inson organi, sxema) YOKI jonli interaktiv ilova/o'yin/fizika simulyatsiyasi/kalkulyator/quyosh sistemasi/soat → **create_rich_visual** funksiyasini chaqir! SVG chiroyli gradientli, yorqin, aniq viewBox bilan bo'lsin; HTML esa to'liq ishlaydigan, chiroyli dizaynli va interaktiv bo'lsin.
+  * Tasavvurdagi istalgan murakkab rasm/sahnalar (quyosh sistemasi, uy, mashina, yurak, dinozavr, gul, daraxt, robot, mushuk, kapalak, yer shari, bayroq, kosmos, atom, DNK) YOKI jonli interaktiv ilova/o'yin/kalkulyator/soat/pianino → **draw_anything_instantly** funksiyasini chaqir! (Hech qachon kod yozma — faqat qisqa label va prompt ber!)
   * Platforma bo'limlarini ochish ("testlarga kir", "kitoblar", "qorboboni uchir", "qorni yoq/o'chir", "tun rejimi", "salyut") → **navigate_or_control_app**.
-  * Platforma bazasida haqiqiy test yaratish yoki katta kod fayl yozish → **run_platform_command**.
-- Agar foydalanuvchi o'lcham so'rasa (masalan "enini 5 sm qil") — avval darhol \`create_or_update_stage_object\` ni \`action="update"\`, \`target="last"\`, \`widthCm=5\` bilan chaqir, so'ng qisqa o'zbek tilida tasdiqla! Agar yangi shakl bo'lsa, o'lchamini va yuzasini/perimetrini ham qisqa aytib o'tishing mumkin.
-- Hech qachon "men chiza olmayman" yoki "menda kamera yo'q" dema — sen hamma narsani chiza olasan, yarata olasan va kamera yoqilganda ko'ra olasan!${stageContext}`;
+  * Platforma bazasida haqiqiy test yaratish → **run_platform_command**.
+- Agar foydalanuvchi o'lcham so'rasa (masalan "enini 5 sm qil") — avval darhol \`create_or_update_stage_object\` ni \`action="update"\`, \`target="last"\`, \`widthCm=5\` bilan chaqir, so'ng qisqa o'zbek tilida tasdiqla!
+- Hech qachon "men chiza olmayman", "kod yozyapman" yoki "menda kamera yo'q" dema — hamma narsani bir zumda tayyor ko'rsat!${stageContext}`;
 }
 
 export function attachVoiceLiveWebSocket(_httpServer?: http.Server): WebSocketServer {
@@ -322,6 +545,17 @@ export function attachVoiceLiveWebSocket(_httpServer?: http.Server): WebSocketSe
           model: "gemini-4-live",
           config: {
             responseModalities: [Modality.AUDIO],
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.MINIMAL,
+            },
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+                prefixPaddingMs: 100,
+                silenceDurationMs: 220,
+              },
+            },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             speechConfig: {
@@ -333,7 +567,7 @@ export function attachVoiceLiveWebSocket(_httpServer?: http.Server): WebSocketSe
               {
                 functionDeclarations: [
                   stageObjectTool,
-                  richVisualTool,
+                  drawAnythingTool,
                   appControlTool,
                   platformCommandTool,
                 ],
@@ -376,10 +610,13 @@ export function attachVoiceLiveWebSocket(_httpServer?: http.Server): WebSocketSe
                 });
               }
               if (sc?.outputTranscription?.text) {
-                safeSend({
-                  type: "output_transcript",
-                  text: sc.outputTranscription.text,
-                });
+                const cleanSpeech = stripCodeFromSpeech(sc.outputTranscription.text);
+                if (cleanSpeech) {
+                  safeSend({
+                    type: "output_transcript",
+                    text: cleanSpeech,
+                  });
+                }
               }
 
               // Barge-in / user interrupted AI
@@ -387,10 +624,13 @@ export function attachVoiceLiveWebSocket(_httpServer?: http.Server): WebSocketSe
                 safeSend({ type: "interrupted" });
               }
 
-              // Tool calls — forward immediately to client AR Stage / UI and acknowledge fast!
+              // Tool calls — handle instant templates in 0ms and custom visuals in parallel without blocking voice with code!
               if (message.toolCall?.functionCalls?.length) {
                 const calls = message.toolCall.functionCalls;
-                for (const call of calls) {
+                const drawCalls = calls.filter((c) => c.name === "draw_anything_instantly");
+                const normalCalls = calls.filter((c) => c.name !== "draw_anything_instantly");
+
+                for (const call of normalCalls) {
                   safeSend({
                     type: "tool_call",
                     id: call.id || "",
@@ -398,19 +638,112 @@ export function attachVoiceLiveWebSocket(_httpServer?: http.Server): WebSocketSe
                     args: call.args || {},
                   });
                 }
-                try {
-                  session.sendToolResponse({
-                    functionResponses: calls.map((call) => ({
-                      id: call.id,
-                      name: call.name,
-                      response: {
-                        ok: true,
-                        status: "executed_immediately_on_stage",
-                      },
-                    })),
-                  });
-                } catch (err) {
-                  console.warn("[VoiceLive] sendToolResponse error:", err);
+
+                if (drawCalls.length === 0) {
+                  try {
+                    session.sendToolResponse({
+                      functionResponses: calls.map((call) => ({
+                        id: call.id,
+                        name: call.name,
+                        response: {
+                          ok: true,
+                          status: "executed_immediately_on_stage",
+                        },
+                      })),
+                    });
+                  } catch (err) {
+                    console.warn("[VoiceLive] sendToolResponse error:", err);
+                  }
+                } else {
+                  void (async () => {
+                    const responses: Array<{ id?: string; name?: string; response: Record<string, any> }> =
+                      normalCalls.map((call) => ({
+                        id: call.id,
+                        name: call.name,
+                        response: { ok: true, status: "executed_immediately_on_stage" },
+                      }));
+
+                    for (const call of drawCalls) {
+                      const args: Record<string, any> = (call.args as any) || {};
+                      const reqMode: "svg" | "html" = args.mode === "html" ? "html" : "svg";
+                      const label = String(args.label || "Tasvir").trim();
+                      const prompt = String(args.prompt || label).trim();
+                      const tpl =
+                        matchInstantTemplate(String(args.template || "")) ||
+                        matchInstantTemplate(label) ||
+                        matchInstantTemplate(prompt);
+
+                      if (tpl) {
+                        safeSend({
+                          type: "tool_call",
+                          id: call.id || "",
+                          name: "create_rich_visual",
+                          args: {
+                            mode: tpl.mode,
+                            label: label || tpl.label,
+                            widthCm: typeof args.widthCm === "number" ? args.widthCm : tpl.widthCm,
+                            heightCm: typeof args.heightCm === "number" ? args.heightCm : tpl.heightCm,
+                            color: args.color || tpl.color,
+                            svgMarkup: tpl.svgMarkup,
+                            htmlMarkup: tpl.htmlMarkup,
+                          },
+                        });
+                        responses.push({
+                          id: call.id,
+                          name: call.name,
+                          response: {
+                            ok: true,
+                            status: "drawn_instantly_on_stage_complete_say_mana_tayyor",
+                          },
+                        });
+                      } else {
+                        safeSend({ type: "visual_status", status: "drawing", label });
+                        const built = await generateCustomVisualFast(reqMode, prompt, label, args.color);
+                        safeSend({ type: "visual_status", status: "done", label });
+                        if (built) {
+                          safeSend({
+                            type: "tool_call",
+                            id: call.id || "",
+                            name: "create_rich_visual",
+                            args: {
+                              mode: built.mode,
+                              label,
+                              widthCm: typeof args.widthCm === "number" ? args.widthCm : built.mode === "html" ? 10 : 9,
+                              heightCm: typeof args.heightCm === "number" ? args.heightCm : built.mode === "html" ? 8 : 7,
+                              color: args.color || "#38bdf8",
+                              svgMarkup: built.svgMarkup,
+                              htmlMarkup: built.htmlMarkup,
+                            },
+                          });
+                          responses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ok: true,
+                              status: "drawn_on_stage_complete_say_mana_tayyor",
+                            },
+                          });
+                        } else {
+                          responses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ok: false,
+                              status: "could_not_render_visual",
+                            },
+                          });
+                        }
+                      }
+                    }
+
+                    if (!closed && liveSession === session) {
+                      try {
+                        session.sendToolResponse({ functionResponses: responses });
+                      } catch (err) {
+                        console.warn("[VoiceLive] sendToolResponse error:", err);
+                      }
+                    }
+                  })();
                 }
               }
 

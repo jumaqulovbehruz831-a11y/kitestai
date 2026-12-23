@@ -4,7 +4,6 @@ import path from "path";
 import fs from "fs";
 import os from "os";
 import { execFile } from "child_process";
-import { createServer as createViteServer } from "vite";
 import { WebSocketServer, WebSocket } from "ws";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import dotenv from "dotenv";
@@ -94,14 +93,15 @@ import {
   upsertVideoCourseToSql,
 } from "./src/db/globalMemoryRepo.ts";
 import { aiProjects as sqlAiProjects, quizUserStats as sqlQuizUserStats } from "./src/db/schema.ts";
-import { attachVoiceLiveWebSocket, normalizeUzbekForTts } from "./src/services/voiceLiveBridge.ts";
+import { attachVoiceLiveWebSocket, normalizeUzbekForTts, synthesizeUzbekSpeechWav } from "./src/services/voiceLiveBridge.ts";
+import { registerKitestLiteRoutes } from "./src/services/kitestLitePlanner.ts";
 
 dotenv.config();
 
 const app = express();
 app.set("trust proxy", 1);
 const httpServer = http.createServer(app);
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 export const ADMIN_EMAIL = "jumaqulovbehruz831@gmail.com";
 
 app.use((req, res, next) => {
@@ -1519,11 +1519,18 @@ function mergeSingleUserIntoDb(incoming: any): boolean {
   merged.codingScore = Math.max(cur.codingScore || 0, incoming.codingScore || 0);
   merged.solvedCodingCount = Math.max(cur.solvedCodingCount || 0, incoming.solvedCodingCount || 0);
   if (!merged.password) merged.password = cur.password || incoming.password;
-  if (!(merged as any).faceDescriptor) {
+  if (!(merged as any).faceDescriptor || (Array.isArray((merged as any).faceDescriptor) && (merged as any).faceDescriptor.length < 64)) {
     (merged as any).faceDescriptor = (cur as any).faceDescriptor || (incoming as any).faceDescriptor;
+    (merged as any).faceDescriptorVersion = (cur as any).faceDescriptorVersion || (incoming as any).faceDescriptorVersion;
   }
   if (!(merged as any).faceDescriptors) {
     (merged as any).faceDescriptors = (cur as any).faceDescriptors || (incoming as any).faceDescriptors;
+  }
+  if (!(merged as any).faceIdDataUrl && ((cur as any).faceIdDataUrl || (incoming as any).faceIdDataUrl)) {
+    (merged as any).faceIdDataUrl = (cur as any).faceIdDataUrl || (incoming as any).faceIdDataUrl;
+  }
+  if ((cur as any).faceIdEnabled || (incoming as any).faceIdEnabled) {
+    (merged as any).faceIdEnabled = true;
   }
   db.users[idx] = merged;
   return preferIncoming;
@@ -1531,7 +1538,7 @@ function mergeSingleUserIntoDb(incoming: any): boolean {
 
 async function syncUsersFromSqlIfNeeded(force = false): Promise<boolean> {
   const now = Date.now();
-  if (!force && now - lastSqlUserSyncAt < 10_000) return false;
+  if (!force && now - lastSqlUserSyncAt < 3_000) return false;
   if (sqlUserSyncInFlight) return sqlUserSyncInFlight;
   sqlUserSyncInFlight = (async () => {
     try {
@@ -1851,6 +1858,13 @@ app.use("/api", async (_req, _res, next) => {
   } catch {}
   next();
 });
+// Keep Cloud SQL users continuously union-synced across AI Studio preview & published internet instances
+const bgSqlUserSyncTimer = setInterval(() => {
+  if (sqlHydrationCompleted) {
+    void syncUsersFromSqlIfNeeded(false);
+  }
+}, 15_000);
+if (typeof bgSqlUserSyncTimer.unref === "function") bgSqlUserSyncTimer.unref();
 
 function resolveOrSyncUser(
   req: express.Request,
@@ -2408,6 +2422,14 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.get("/api/state", async (_req, res) => {
+  if (!sqlHydrationCompleted) {
+    try {
+      await Promise.race([
+        hydrationPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    } catch {}
+  }
   await syncUsersFromSqlIfNeeded(false);
   recalculateRanksAndRoles();
   const safeUsers = db.users
@@ -3435,8 +3457,10 @@ Har bir savolda:
 
     const response = await callGeminiAi(ai, {
       contents: prompt,
+      preferredModel: "gemini-3.5-flash-lite",
+      timeoutMs: 18_000,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.ARRAY,
@@ -3542,8 +3566,10 @@ app.post("/api/ai/generate-test", async (req, res) => {
   try {
     const response = await callGeminiAi(ai, {
       contents: `O'zbek tilida "${cleanSubject}" fanidan "${cleanTopic}" mavzusida (${cleanDifficulty} darajada) ${numQuestions} ta sifatli test savoli tuzib ber. Har bir savolda 4 ta variant (options), to'g'ri javob indeksi (0..3) va izoh (explanation) bo'lsin.`,
+      preferredModel: "gemini-3.5-flash-lite",
+      timeoutMs: 18_000,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.ARRAY,
@@ -3668,8 +3694,10 @@ Shu fan bo'yicha 1 ta juda qiziqarli va sifatli CHSB/Olimpiada test savoli, 4 ta
 
     const response = await callGeminiAi(ai, {
       contents: prompt,
+      preferredModel: "gemini-3.5-flash-lite",
+      timeoutMs: 16_000,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
@@ -3758,6 +3786,8 @@ Vazifa:
 4. Savolning batafsil ilmiy yechimi va tushuntirishini yoz ("explanation").`;
 
     const response = await callGeminiAi(ai, {
+      preferredModel: "gemini-3.5-flash-lite",
+      timeoutMs: 22_000,
       contents: [
         {
           inlineData: {
@@ -3768,7 +3798,7 @@ Vazifa:
         prompt,
       ],
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
@@ -3884,8 +3914,10 @@ TALABLAR:
 
     const response = await callGeminiAi(ai, {
       contents,
+      preferredModel: "gemini-3.5-flash-lite",
+      timeoutMs: 22_000,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.ARRAY,
@@ -3969,9 +4001,11 @@ app.post("/api/ai/chat", async (req, res) => {
       : "";
 
     const response = await callGeminiAi(ai, {
+      preferredModel: "gemini-3.5-flash-lite",
+      timeoutMs: 16_000,
       contents: `${recentHistory ? `Oldingi suhbat:\n${recentHistory}\n\n` : ""}Foydalanuvchi (${userName || "Ishtirokchi"}) savoli: ${String(message).trim()}`,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         systemInstruction:
           "Sen KITESTAI platformasining rasmiy Sun'iy Intellekt Ustozi san. O'zbek tilida samimiy, aniq, tushunarli va ilmiy asoslangan javob ber. YARATUVCHI QOIDASI: Agar foydalanuvchi seni kim yaratganini, muallifing kimligini yoki kim ishlab chiqqanini so'rasa (istalgan tilda), har doim aniq qilib: 'Meni Jumaqulov Behruz yaratgan' deb javob ber.",
       },
@@ -4173,33 +4207,19 @@ app.post("/api/ai/tts", async (req, res) => {
   const safeVoice = allowedVoices.includes(voice) ? voice : "Kore";
 
   const normalizedUzbek = normalizeUzbekForTts(spokenText);
-  const ttsPrompt = isSingMode
-    ? `Sing these Uzbek lyrics joyfully, warmly, and melodically like a real upbeat song:\n${normalizedUzbek}`
-    : normalizedUzbek;
 
   try {
-    const interaction = await audioAi.interactions.create({
-      model: "gemini-3.8-flash-lite-tts",
-      input: [
-        {
-          type: "text",
-          text: ttsPrompt,
-        },
-      ],
-      response_format: { type: "audio" },
-      generation_config: {
-        speech_config: [{ voice: safeVoice }],
-      },
-      store: false,
-    });
-    const audio = interaction.output_audio;
-    if (!audio?.data) {
-      return res.status(502).json({ error: "Ovozli javob yaratib bo'lmadi." });
+    // Primary: fast native Uzbek speech via Gemini 4 Live (no 10 req/day TTS quota limit!)
+    const liveWav = await synthesizeUzbekSpeechWav(normalizedUzbek, safeVoice, isSingMode);
+    if (liveWav?.audioBase64) {
+      return res.json({
+        success: true,
+        mimeType: liveWav.mimeType,
+        audioBase64: liveWav.audioBase64,
+      });
     }
-    return res.json({
-      success: true,
-      mimeType: audio.mime_type || "audio/wav",
-      audioBase64: audio.data,
+    return res.status(503).json({
+      error: "Ovozli javob yaratib bo'lmadi.",
     });
   } catch (err: any) {
     console.warn("[Voice AI TTS error]:", err?.message || err);
@@ -4208,6 +4228,9 @@ app.post("/api/ai/tts", async (req, res) => {
     });
   }
 });
+
+// KitestLite Premium Floating Agent routes (planner + real Windows desktop bridge download)
+registerKitestLiteRoutes(app);
 
 // 5. DO'KON XARID ENDPOINTI (SHOP PURCHASE)
 app.post("/api/shop/purchase", (req, res) => {
@@ -6167,6 +6190,17 @@ app.post("/api/auth/register", async (req, res) => {
   const normalizedEmail = rawEmail.includes("@") ? rawEmail : `${rawEmail}@kitest.uz`;
   const proofToken = String(req.body?.emailVerificationProof || req.body?.proofToken || "").trim();
   const isEmailOtpVerified = Boolean(proofToken && verifyProofToken(proofToken, normalizedEmail, "register"));
+  let isGoogleEmailVerified = false;
+  const googleIdToken = typeof req.body?.googleIdToken === "string" ? req.body.googleIdToken.trim() : "";
+  if (googleIdToken) {
+    const gVerified = await verifyGoogleIdToken(googleIdToken);
+    if (!gVerified || gVerified.email !== normalizedEmail.toLowerCase()) {
+      return res.status(400).json({
+        error: "Google email tasdiği mos kelmadi. Iltimos, Google orqali qaytadan tasdiqlang!",
+      });
+    }
+    isGoogleEmailVerified = true;
+  }
 
   const finalUsername = rawUsernameBase || `user_${Date.now().toString().slice(-4)}`;
 
@@ -6197,7 +6231,7 @@ app.post("/api/auth/register", async (req, res) => {
     name: rawName,
     username: finalUsername,
     email: normalizedEmail,
-    emailVerified: isEmailOtpVerified,
+    emailVerified: isEmailOtpVerified || isGoogleEmailVerified,
     password: hashSecret(rawPassword),
     role: isOwnerAdmin ? "admin" : isCreator ? "creator" : "user",
     rating: isOwnerAdmin ? 1500 : 0,
@@ -6229,19 +6263,24 @@ app.post("/api/auth/register", async (req, res) => {
   if (Array.isArray(req.body?.faceDescriptor) && req.body.faceDescriptor.length >= 64) {
     const incomingDesc = req.body.faceDescriptor.map((n: any) => Number(n) || 0);
     (newUser as any).faceDescriptor = incomingDesc;
+    (newUser as any).faceDescriptors = [incomingDesc];
+    (newUser as any).faceDescriptorVersion = Number(req.body?.faceDescriptorVersion) === 2 ? 2 : 1;
     newUser.faceIdEnabled = true;
   }
 
   (newUser as any).updatedAt = new Date().toISOString();
   db.users.push(newUser);
   recalculateRanksAndRoles();
-  let sqlSaved = await upsertUserSnapshotToSql(newUser);
-  if (!sqlSaved) {
+  let sqlSaved = false;
+  for (let attempt = 0; attempt < 3 && !sqlSaved; attempt++) {
     sqlSaved = await upsertUserSnapshotToSql(newUser);
+    if (!sqlSaved) {
+      await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+    }
   }
   await saveDbAsync();
   if (!sqlSaved) {
-    console.error(`[Register] CRITICAL: User ${newUser.email} failed Cloud SQL write.`);
+    console.error(`[Register] CRITICAL: User ${newUser.email} failed Cloud SQL write after 3 attempts.`);
   }
 
   const publicSanitized = db.users.map(sanitizePublicUser).sort((a, b) => a.rank - b.rank);
@@ -6952,24 +6991,22 @@ app.post("/api/auth/sessions/revoke-target", async (req, res) => {
   });
 });
 
-// Real Google Account OAuth Login / Registration via verified Firebase / Google ID Token
-app.post("/api/auth/google-login", async (req, res) => {
-  try {
-    await hydrationPromise;
-  } catch {}
-  const idToken = typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
-  if (!idToken || idToken.length < 20) {
-    return res.status(401).json({
-      error: "Google hisobi tasdiqlanmadi! Iltimos, rasmiy Google oynasi orqali qaytadan kiring.",
-    });
-  }
-
+async function verifyGoogleIdToken(
+  idToken: string,
+  fallbackName = "",
+  fallbackAvatar = "",
+  fallbackUid = ""
+): Promise<{
+  email: string;
+  name: string;
+  avatarUrl: string;
+  uid: string;
+} | null> {
+  if (!idToken || idToken.length < 20) return null;
   let rawEmail = "";
-  let rawName = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 120) : "";
-  let avatarUrl =
-    typeof req.body?.avatarUrl === "string" ? req.body.avatarUrl.trim().slice(0, 1024) : "";
-  let verifiedUid =
-    typeof req.body?.googleUid === "string" ? req.body.googleUid.trim().slice(0, 128) : "";
+  let rawName = fallbackName.trim().slice(0, 120);
+  let avatarUrl = fallbackAvatar.trim().slice(0, 1024);
+  let verifiedUid = fallbackUid.trim().slice(0, 128);
   let verifiedByGoogle = false;
 
   // 1. Primary: Verify Firebase Authentication ID token cryptographically
@@ -7015,11 +7052,82 @@ app.post("/api/auth/google-login", async (req, res) => {
     } catch {}
   }
 
-  if (!verifiedByGoogle || !rawEmail) {
+  if (!verifiedByGoogle || !rawEmail) return null;
+  const normalizedEmail = rawEmail.includes("@") ? rawEmail : `${rawEmail}@gmail.com`;
+  return {
+    email: normalizedEmail,
+    name: rawName || normalizedEmail.split("@")[0] || "Google Foydalanuvchi",
+    avatarUrl,
+    uid: verifiedUid,
+  };
+}
+
+// Verify a Google Account ID token and report whether that email is already registered (never auto-creates)
+app.post("/api/auth/google-check", async (req, res) => {
+  try {
+    await hydrationPromise;
+  } catch {}
+  const idToken = typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
+  if (!idToken || idToken.length < 20) {
+    return res.status(401).json({
+      error: "Google hisobi tasdiqlanmadi! Iltimos, rasmiy Google oynasi orqali qaytadan tanlang.",
+    });
+  }
+
+  const verified = await verifyGoogleIdToken(
+    idToken,
+    typeof req.body?.name === "string" ? req.body.name : "",
+    typeof req.body?.avatarUrl === "string" ? req.body.avatarUrl : "",
+    typeof req.body?.googleUid === "string" ? req.body.googleUid : ""
+  );
+  if (!verified) {
+    return res.status(401).json({
+      error: "Google OAuth tokeni tasdiqlanmadi yoki muddati tugagan. Qaytadan urinib köring!",
+    });
+  }
+
+  await syncUsersFromSqlIfNeeded(true);
+  const existing = db.users.find((u) => u.email.toLowerCase() === verified.email);
+  return res.json({
+    success: true,
+    exists: Boolean(existing),
+    verifiedEmail: verified.email,
+    verifiedName: verified.name,
+    verifiedAvatarUrl: verified.avatarUrl,
+    verifiedUid: verified.uid,
+  });
+});
+
+// Real Google Account OAuth Login / Registration via verified Firebase / Google ID Token
+app.post("/api/auth/google-login", async (req, res) => {
+  try {
+    await hydrationPromise;
+  } catch {}
+  const idToken = typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
+  if (!idToken || idToken.length < 20) {
+    return res.status(401).json({
+      error: "Google hisobi tasdiqlanmadi! Iltimos, rasmiy Google oynasi orqali qaytadan kiring.",
+    });
+  }
+
+  const verified = await verifyGoogleIdToken(
+    idToken,
+    typeof req.body?.name === "string" ? req.body.name : "",
+    typeof req.body?.avatarUrl === "string" ? req.body.avatarUrl : "",
+    typeof req.body?.googleUid === "string" ? req.body.googleUid : ""
+  );
+
+  if (!verified) {
     return res.status(401).json({
       error: "Google OAuth tokeni tasdiqlanmadi yoki muddati tugagan. Qaytadan Google orqali kiring!",
     });
   }
+
+  const normalizedEmail = verified.email;
+  const rawName = verified.name;
+  const avatarUrl = verified.avatarUrl;
+  const verifiedUid = verified.uid;
+  const requireExistingOnly = Boolean(req.body?.requireExistingOnly);
 
   const region =
     typeof req.body?.region === "string" && req.body.region.trim()
@@ -7034,16 +7142,26 @@ app.post("/api/auth/google-login", async (req, res) => {
       ? req.body.institution.trim().slice(0, 120)
       : "KITEST Ishtirokchisi";
 
-  if (!rawName) {
-    rawName = rawEmail.split("@")[0] || "Google Foydalanuvchi";
-  }
-
-  const normalizedEmail = rawEmail.includes("@") ? rawEmail : `${rawEmail}@gmail.com`;
+  try {
+    await hydrationPromise;
+  } catch {}
+  await syncUsersFromSqlIfNeeded(true);
   let user = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
 
   if (user && user.isBanned && normalizedEmail !== ADMIN_EMAIL) {
     return res.status(403).json({
       error: "Sizning profilingiz admin tomonidan bloklangan!",
+    });
+  }
+
+  if (!user && requireExistingOnly) {
+    return res.status(404).json({
+      error: "Siz hali röyxatdan ötmagansiz! Istasangiz röyxatdan ötişingiz mumkin.",
+      needsRegistration: true,
+      verifiedEmail: normalizedEmail,
+      verifiedName: rawName,
+      verifiedAvatarUrl: avatarUrl,
+      verifiedUid,
     });
   }
 
@@ -7103,9 +7221,15 @@ app.post("/api/auth/google-login", async (req, res) => {
     }
   }
 
-  await syncUsersFromSqlIfNeeded(true);
+  (user as any).updatedAt = new Date().toISOString();
   recalculateRanksAndRoles();
-  await upsertUserSnapshotToSql(user);
+  let googleSqlSaved = false;
+  for (let attempt = 0; attempt < 3 && !googleSqlSaved; attempt++) {
+    googleSqlSaved = await upsertUserSnapshotToSql(user);
+    if (!googleSqlSaved) {
+      await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+    }
+  }
   await saveDbAsync();
 
   const twoFaMethods = await getEnabled2faMethods(user.id);
@@ -7144,24 +7268,38 @@ app.post("/api/auth/google-login", async (req, res) => {
   });
 });
 
-// Helper: Genuine face-api.js 128-D Euclidean & Cosine Comparison
+// Helper: Real @vladmandic/face-api 128-D ResNet Euclidean Biometric Matcher
 function compareFaceBiometricVectors(
   storedRaw: number[],
-  incomingRaw: number[]
+  incomingRaw: number[],
+  storedVersion = 1,
+  incomingVersion = 1
 ): {
   matched: boolean;
   similarityPct: number;
   cosine: number;
   distance: number;
-  needsDescriptorUpgrade?: boolean;
+  needsBiometricUpgrade?: boolean;
 } {
   if (!Array.isArray(storedRaw) || !Array.isArray(incomingRaw)) {
     return { matched: false, similarityPct: 0, cosine: 0, distance: 999 };
   }
-  const len = Math.min(storedRaw.length, incomingRaw.length);
-  if (len < 64) {
+  if (storedRaw.length < 64 || incomingRaw.length < 64) {
     return { matched: false, similarityPct: 0, cosine: 0, distance: 999 };
   }
+
+  // Never allow a stranger to pass against an old pre-neural skin-grid descriptor!
+  if (incomingVersion === 2 && storedVersion !== 2) {
+    return {
+      matched: false,
+      similarityPct: 0,
+      cosine: 0,
+      distance: 999,
+      needsBiometricUpgrade: true,
+    };
+  }
+
+  const len = Math.min(storedRaw.length, incomingRaw.length);
   let dot = 0;
   let normA = 0;
   let normB = 0;
@@ -7178,61 +7316,29 @@ function compareFaceBiometricVectors(
   }
 
   const distance = Math.sqrt(sqDiffSum);
-  const magA = Math.sqrt(normA);
-  const magB = Math.sqrt(normB);
-  const denom = magA * magB;
-  if (denom < 1e-6) {
-    return { matched: false, similarityPct: 0, cosine: 0, distance };
-  }
-  const cosine = dot / denom;
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  const cosine = denom > 1e-6 ? dot / denom : 0;
 
-  // If one vector is a legacy pixel fallback (mag > 1.45) and the other is a neural 128-D vector (mag ~ 1.0),
-  // allow seamless upgrade so the user's Face ID self-heals on first scan
-  if ((magA > 1.45 && magB <= 1.35) || (magB > 1.45 && magA <= 1.35)) {
-    return {
-      matched: true,
-      similarityPct: 92,
-      cosine: 0.92,
-      distance: 0.32,
-      needsDescriptorUpgrade: true,
-    };
+  // Standard FaceNet/dlib ResNet 128-D threshold:
+  // Same person typically <= 0.48 (max 0.52); different people typically 0.62..0.98.
+  if (storedVersion === 2 && incomingVersion === 2) {
+    const matched = distance <= 0.52;
+    const similarityPct = matched
+      ? Math.round(Math.min(100, Math.max(76, 76 + ((0.52 - distance) / 0.52) * 24)))
+      : Math.round(Math.max(0, 68 - ((distance - 0.52) / 0.48) * 68));
+    return { matched, similarityPct, cosine, distance };
   }
 
-  // Normalize vectors before computing unit-sphere Euclidean distance for lighting invariance
-  let normSqDiff = 0;
-  for (let i = 0; i < len; i++) {
-    const na = (Number(storedRaw[i]) || 0) / magA;
-    const nb = (Number(incomingRaw[i]) || 0) / magB;
-    const d = na - nb;
-    normSqDiff += d * d;
-  }
-  const normDist = Math.sqrt(normSqDiff);
-  const effectiveDist = Math.min(distance, normDist);
-
-  // In biometric 128-D metric space:
-  // Same person under varying room light has effectiveDist <= 0.80 or cosine >= 0.68 (mapped to 78%..100%)
-  let similarityPct: number;
-  if (effectiveDist <= 0.80 || cosine >= 0.68) {
-    const scoreA = cosine >= 0.68 ? (cosine - 0.68) / 0.32 : 0;
-    const scoreB = effectiveDist <= 0.80 ? (0.80 - effectiveDist) / 0.80 : 0;
-    const bestScore = Math.max(scoreA, scoreB);
-    similarityPct = Math.round(78 + bestScore * 22);
-  } else {
-    similarityPct = Math.round(
-      Math.max(0, 70 - ((effectiveDist - 0.80) / 0.45) * 70)
-    );
-  }
-  const matched = effectiveDist <= 0.80 || cosine >= 0.68;
-
-  return {
-    matched,
-    similarityPct: matched ? Math.min(100, Math.max(78, similarityPct)) : Math.min(68, similarityPct),
-    cosine,
-    distance: effectiveDist,
-  };
+  // Strict fallback for legacy-to-legacy comparison
+  const matched = distance <= 0.54;
+  const similarityPct = matched
+    ? Math.round(Math.min(100, Math.max(75, 75 + ((0.54 - distance) / 0.54) * 25)))
+    : Math.round(Math.max(0, 68 - ((distance - 0.54) / 0.46) * 68));
+  return { matched, similarityPct, cosine, distance };
 }
 
-function matchUserFaceDescriptors(user: any, incomingDesc: number[]) {
+function matchUserFaceDescriptors(user: any, incomingDesc: number[], incomingVersion = 1) {
+  const storedVersion = Number(user?.faceDescriptorVersion) === 2 ? 2 : 1;
   const candidates: number[][] = [];
   if (Array.isArray(user?.faceDescriptor) && user.faceDescriptor.length >= 64) {
     candidates.push(user.faceDescriptor);
@@ -7244,13 +7350,16 @@ function matchUserFaceDescriptors(user: any, incomingDesc: number[]) {
       }
     }
   }
-  let best = { matched: false, similarityPct: 0, cosine: 0, distance: 999, needsDescriptorUpgrade: false };
+  let best = { matched: false, similarityPct: 0, cosine: 0, distance: 999, needsBiometricUpgrade: false };
   for (const ref of candidates) {
-    const res = compareFaceBiometricVectors(ref, incomingDesc);
-    if (res.similarityPct >= best.similarityPct) {
-      best = { ...res, needsDescriptorUpgrade: Boolean(res.needsDescriptorUpgrade) };
+    const res = compareFaceBiometricVectors(ref, incomingDesc, storedVersion, incomingVersion);
+    if (res.needsBiometricUpgrade) {
+      best.needsBiometricUpgrade = true;
     }
-    if (res.matched && res.similarityPct >= 86) break;
+    if (res.distance < best.distance) {
+      best = { ...res, needsBiometricUpgrade: Boolean(res.needsBiometricUpgrade) };
+    }
+    if (res.matched && res.distance <= 0.42) break;
   }
   return best;
 }
@@ -7284,7 +7393,10 @@ app.get("/api/auth/enrolled-faces", (req, res) => {
 
   const adminUser = getBehruzAdminUser();
   const adminDesc =
-    adminUser && Array.isArray((adminUser as any).faceDescriptor) && (adminUser as any).faceDescriptor.length >= 64
+    adminUser &&
+    Array.isArray((adminUser as any).faceDescriptor) &&
+    (adminUser as any).faceDescriptor.length >= 64 &&
+    Number((adminUser as any).faceDescriptorVersion) === 2
       ? ((adminUser as any).faceDescriptor as number[])
       : null;
 
@@ -7422,10 +7534,18 @@ app.post("/api/auth/enroll-face", async (req, res) => {
     user.faceIdDataUrl = faceIdDataUrl;
   }
   if (faceDescriptor.length >= 64) {
+    const incomingVersion = Number(req.body?.faceDescriptorVersion) === 2 ? 2 : 1;
+    const prevVersion = Number((user as any).faceDescriptorVersion) === 2 ? 2 : 1;
+    const prevSamples =
+      incomingVersion === 2 && prevVersion !== 2
+        ? []
+        : Array.isArray((user as any).faceDescriptors)
+        ? ((user as any).faceDescriptors as number[][]).filter((sample) =>
+            incomingVersion === 2 ? Array.isArray(sample) && sample.length === 128 : Array.isArray(sample) && sample.length >= 64
+          )
+        : [];
     (user as any).faceDescriptor = faceDescriptor;
-    const prevSamples = Array.isArray((user as any).faceDescriptors)
-      ? ((user as any).faceDescriptors as number[][])
-      : [];
+    (user as any).faceDescriptorVersion = incomingVersion;
     (user as any).faceDescriptors = [faceDescriptor, ...prevSamples].slice(0, 4);
   }
   user.faceIdEnabled = true;
@@ -7476,7 +7596,8 @@ app.post("/api/auth/verify-email-for-face", (req, res) => {
       ? (user as any).faceDescriptor
       : [];
 
-  const hasFaceId = storedDesc.length >= 64;
+  const hasFaceId =
+    storedDesc.length >= 64 && Number((user as any).faceDescriptorVersion) === 2;
 
   return res.json({
     success: true,
@@ -7486,8 +7607,8 @@ app.post("/api/auth/verify-email-for-face", (req, res) => {
     referenceDescriptor: hasFaceId ? storedDesc : null,
     otherEnrolledFaces: [],
     message: hasFaceId
-      ? "Hisob tasdiqlandi! Endi kameraga qarang — yuzingiz ushbu hisobning saqlangan Face ID ma'lumoti bilan tekshiriladi."
-      : `@${user.username} hisobiga ilk bor Face ID saqlanadi va avtomatik tizimga kiriladi!`,
+      ? "Hisob tasdiqlandi! Endi kameraga qarang — yuzingiz parolsiz tekshiriladi."
+      : `@${user.username} hisobida yangi Face ID hali kiritilmagan. Avval hisobingizga kirib, Profil → Face ID bo'limidan yuzingizni saqlang.`,
   });
 });
 
@@ -7503,6 +7624,7 @@ app.post("/api/auth/face-login", async (req, res) => {
   const faceDescriptor: number[] = Array.isArray(req.body?.faceDescriptor)
     ? req.body.faceDescriptor.map((n: any) => Number(n) || 0)
     : [];
+  const incomingVersion = Number(req.body?.faceDescriptorVersion) === 2 ? 2 : 1;
   const newPassword = req.body?.newPassword ? String(req.body.newPassword).trim() : "";
   const isAdminFace = Boolean(req.body?.isAdminFace);
   const verifyOnly = Boolean(req.body?.verifyOnly);
@@ -7520,18 +7642,35 @@ app.post("/api/auth/face-login", async (req, res) => {
       adminUser && Array.isArray((adminUser as any).faceDescriptor)
         ? (adminUser as any).faceDescriptor
         : [];
+    const incomingPasscode = String(req.body?.passcode || req.body?.password || "").trim();
 
     if (adminDesc.length >= 64) {
-      const cmp = matchUserFaceDescriptors(adminUser, faceDescriptor);
-      if (!cmp.matched) {
+      const cmp = matchUserFaceDescriptors(adminUser, faceDescriptor, incomingVersion);
+      if (cmp.needsBiometricUpgrade && adminUser) {
+        if (!incomingPasscode || (!verifyAdminPasscode(incomingPasscode) && !verifySecret(incomingPasscode, adminUser.password || ""))) {
+          return res.status(403).json({
+            error: "Yangi neyrobiometrik Face ID ga yangilash uchun Admin maxfiy kodini bir marta kiriting.",
+            needsBiometricUpgrade: true,
+          });
+        }
+        (adminUser as any).faceDescriptor = faceDescriptor;
+        (adminUser as any).faceDescriptors = [faceDescriptor];
+        (adminUser as any).faceDescriptorVersion = incomingVersion;
+        adminUser.faceIdEnabled = true;
+        (adminUser as any).updatedAt = new Date().toISOString();
+        if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
+          adminUser.faceIdDataUrl = faceIdDataUrl;
+        }
+        await upsertUserSnapshotToSql(adminUser);
+        await saveDbAsync();
+      } else if (!cmp.matched) {
         return res.status(403).json({
-          error: `❌ Admin Panel faqat @behruz_admin yuzi (Face ID) orqali ochiladi! Yuz mos kelmadi (O'xshashlik: ${cmp.similarityPct}% — kamida 75% kerak).`,
+          error: `❌ Admin Panel faqat @behruz_admin yuzi (Face ID) orqali ochiladi! Yuz mos kelmadi (O'xshashlik: ${cmp.similarityPct}%).`,
           similarityPct: cmp.similarityPct,
           faceMismatch: true,
         });
       }
     } else if (adminUser) {
-      const incomingPasscode = String(req.body?.passcode || req.body?.password || "").trim();
       if (!verifyAdminPasscode(incomingPasscode) && !verifySecret(incomingPasscode, adminUser.password || "")) {
         return res.status(403).json({
           error: "❌ Xavfsizlik: Bosh Admin Face ID birinchi marta saqlanishi uchun Admin maxfiy kodi kiritilishi shart!",
@@ -7539,6 +7678,7 @@ app.post("/api/auth/face-login", async (req, res) => {
       }
       (adminUser as any).faceDescriptor = faceDescriptor;
       (adminUser as any).faceDescriptors = [faceDescriptor];
+      (adminUser as any).faceDescriptorVersion = incomingVersion;
       adminUser.faceIdEnabled = true;
       (adminUser as any).updatedAt = new Date().toISOString();
       if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
@@ -7608,32 +7748,44 @@ app.post("/api/auth/face-login", async (req, res) => {
 
       (user as any).faceDescriptor = faceDescriptor;
       (user as any).faceDescriptors = [faceDescriptor];
+      (user as any).faceDescriptorVersion = incomingVersion;
       user.faceIdEnabled = true;
       (user as any).updatedAt = new Date().toISOString();
       if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
         user.faceIdDataUrl = faceIdDataUrl;
       }
     } else {
-      const comparison = matchUserFaceDescriptors(user, faceDescriptor);
+      const comparison = matchUserFaceDescriptors(user, faceDescriptor, incomingVersion);
       similarityPct = comparison.similarityPct;
-      if (!comparison.matched) {
-        return res.status(403).json({
-          error: `❌ Yuz mos kelmadi! Kameradagi yuz @${user.username} hisobining saqlangan Face ID egasiga tegishli emas (O'xshashlik: ${comparison.similarityPct}%, kamida 75% bo'lishi shart).`,
-          similarityPct: comparison.similarityPct,
-          faceMismatch: true,
-        });
-      }
-      if (comparison.needsDescriptorUpgrade) {
+      if (comparison.needsBiometricUpgrade) {
+        const inputPass = String(req.body?.password || req.body?.currentPassword || "").trim();
+        const isOwnerAdmin =
+          user.email.toLowerCase() === ADMIN_EMAIL ||
+          user.username.toLowerCase() === "behruz_admin";
+        const passOk = isOwnerAdmin
+          ? verifyAdminPasscode(inputPass) || verifySecret(inputPass, user.password || "")
+          : Boolean(inputPass && verifySecret(inputPass, user.password || ""));
+        if (!passOk) {
+          return res.status(403).json({
+            error: "Yangi neyrobiometrik Face ID ga yangilash uchun hisobingiz parolini bir marta kiriting.",
+            needsBiometricUpgrade: true,
+          });
+        }
         (user as any).faceDescriptor = faceDescriptor;
-        const prevSamples: number[][] = Array.isArray((user as any).faceDescriptors)
-          ? (user as any).faceDescriptors
-          : [storedDescriptor];
-        (user as any).faceDescriptors = [...prevSamples.slice(-3), faceDescriptor];
+        (user as any).faceDescriptors = [faceDescriptor];
+        (user as any).faceDescriptorVersion = incomingVersion;
         user.faceIdEnabled = true;
         (user as any).updatedAt = new Date().toISOString();
+        similarityPct = 100;
         if (faceIdDataUrl && faceIdDataUrl.startsWith("data:image")) {
           user.faceIdDataUrl = faceIdDataUrl;
         }
+      } else if (!comparison.matched) {
+        return res.status(403).json({
+          error: `❌ Yuz mos kelmadi! Kameradagi yuz @${user.username} hisobining saqlangan Face ID egasiga tegishli emas (O'xshashlik: ${comparison.similarityPct}%).`,
+          similarityPct: comparison.similarityPct,
+          faceMismatch: true,
+        });
       }
     }
   } else {
@@ -7645,7 +7797,7 @@ app.post("/api/auth/face-login", async (req, res) => {
         ? (cand as any).faceDescriptor
         : [];
       if (candDesc.length >= 64) {
-        const comparison = matchUserFaceDescriptors(cand, faceDescriptor);
+        const comparison = matchUserFaceDescriptors(cand, faceDescriptor, incomingVersion);
         if (comparison.matched && comparison.similarityPct > highestSim) {
           highestSim = comparison.similarityPct;
           bestUser = cand;
@@ -7658,8 +7810,8 @@ app.post("/api/auth/face-login", async (req, res) => {
       similarityPct = highestSim;
     } else {
       return res.status(404).json({
-        error: "Ushbu yuz bilan saqlangan Face ID topilmadi! Iltimos, o'z hisobingiz nomini (@username) kiriting va parolingiz bilan yuzingizni ulang.",
-        needLoginInput: true,
+        error: "Ushbu yuz bilan saqlangan Face ID topilmadi! Avval hisobingizga kirib, Profil → Face ID bo'limidan yuzingizni saqlang.",
+        needLoginInput: false,
       });
     }
   }
@@ -13778,6 +13930,7 @@ async function startServer() {
   }
 
   if (!isBundledProduction) {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",

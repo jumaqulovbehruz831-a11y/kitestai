@@ -83,9 +83,20 @@ const QUICK_PROMPTS = [
   { id: 'tests', label: 'Testlarga kir', prompt: 'Testlarga kir', Icon: FlaskConical },
   { id: 'song', label: 'Qöşiq aytib ber', prompt: "Menga quvnoq o'zbekcha qo'shiq aytib ber!", Icon: Music },
   { id: 'app', label: 'Kalkulyator yasash', prompt: "Menga zamonaviy interaktiv kalkulyator yasab ber!", Icon: Rocket },
-  { id: 'code', label: 'Kod yozish', prompt: "Python tilida oddiy son topish o'yinini yozib ber.", Icon: Code2 },
+  { id: 'house', label: 'Zamonaviy uy çiz', prompt: "Menga chiroyli zamonaviy uy chizib ber!", Icon: Code2 },
   { id: 'santa', label: '3D Qorboboni uşir', prompt: 'Qorboboni uchir!', Icon: Snowflake },
 ];
+
+function sanitizeSpokenDisplay(text: string): string {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<html[\s\S]*?<\/html>/gi, ' ')
+    .replace(/<[^>]{1,120}>/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function isSingIntent(text: string): boolean {
   const t = text.toLowerCase();
@@ -522,6 +533,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
   const [isSinging, setIsSinging] = useState(false);
   const [language, setLanguage] = useState<VoiceAiLanguage>('auto');
   const [voiceName, setVoiceName] = useState<(typeof VOICE_OPTIONS)[number]>('Kore');
+  const [speechSpeed, setSpeechSpeed] = useState<number>(1.15);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
@@ -536,14 +548,19 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
   const [textInput, setTextInput] = useState('');
   const [liveInputText, setLiveInputText] = useState('');
   const [liveOutputText, setLiveOutputText] = useState('');
+  const [visualDrawingLabel, setVisualDrawingLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [history, setHistory] = useState<VoiceHistoryTurn[]>([]);
 
   const audioLevelRef = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<number>(0);
   const activeRef = useRef(false);
   const micMutedRef = useRef(isMicMuted);
   micMutedRef.current = isMicMuted;
+  const speedRef = useRef(speechSpeed);
+  speedRef.current = speechSpeed;
   const speakerMutedRef = useRef(speakerMuted);
   speakerMutedRef.current = speakerMuted;
   const langRef = useRef(language);
@@ -584,7 +601,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
   }, []);
 
   const appendTurn = useCallback((role: 'user' | 'ai', text: string) => {
-    const clean = text.trim();
+    const clean = role === 'ai' ? sanitizeSpokenDisplay(text) : text.trim();
     if (!clean) return;
     setHistory((prev) => [
       ...prev.slice(-49),
@@ -662,6 +679,9 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
       if (speakerMutedRef.current || !activeRef.current) return;
       const ctx = ensureOutputAudioCtx();
       if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
 
       const floatSamples = pcm16Base64ToFloat32(base64Pcm);
       if (floatSamples.length === 0) return;
@@ -671,14 +691,16 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
+      const rate = Math.max(0.95, Math.min(1.4, speedRef.current || 1.15));
+      source.playbackRate.value = rate;
       source.connect(ctx.destination);
 
       const now = ctx.currentTime;
-      if (nextStartTimeRef.current < now + 0.02) {
-        nextStartTimeRef.current = now + 0.04;
+      if (nextStartTimeRef.current < now + 0.015) {
+        nextStartTimeRef.current = now + 0.02;
       }
       source.start(nextStartTimeRef.current);
-      nextStartTimeRef.current += buffer.duration;
+      nextStartTimeRef.current += buffer.duration / rate;
       activeSourcesRef.current.push(source);
 
       setStage('speaking');
@@ -924,16 +946,28 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
       }
 
       const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      // Pre-amp soft voices cleanly without boosting background fan noise into clipping
+      const micGain = ctx.createGain();
+      micGain.gain.value = 1.45;
+      // 1024-sample buffer halves mic latency (~64ms) for crisp real-time turn-taking
+      const processor = ctx.createScriptProcessor(1024, 1, 1);
       processorRef.current = processor;
 
       // Silent sink so onaudioprocess fires cleanly without feedback
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
 
-      source.connect(processor);
+      source.connect(micGain);
+      micGain.connect(processor);
       processor.connect(silentGain);
       silentGain.connect(ctx.destination);
+
+      // Adaptive client-side VAD so Gemini snaps back IMMEDIATELY after speech pauses
+      let noiseFloor = 0.012;
+      let userWasSpeaking = false;
+      let speechStartMs = 0;
+      let silenceStartMs = 0;
+      let lastEndSentMs = 0;
 
       processor.onaudioprocess = (ev) => {
         if (!activeRef.current || micMutedRef.current) return;
@@ -941,7 +975,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
         let sum = 0;
         for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
         const rms = Math.sqrt(sum / Math.max(1, input.length));
-        audioLevelRef.current = Math.min(1, rms * 5.2);
+        audioLevelRef.current = Math.min(1, rms * 6.5);
 
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN && liveConnectedRef.current) {
@@ -949,6 +983,34 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
           try {
             ws.send(JSON.stringify({ type: 'audio', audio: base64Pcm }));
           } catch {}
+
+          // Track room noise floor gently when not speaking
+          const now = Date.now();
+          const speechThreshold = Math.max(0.028, Math.min(0.11, noiseFloor * 2.8));
+          const isAiSpeaking = stageRef.current === 'speaking';
+
+          if (rms > speechThreshold) {
+            if (!userWasSpeaking && !isAiSpeaking) {
+              userWasSpeaking = true;
+              speechStartMs = now;
+            }
+            silenceStartMs = 0;
+          } else {
+            noiseFloor = noiseFloor * 0.96 + rms * 0.04;
+            if (userWasSpeaking && !isAiSpeaking) {
+              if (!silenceStartMs) silenceStartMs = now;
+              const spokeDur = now - speechStartMs;
+              const silentDur = now - silenceStartMs;
+              if (spokeDur >= 240 && silentDur >= 360 && now - lastEndSentMs >= 700) {
+                userWasSpeaking = false;
+                silenceStartMs = 0;
+                lastEndSentMs = now;
+                try {
+                  ws.send(JSON.stringify({ type: 'audio_stream_end' }));
+                } catch {}
+              }
+            }
+          }
         }
       };
 
@@ -981,6 +1043,11 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
 
   const stopEverything = useCallback(() => {
     activeRef.current = false;
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = 0;
+    }
+    reconnectAttemptRef.current = 0;
     stopMicCapture();
     stopCamera();
     clearPlaybackQueue();
@@ -991,6 +1058,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
         outputAudioCtxRef.current = null;
       }
     } catch {}
+    setVisualDrawingLabel('');
     setStage('idle');
     setMenuOpen(false);
     setSettingsOpen(false);
@@ -1036,6 +1104,11 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
       }
 
       if (msg.type === 'ready') {
+        reconnectAttemptRef.current = 0;
+        if (reconnectTimerRef.current) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = 0;
+        }
         setIsLiveConnected(true);
         liveConnectedRef.current = true;
         setErrorMsg('');
@@ -1049,6 +1122,17 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
 
       if (msg.type === 'audio' && msg.audio) {
         schedulePcmChunk(msg.audio);
+        return;
+      }
+
+      if (msg.type === 'visual_status') {
+        if (msg.status === 'drawing') {
+          setVisualDrawingLabel(String(msg.label || 'Tasvir'));
+          setStageOpen(true);
+          setExpanded(true);
+        } else {
+          setVisualDrawingLabel('');
+        }
         return;
       }
 
@@ -1075,13 +1159,18 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
           appendTurn('user', pendingInputBufRef.current);
           pendingInputBufRef.current = '';
         }
-        const piece = String(msg.text);
-        pendingOutputBufRef.current = (pendingOutputBufRef.current + piece).trimStart();
-        setLiveOutputText(pendingOutputBufRef.current);
+        const piece = sanitizeSpokenDisplay(String(msg.text));
+        if (piece) {
+          pendingOutputBufRef.current = (pendingOutputBufRef.current + ' ' + piece).replace(/\s+/g, ' ').trim();
+          setLiveOutputText(pendingOutputBufRef.current);
+        }
         return;
       }
 
       if (msg.type === 'tool_call' && msg.name) {
+        if (msg.name === 'create_rich_visual') {
+          setVisualDrawingLabel('');
+        }
         handleToolCallFromLive(String(msg.name), msg.args || {});
         return;
       }
@@ -1111,7 +1200,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
       }
 
       if (msg.type === 'error') {
-        setErrorMsg(String(msg.message || 'Jonli ulanishda xatolik yuz berdi.'));
+        setErrorMsg(String(msg.message || 'Jonli ulanişda xatolik yuz berdi.'));
         setStage('error');
         return;
       }
@@ -1119,6 +1208,17 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
       if (msg.type === 'closed') {
         setIsLiveConnected(false);
         liveConnectedRef.current = false;
+        setVisualDrawingLabel('');
+        if (activeRef.current && reconnectAttemptRef.current < 3) {
+          const delay = 450 * (reconnectAttemptRef.current + 1);
+          reconnectAttemptRef.current += 1;
+          if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = window.setTimeout(() => {
+            if (activeRef.current && !liveConnectedRef.current) {
+              connectLiveWs();
+            }
+          }, delay);
+        }
       }
     };
 
@@ -1126,13 +1226,23 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
       if (!activeRef.current) return;
       setIsLiveConnected(false);
       liveConnectedRef.current = false;
-      setErrorMsg('Jonli server bilan aloqa uzildi. Qayta ulanish uchun sharni bosing.');
+      setErrorMsg('Jonli server bilan aloqa uzildi. Qayta ulaniş uçun şarni bosing.');
       setStage('error');
     };
 
     ws.onclose = () => {
       setIsLiveConnected(false);
       liveConnectedRef.current = false;
+      if (activeRef.current && reconnectAttemptRef.current < 3) {
+        const delay = 500 * (reconnectAttemptRef.current + 1);
+        reconnectAttemptRef.current += 1;
+        if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = window.setTimeout(() => {
+          if (activeRef.current && !liveConnectedRef.current) {
+            connectLiveWs();
+          }
+        }, delay);
+      }
     };
   }, [
     appendTurn,
@@ -1202,6 +1312,19 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
         handleApplyStageAction(instantEdit);
       }
 
+      void ensureOutputAudioCtx();
+
+      // Wait briefly if WS is currently connecting (avoids falling back to slow REST during initial 500ms connect)
+      if (!liveConnectedRef.current) {
+        if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
+          connectLiveWs();
+        }
+        const deadline = Date.now() + 1800;
+        while (Date.now() < deadline && activeRef.current && !liveConnectedRef.current) {
+          await new Promise((r) => window.setTimeout(r, 90));
+        }
+      }
+
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && liveConnectedRef.current) {
         appendTurn('user', text);
@@ -1216,7 +1339,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
       try {
         const reply = await onVoiceCommand(text);
         if (!activeRef.current) return;
-        const safeReply = String(reply || 'Tayyor!').trim();
+        const safeReply = sanitizeSpokenDisplay(String(reply || 'Tayyor!')) || 'Tayyor!';
         setLiveOutputText(safeReply);
         appendTurn('ai', safeReply);
         setStage('speaking');
@@ -1245,7 +1368,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
         setErrorMsg(err?.message || 'Buyruqni bajarishda xatolik.');
       }
     },
-    [appendTurn, clearPlaybackQueue, handleApplyStageAction, isLiveConnected, onVoiceCommand]
+    [appendTurn, clearPlaybackQueue, connectLiveWs, ensureOutputAudioCtx, handleApplyStageAction, isLiveConnected, onVoiceCommand]
   );
 
   const handleToggleMic = () => {
@@ -1340,12 +1463,13 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isStudioVisible = stageOpen || cameraActive || stageObjects.length > 0;
+  const isStudioVisible = stageOpen || cameraActive || stageObjects.length > 0 || Boolean(visualDrawingLabel);
 
   const statusBadge = (() => {
     if (errorMsg) return errorMsg;
+    if (visualDrawingLabel) return `${visualDrawingLabel} çizilmoqda...`;
     if (stage === 'connecting') return 'Jonli ovozga ulanmoqda...';
-    if (stage === 'thinking') return 'O‘ylayapman...';
+    if (stage === 'thinking') return 'Öylayapman...';
     if (stage === 'speaking') return isSinging ? 'Kuylamoqda...' : 'Gapirmoqda...';
     if (stage === 'listening') return cameraActive ? 'Tinglayapman · Sizni köryapman' : 'Tinglayapman, gapiring...';
     if (isMicMuted) return 'Mikrofon öçirilgan';
@@ -1356,6 +1480,12 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
     <AnimatePresence>
       <motion.div
         key="voice-ai-panel"
+        onPointerDownCapture={() => {
+          void ensureOutputAudioCtx();
+          if (inputAudioCtxRef.current && inputAudioCtxRef.current.state === 'suspended') {
+            inputAudioCtxRef.current.resume().catch(() => {});
+          }
+        }}
         initial={{ opacity: 0, scale: 0.94, y: 18 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.94, y: 18 }}
@@ -1551,6 +1681,30 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                     </div>
                   </div>
 
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-slate-500">Gapiriş tezligi</div>
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
+                      {[
+                        { val: 1.0, label: 'Oddiy' },
+                        { val: 1.15, label: 'Tez' },
+                        { val: 1.28, label: 'Juda tez' },
+                      ].map((sp) => (
+                        <button
+                          key={sp.val}
+                          type="button"
+                          onClick={() => setSpeechSpeed(sp.val)}
+                          className={`py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            speechSpeed === sp.val
+                              ? 'bg-white dark:bg-slate-950 text-sky-600 dark:text-sky-400 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {sp.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
                     <button
                       type="button"
@@ -1594,6 +1748,24 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                   onRemoveObject={handleRemoveStageObj}
                   onClearAll={handleClearStage}
                 />
+                <AnimatePresence>
+                  {visualDrawingLabel && (
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.92 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.95 }}
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center z-20"
+                    >
+                      <div className="px-6 py-4 rounded-3xl bg-slate-950/75 border border-sky-400/40 backdrop-blur-xl shadow-[0_0_50px_rgba(56,189,248,0.28)] flex flex-col items-center gap-2.5">
+                        <div className="w-10 h-10 rounded-full border-2 border-sky-400/30 border-t-sky-400 animate-spin" />
+                        <div className="text-sm font-semibold text-white tracking-tight">
+                          {visualDrawingLabel}
+                        </div>
+                        <div className="text-xs text-sky-200/80">Bir zumda tayyor böladi...</div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
 
               {/* Subtle Live Captions Overlay */}

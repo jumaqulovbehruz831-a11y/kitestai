@@ -1976,7 +1976,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <span>Ishtirokchilar</span>
           </div>
           <div className="mt-1.5 text-2xl font-extrabold text-white font-mono tabular-nums">
-            👥 {users.length}
+            👥 {mergedAdminUsers.length}
           </div>
         </div>
 
@@ -2367,7 +2367,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 text-center">
               <span className="text-[11px] font-semibold text-slate-400">👥 Foydalanuvchilar</span>
-              <div className="text-xl font-black text-white mt-1 font-mono">{users.length}</div>
+              <div className="text-xl font-black text-white mt-1 font-mono">{mergedAdminUsers.length}</div>
             </div>
             <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 text-center">
               <span className="text-[11px] font-semibold text-slate-400">📚 Testlar Katalogi</span>
@@ -2836,8 +2836,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     onChange={(e) => setGrantUserId(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-400"
                   >
-                    <option value="all">🌟 BARCHA FOYDALANUVCHILARGA ({users.length} ta)</option>
-                    {users.map((u, uIdx) => (
+                    <option value="all">🌟 BARCHA FOYDALANUVCHILARGA ({mergedAdminUsers.length} ta)</option>
+                    {mergedAdminUsers.map((u, uIdx) => (
                       <option key={`grant_u_${u.id}_${uIdx}`} value={u.id}>
                         {u.name} (@{u.username}) — ⚡ {u.totalScore}b · 🪙 {u.coins || 0}c · ⭐ {u.stars || 0}
                       </option>
@@ -2965,7 +2965,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {/* Quick Balance Inspection Table */}
           <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
             <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-              <span>👥 Ishtirokchilarning Haqiqiy Balanslari ({users.length})</span>
+              <span>👥 Ishtirokchilarning Haqiqiy Balanslari ({mergedAdminUsers.length})</span>
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">

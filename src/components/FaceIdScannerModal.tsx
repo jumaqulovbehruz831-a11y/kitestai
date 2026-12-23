@@ -9,6 +9,17 @@ import {
   setInMemoryUserSessionToken,
 } from '../utils/authHeaders';
 import {
+  averageNeuralDescriptors,
+  detectAndEmbedFace,
+  loadFaceBiometricModels,
+  trackFaceLandmarksFast,
+} from '../services/faceBiometricEngine';
+import {
+  FaceMeshOverlay,
+  FacePoint,
+  FaceBox,
+} from './FaceMeshOverlay';
+import {
   ScanFace,
   X,
   CheckCircle2,
@@ -55,212 +66,8 @@ interface FaceIdScannerModalProps {
   ) => void;
 }
 
-/**
- * Lighting-invariant 1:1 center-cropped biometric feature extractor:
- * 1. Crops the exact centered square from the webcam feed (matches circular viewport).
- * 2. Detects face presence using YCbCr + RGB skin chrominance and contrast variance
- *    so it works cleanly in warm, cool LED, and indoor lighting.
- * 3. Extracts an L2-normalized 128-D vector (64 relative luminance + 64 edge gradients).
- */
-function extractBiometricFaceFeatures(
-  video: HTMLVideoElement | null,
-  canvas: HTMLCanvasElement
-): {
-  faceDetected: boolean;
-  descriptor: number[];
-  dataUrl: string;
-  skinRatio: number;
-  lightQuality: number;
-  message: string;
-} {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) {
-    return {
-      faceDetected: false,
-      descriptor: [],
-      dataUrl: '',
-      skinRatio: 0,
-      lightQuality: 0,
-      message: 'Kamera tayyor emas',
-    };
-  }
-
-  const W = canvas.width;
-  const H = canvas.height;
-
-  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
-    return {
-      faceDetected: false,
-      descriptor: [],
-      dataUrl: '',
-      skinRatio: 0,
-      lightQuality: 0,
-      message: 'Kamera tasviri kutilmoqda...',
-    };
-  }
-
-  // Exact 1:1 centered square crop (prevents aspect distortion across webcams/phones)
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  const cropSize = Math.min(vw, vh);
-  const sx = Math.floor((vw - cropSize) / 2);
-  const sy = Math.floor((vh - cropSize) / 2);
-
-  ctx.save();
-  ctx.translate(W, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, W, H);
-  ctx.restore();
-
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-  const imgData = ctx.getImageData(0, 0, W, H);
-  const pixels = imgData.data;
-
-  const cx = W / 2;
-  const cy = H / 2;
-  const rx = W * 0.3;
-  const ry = H * 0.38;
-
-  let skinPixels = 0;
-  let totalSampled = 0;
-  let lumSum = 0;
-  let lumSqSum = 0;
-
-  const step = 2;
-  for (let y = cy - ry; y <= cy + ry; y += step) {
-    for (let x = cx - rx; x <= cx + rx; x += step) {
-      const dx = (x - cx) / rx;
-      const dy = (y - cy) / ry;
-      if (dx * dx + dy * dy <= 1.0) {
-        const pxIdx = (Math.floor(y) * W + Math.floor(x)) * 4;
-        const r = pixels[pxIdx];
-        const g = pixels[pxIdx + 1];
-        const b = pixels[pxIdx + 2];
-
-        totalSampled++;
-        const Y = 0.299 * r + 0.587 * g + 0.114 * b;
-        lumSum += Y;
-        lumSqSum += Y * Y;
-
-        // YCbCr skin chrominance + relaxed RGB fallback for cool/warm LEDs
-        const Cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-        const Cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-        const isYCbCrSkin =
-          Y > 25 && Cb >= 72 && Cb <= 135 && Cr >= 127 && Cr <= 182;
-        const isRgbSkin =
-          r > 32 && g > 18 && b > 10 && r >= g - 8 && r - b >= 3 && Math.abs(r - g) < 115;
-
-        if ((isYCbCrSkin || isRgbSkin) && !(r > 249 && g > 249 && b > 249)) {
-          skinPixels++;
-        }
-      }
-    }
-  }
-
-  const skinRatio = totalSampled > 0 ? skinPixels / totalSampled : 0;
-  const meanLum = totalSampled > 0 ? lumSum / totalSampled : 0;
-  const varianceLum =
-    totalSampled > 0 ? lumSqSum / totalSampled - meanLum * meanLum : 0;
-
-  // Light quality meter (0..100)
-  const lightDistFromIdeal = Math.abs(meanLum - 125) / 125;
-  const lightQuality = Math.round(
-    Math.max(0, Math.min(100, (1 - lightDistFromIdeal * 0.85) * 100))
-  );
-
-  const faceDetected =
-    skinRatio >= 0.07 && varianceLum >= 42 && meanLum > 16 && meanLum < 248;
-
-  const x0 = Math.floor(cx - rx);
-  const y0 = Math.floor(cy - ry);
-  const cellW = (rx * 2) / 8;
-  const cellH = (ry * 2) / 8;
-  const rawValues: number[] = new Array(128).fill(0);
-
-  for (let gy = 0; gy < 8; gy++) {
-    for (let gx = 0; gx < 8; gx++) {
-      const cellIdx = gy * 8 + gx;
-      const startX = Math.floor(x0 + gx * cellW);
-      const startY = Math.floor(y0 + gy * cellH);
-      const endX = Math.floor(startX + cellW);
-      const endY = Math.floor(startY + cellH);
-
-      let cellLumSum = 0;
-      let cellGradSum = 0;
-      let cellCount = 0;
-
-      for (let py = startY; py < endY; py += 2) {
-        for (let px = startX; px < endX; px += 2) {
-          if (px >= 1 && px < W - 1 && py >= 1 && py < H - 1) {
-            const idx = (py * W + px) * 4;
-            const lum =
-              0.299 * pixels[idx] +
-              0.587 * pixels[idx + 1] +
-              0.114 * pixels[idx + 2];
-            cellLumSum += lum;
-
-            const ri = (py * W + (px + 1)) * 4;
-            const li = (py * W + (px - 1)) * 4;
-            const di = ((py + 1) * W + px) * 4;
-            const ui = ((py - 1) * W + px) * 4;
-            const lumR =
-              0.299 * pixels[ri] + 0.587 * pixels[ri + 1] + 0.114 * pixels[ri + 2];
-            const lumL =
-              0.299 * pixels[li] + 0.587 * pixels[li + 1] + 0.114 * pixels[li + 2];
-            const lumD =
-              0.299 * pixels[di] + 0.587 * pixels[di + 1] + 0.114 * pixels[di + 2];
-            const lumU =
-              0.299 * pixels[ui] + 0.587 * pixels[ui + 1] + 0.114 * pixels[ui + 2];
-
-            cellGradSum += Math.abs(lumR - lumL) + Math.abs(lumD - lumU);
-            cellCount++;
-          }
-        }
-      }
-
-      const meanCellLum = cellCount > 0 ? cellLumSum / cellCount : meanLum;
-      const meanCellGrad = cellCount > 0 ? cellGradSum / cellCount : 10;
-      rawValues[cellIdx] =
-        (meanCellLum - meanLum) / (Math.sqrt(Math.max(varianceLum, 10)) + 1e-3);
-      rawValues[64 + cellIdx] = meanCellGrad / (meanCellLum + 20);
-    }
-  }
-
-  let sumSq = 0;
-  for (let i = 0; i < 128; i++) sumSq += rawValues[i] * rawValues[i];
-  const norm = Math.sqrt(sumSq) || 1;
-  const descriptor = rawValues.map((v) => Number((v / norm).toFixed(6)));
-
-  let message = 'Yuzingizni doira markaziga tuting';
-  if (meanLum <= 18) message = 'Yoruqlik kam — ekranni yoki çiroqni yoqing';
-  else if (meanLum >= 245) message = 'Yoruqlik juda baland — biroz chetga öting';
-  else if (faceDetected) message = 'Yuz aniqlandi · Barqaror turing';
-
-  return {
-    faceDetected,
-    descriptor,
-    dataUrl,
-    skinRatio,
-    lightQuality,
-    message,
-  };
-}
-
-function averageDescriptors(frames: number[][], fallback: number[]): number[] {
-  const valid = frames.filter((f) => Array.isArray(f) && f.length === 128);
-  if (valid.length === 0) return fallback;
-  const summed = new Array(128).fill(0);
-  for (const fr of valid) {
-    for (let i = 0; i < 128; i++) summed[i] += Number(fr[i]) || 0;
-  }
-  let normSq = 0;
-  for (let i = 0; i < 128; i++) {
-    summed[i] /= valid.length;
-    normSq += summed[i] * summed[i];
-  }
-  const norm = Math.sqrt(normSq) || 1;
-  return summed.map((v) => Number((v / norm).toFixed(6)));
-}
+// Real neural biometric detection (TinyFaceDetector + 68 landmarks + 128-D ResNet embedding)
+// is provided by ../services/faceBiometricEngine.ts using local /models weights.
 
 const MODE_META: Record<
   FaceScannerMode,
@@ -334,6 +141,8 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
   const [verificationFailed, setVerificationFailed] = useState(false);
   const [failureReason, setFailureReason] = useState<string | null>(null);
   const [isFaceDetected, setIsFaceDetected] = useState(false);
+  const [modelsReady, setModelsReady] = useState(false);
+  const [forcePasswordUpgrade, setForcePasswordUpgrade] = useState(false);
   const [successInfo, setSuccessInfo] = useState<{
     similarityPct: number;
     name: string;
@@ -342,22 +151,41 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const trackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanLoopTimerRef = useRef<number | null>(null);
   const checkAccountDebounceRef = useRef<number | null>(null);
   const capturedFramesRef = useRef<number[][]>([]);
+  const smoothedLandmarksRef = useRef<FacePoint[]>([]);
+  const smoothedBoxRef = useRef<FaceBox | null>(null);
+  const stableFramesRef = useRef(0);
+  const lastCaptureAtRef = useRef(0);
+  const detectBusyRef = useRef(false);
   const submitLockRef = useRef(false);
-  const linkPasswordRef = useRef(linkPassword);
-  linkPasswordRef.current = linkPassword;
 
   const meta = MODE_META[mode];
+  // Never prompt for a password inside regular Face ID login!
+  // Only allow first-time admin passcode setup inside admin mode when admin v2 Face ID is not enrolled yet.
   const needsFirstLinkPassword =
-    (mode === 'login' && verifiedAccount !== null && !verifiedAccount.hasFaceId) ||
-    (mode === 'admin' && verifiedAccount !== null && !verifiedAccount.hasFaceId);
+    mode === 'admin' && (forcePasswordUpgrade || (verifiedAccount !== null && !verifiedAccount.hasFaceId));
+
+  // Keep latest form/account values in refs so typing a username NEVER restarts or freezes the camera loop!
+  const linkPasswordRef = useRef(linkPassword);
+  linkPasswordRef.current = linkPassword;
+  const loginInputRef = useRef(loginInput);
+  loginInputRef.current = loginInput;
+  const verifiedAccountRef = useRef(verifiedAccount);
+  verifiedAccountRef.current = verifiedAccount;
+  const accountCheckErrorRef = useRef(accountCheckError);
+  accountCheckErrorRef.current = accountCheckError;
+  const isCheckingAccountRef = useRef(isCheckingAccount);
+  isCheckingAccountRef.current = isCheckingAccount;
+  const needsFirstLinkPasswordRef = useRef(needsFirstLinkPassword);
+  needsFirstLinkPasswordRef.current = needsFirstLinkPassword;
 
   const stopCamera = useCallback(() => {
     if (scanLoopTimerRef.current !== null) {
-      window.clearInterval(scanLoopTimerRef.current);
+      window.clearTimeout(scanLoopTimerRef.current);
       scanLoopTimerRef.current = null;
     }
     if (streamRef.current) {
@@ -479,8 +307,19 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
     setFailureReason(null);
     setScanProgress(0);
     setIsFaceDetected(false);
+    smoothedLandmarksRef.current = [];
+    smoothedBoxRef.current = null;
+    stableFramesRef.current = 0;
+    lastCaptureAtRef.current = 0;
     submitLockRef.current = false;
-    setStageText('Kamera ulanmoqda...');
+    detectBusyRef.current = false;
+    setStageText('Biometrik neyrotarmoq yuklanmoqda...');
+    void loadFaceBiometricModels().then((ok) => {
+      setModelsReady(ok);
+      if (!ok) {
+        setCameraError('Biometrik model yuklanmadi. Sahifani yangilab qayta urining.');
+      }
+    });
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError('Brauzeringiz kamerani qöllab-quvvatlamaydi.');
@@ -516,22 +355,27 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
         : 'Biometrik ma’lumot serverda tekşirilmoqda...'
     );
 
-    const extracted = extractBiometricFaceFeatures(
+    const extracted = await detectAndEmbedFace(
       videoRef.current,
       canvasRef.current
     );
+    if (extracted.landmarks.length >= 68 && extracted.box) {
+      smoothedLandmarksRef.current = extracted.landmarks;
+      smoothedBoxRef.current = extracted.box;
+    }
     const dataUrl = extracted.dataUrl;
-    const descriptor = averageDescriptors(
-      [...capturedFramesRef.current.slice(-5), extracted.descriptor],
-      extracted.descriptor
-    );
+    const validFrames = extracted.faceDetected
+      ? [...capturedFramesRef.current.slice(-3), extracted.descriptor]
+      : capturedFramesRef.current.slice(-3);
+    const descriptor = averageNeuralDescriptors(validFrames, extracted.descriptor);
 
-    if (!dataUrl || descriptor.length < 64) {
+    if (!dataUrl || descriptor.length !== 128) {
       submitLockRef.current = false;
       setVerifying(false);
       setVerificationFailed(true);
       setFailureReason(
-        'Kameradan aniq tasvir olinmadi. Yuzingizni yoruq joyda markazga tuting.'
+        extracted.message ||
+          'Kamerada haqiqiy inson yuzi aniqlanmadi. Yuzingizni yoruq joyda markazga tuting.'
       );
       return;
     }
@@ -551,6 +395,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
               username: effectiveUser.username,
               faceIdDataUrl: dataUrl,
               faceDescriptor: descriptor,
+              faceDescriptorVersion: 2,
             }),
           });
           const data = await res.json();
@@ -604,6 +449,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
             passcode: linkPasswordRef.current.trim() || undefined,
             faceIdDataUrl: dataUrl,
             faceDescriptor: descriptor,
+            faceDescriptorVersion: 2,
           }),
         });
         const data = await res.json();
@@ -636,6 +482,9 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
           }, 800);
           return;
         }
+        if (data?.needsBiometricUpgrade) {
+          setForcePasswordUpgrade(true);
+        }
         playKitestSound('warning', soundEnabled);
         setVerificationFailed(true);
         setFailureReason(
@@ -654,6 +503,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
           verifyOnly: true,
           faceIdDataUrl: dataUrl,
           faceDescriptor: descriptor,
+          faceDescriptorVersion: 2,
           password: linkPasswordRef.current.trim() || undefined,
         };
         if (cleanLogin) payload.login = cleanLogin;
@@ -708,6 +558,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
       const payload: Record<string, unknown> = {
         faceIdDataUrl: dataUrl,
         faceDescriptor: descriptor,
+        faceDescriptorVersion: 2,
       };
       if (cleanLogin) payload.login = cleanLogin;
       if (linkPasswordRef.current.trim()) {
@@ -754,12 +605,18 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
       } else {
         playKitestSound('warning', soundEnabled);
         setVerificationFailed(true);
-        setFailureReason(
-          data.error ||
-            (cleanLogin
-              ? `Yuz @${cleanLogin} hisobining Face ID ma’lumotiga mos kelmadi.`
-              : 'Uşbu yuz bilan hisob topilmadi. Avval @username yoki emailingizni kiriting.')
-        );
+        if (data?.needsBiometricUpgrade || (res.status === 401 && cleanLogin)) {
+          setFailureReason(
+            'Bu hisobda yangi Face ID hali kiritilmagan. Avval hisobingizga kirib, Profil → Face ID bölimidan yuzingizni bir marta saqlang.'
+          );
+        } else {
+          setFailureReason(
+            data.error ||
+              (cleanLogin
+                ? `Yuz @${cleanLogin} hisobining Face ID ma’lumotiga mos kelmadi.`
+                : 'Uşbu yuz bilan saqlangan Face ID topilmadi. Avval hisobingizga kirib yuzingizni saqlang.')
+          );
+        }
         setVerifying(false);
         submitLockRef.current = false;
       }
@@ -783,11 +640,15 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
     onClose,
   ]);
 
-  // Real-time scan loop
+  const submitBiometricVerificationRef = useRef(submitBiometricVerification);
+  submitBiometricVerificationRef.current = submitBiometricVerification;
+
+  // Silky real-time 68-point face contour tracking loop — completely decoupled from username typing!
+  // Heavy 128-D ResNet captures are sequenced cleanly AFTER the live contour mesh locks onto the user's face.
   useEffect(() => {
-    if (!isOpen || scanStep !== 'scan' || verifying || verificationFailed || !cameraActive) {
+    if (!isOpen || scanStep !== 'scan' || verifying || verificationFailed || !cameraActive || !modelsReady) {
       if (scanLoopTimerRef.current !== null) {
-        window.clearInterval(scanLoopTimerRef.current);
+        window.clearTimeout(scanLoopTimerRef.current);
         scanLoopTimerRef.current = null;
       }
       return;
@@ -799,69 +660,136 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
       c.height = 256;
       canvasRef.current = c;
     }
+    if (!trackCanvasRef.current) {
+      const tc = document.createElement('canvas');
+      tc.width = 224;
+      tc.height = 224;
+      trackCanvasRef.current = tc;
+    }
 
-    // If first-time password binding is needed and user hasn't typed it yet, keep face tracking alive without auto-submitting
-    const awaitingFirstPassword = needsFirstLinkPassword && linkPassword.trim().length < 3;
+    let cancelled = false;
 
-    const interval = window.setInterval(() => {
-      if (!videoRef.current || videoRef.current.readyState < 2) return;
-      const result = extractBiometricFaceFeatures(videoRef.current, canvasRef.current!);
-      setIsFaceDetected(result.faceDetected);
-      setLightQuality(result.lightQuality);
+    const runLoop = async () => {
+      if (cancelled || submitLockRef.current) return;
+      const video = videoRef.current;
 
-      if (result.faceDetected) {
-        if (result.descriptor.length === 128) {
-          capturedFramesRef.current = [
-            ...capturedFramesRef.current.slice(-5),
-            result.descriptor,
-          ];
-        }
-        if (awaitingFirstPassword) {
-          setStageText('Yuz tayyor · Endi pastga parolni kiriting');
-          setScanProgress((prev) => Math.min(82, Math.max(prev, 65)));
-          return;
-        }
-        setScanProgress((prev) => {
-          const next = Math.min(100, prev + 11);
-          if (next < 40) setStageText('Yuz aniqlandi · Nuqtalar öqilmoqda...');
-          else if (next < 80) setStageText('128-D biometrik şifr yaratilmoqda...');
-          else if (next < 100)
-            setStageText(
-              mode === 'enroll' ? 'Saqlaşga tayyorlanmoqda...' : 'Face ID soliştirilmoqda...'
-            );
-          else {
-            window.clearInterval(interval);
-            scanLoopTimerRef.current = null;
-            void submitBiometricVerification();
+      if (video && video.readyState >= 2 && !detectBusyRef.current) {
+        detectBusyRef.current = true;
+        try {
+          const track = await trackFaceLandmarksFast(video, trackCanvasRef.current!);
+          if (cancelled || submitLockRef.current) return;
+
+          setLightQuality(track.lightQuality);
+          setIsFaceDetected(track.faceDetected);
+
+          if (track.landmarks.length >= 68 && track.box) {
+            // Update refs directly so FaceMeshOverlay canvas interpolates at full 60 FPS with zero lag!
+            smoothedLandmarksRef.current = track.landmarks;
+            smoothedBoxRef.current = track.box;
+          } else {
+            smoothedLandmarksRef.current = [];
+            smoothedBoxRef.current = null;
           }
-          return next;
-        });
-      } else {
-        setStageText(result.message);
-        setScanProgress((prev) => Math.max(0, prev - 3));
-      }
-    }, 85);
 
-    scanLoopTimerRef.current = interval;
-    return () => {
-      window.clearInterval(interval);
+          if (!track.faceDetected) {
+            stableFramesRef.current = 0;
+            capturedFramesRef.current = [];
+            setStageText(track.message);
+            setScanProgress((prev) => Math.max(0, prev - 6));
+          } else {
+            stableFramesRef.current += 1;
+
+            const typedLogin = loginInputRef.current.trim();
+            const acct = verifiedAccountRef.current;
+            const acctErr = accountCheckErrorRef.current;
+            const checking = isCheckingAccountRef.current;
+            const awaitingAdminPasscode =
+              needsFirstLinkPasswordRef.current && linkPasswordRef.current.trim().length < 3;
+
+            // Keep live contour tracking running smoothly without auto-failing on invalid/unenrolled username
+            if (mode === 'login' && typedLogin && checking) {
+              setStageText('Hisob tekşirilmoqda · Yuz kuzatilmoqda...');
+            } else if (mode === 'login' && typedLogin && acctErr) {
+              setStageText('Username topilmadi — töğrilang yoki böş qoldiring');
+              setScanProgress(0);
+            } else if (mode === 'login' && typedLogin && acct && !acct.hasFaceId) {
+              setStageText(`@${acct.username} uchun yangi Face ID saqlanmagan`);
+              setScanProgress(35);
+            } else if (awaitingAdminPasscode) {
+              setStageText('Yuz aniqlandi · Pastga Admin maxfiy kodini kiriting');
+              setScanProgress((prev) => Math.min(78, Math.max(prev, 60)));
+            } else if (stableFramesRef.current < 5) {
+              // Give the user a moment to watch the 68-point contour lines lock cleanly onto their face
+              const warmPct = Math.min(24, stableFramesRef.current * 5);
+              setScanProgress((prev) => Math.max(prev, warmPct));
+              setStageText('Yuz chiziqlari moslaşmoqda · Barqaror turing');
+            } else {
+              // Sequence 128-D ResNet sample capture cleanly (one frame every ~320ms, never racing!)
+              const now = performance.now();
+              if (now - lastCaptureAtRef.current >= 320) {
+                lastCaptureAtRef.current = now;
+                // Yield one paint frame so the 60 FPS mesh draws smoothly right before capture
+                await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+                if (cancelled || submitLockRef.current) return;
+
+                const res = await detectAndEmbedFace(video, canvasRef.current!);
+                if (cancelled || submitLockRef.current) return;
+
+                if (res.landmarks.length >= 68 && res.box) {
+                  smoothedLandmarksRef.current = res.landmarks;
+                  smoothedBoxRef.current = res.box;
+                }
+
+                if (res.faceDetected && res.descriptor.length === 128) {
+                  const updated = [...capturedFramesRef.current.slice(-2), res.descriptor];
+                  capturedFramesRef.current = updated;
+                  const count = updated.length;
+                  const pct = count === 1 ? 45 : count === 2 ? 78 : 100;
+                  setScanProgress(pct);
+                  if (count === 1) setStageText('Qosh, köz, burun va yuz nuqtalari öqildi...');
+                  else if (count === 2) setStageText('128-D biometrik şifr soliştilmoqda...');
+                  else {
+                    setStageText('Tasdiqlanmoqda...');
+                    detectBusyRef.current = false;
+                    void submitBiometricVerificationRef.current();
+                    return;
+                  }
+                }
+              }
+            }
+          }
+        } finally {
+          detectBusyRef.current = false;
+        }
+      }
+
+      if (!cancelled && !submitLockRef.current) {
+        scanLoopTimerRef.current = window.setTimeout(() => {
+          void runLoop();
+        }, 28);
+      }
     };
-  }, [
-    isOpen,
-    scanStep,
-    verifying,
-    verificationFailed,
-    cameraActive,
-    mode,
-    needsFirstLinkPassword,
-    linkPassword,
-    submitBiometricVerification,
-  ]);
+
+    void runLoop();
+
+    return () => {
+      cancelled = true;
+      if (scanLoopTimerRef.current !== null) {
+        window.clearTimeout(scanLoopTimerRef.current);
+        scanLoopTimerRef.current = null;
+      }
+    };
+  }, [isOpen, scanStep, verifying, verificationFailed, cameraActive, modelsReady, mode]);
 
   useEffect(() => {
     if (isOpen) {
       capturedFramesRef.current = [];
+      smoothedLandmarksRef.current = [];
+      smoothedBoxRef.current = null;
+      stableFramesRef.current = 0;
+      lastCaptureAtRef.current = 0;
       submitLockRef.current = false;
+      detectBusyRef.current = false;
       setScanStep('scan');
       setScanProgress(0);
       setVerifying(false);
@@ -870,6 +798,7 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
       setSuccessInfo(null);
       setFaceResetProof('');
       setLinkPassword('');
+      setForcePasswordUpgrade(false);
       setLoginInput(initialLogin || targetUser?.username || targetUser?.email || '');
       void startCamera();
     } else {
@@ -882,7 +811,12 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
 
   const handleRetryScan = () => {
     capturedFramesRef.current = [];
+    smoothedLandmarksRef.current = [];
+    smoothedBoxRef.current = null;
+    stableFramesRef.current = 0;
+    lastCaptureAtRef.current = 0;
     submitLockRef.current = false;
+    detectBusyRef.current = false;
     setVerificationFailed(false);
     setFailureReason(null);
     setScanProgress(0);
@@ -960,8 +894,8 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
 
   if (!isOpen) return null;
 
-  // SVG Circular Progress Ring geometry
-  const ringRadius = 114;
+  // SVG Circular Progress Ring geometry (larger modern biometric lens)
+  const ringRadius = 128;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringDashOffset =
     ringCircumference * (1 - Math.max(0, Math.min(100, scanProgress)) / 100);
@@ -970,8 +904,17 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
     : scanStep === 'success' || scanProgress >= 95
     ? '#34d399'
     : isFaceDetected
-    ? '#38bdf8'
+    ? '#22d3ee'
     : '#64748b';
+  const meshStatus = verificationFailed
+    ? 'error'
+    : scanStep === 'success'
+    ? 'success'
+    : scanProgress >= 70
+    ? 'locked'
+    : isFaceDetected
+    ? 'tracking'
+    : 'idle';
 
   return (
     <AnimatePresence>
@@ -1039,13 +982,13 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
           </div>
 
           <div className="relative z-10 p-5 space-y-4">
-            {/* Account Identifier (Login / Forgot) */}
+            {/* Account Identifier (Optional in login mode — direct face recognition works without typing!) */}
             {(mode === 'login' || mode === 'forgot') && (
               <div className="space-y-2 rounded-2xl bg-white/[0.03] p-3.5 border border-white/[0.07]">
                 <label className="text-[11px] font-semibold text-slate-300 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <UserCheck className="w-3.5 h-3.5 text-sky-400" />
-                    Username yoki Email
+                    {mode === 'login' ? 'Username yoki Email (ixtiyoriy)' : 'Username yoki Email'}
                   </span>
                   {isCheckingAccount && (
                     <span className="text-sky-400 font-mono text-[10px] animate-pulse">
@@ -1059,20 +1002,60 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
                     type="text"
                     value={loginInput}
                     onChange={(e) => setLoginInput(e.target.value)}
-                    placeholder="masalan: ali_karimov yoki ism@gmail.com"
-                    className="w-full px-3.5 py-2.5 pr-20 rounded-xl bg-slate-950/80 border border-white/10 text-xs text-white font-mono placeholder:text-slate-500 focus:outline-none focus:border-sky-400/70 transition-colors"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (loginInput.trim()) void verifyAccountExistence(loginInput);
+                      }
+                    }}
+                    placeholder={
+                      mode === 'login'
+                        ? 'Böş qoldirsangiz ham yuzingizdan topadi...'
+                        : 'masalan: ali_karimov yoki ism@gmail.com'
+                    }
+                    className="w-full px-3.5 py-2.5 pr-24 rounded-xl bg-slate-950/80 border border-white/10 text-xs text-white font-mono placeholder:text-slate-500 focus:outline-none focus:border-sky-400/70 transition-colors"
                   />
-                  {verifiedAccount && (
-                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-emerald-400 flex items-center gap-1 text-[10px] font-bold">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Topildi
-                    </span>
-                  )}
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                    {verifiedAccount && (
+                      <span className="text-emerald-400 flex items-center gap-0.5 text-[10px] font-bold">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Topildi
+                      </span>
+                    )}
+                    {loginInput && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginInput('');
+                          setVerifiedAccount(null);
+                          setAccountCheckError(null);
+                          capturedFramesRef.current = [];
+                          stableFramesRef.current = 0;
+                        }}
+                        title="Tozalaş (faqat yuz bilan kiriş)"
+                        className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {verifiedAccount ? (
-                  <div className="flex items-center gap-2.5 p-2 rounded-xl bg-emerald-500/[0.08] border border-emerald-400/25">
-                    <div className="w-7 h-7 rounded-full bg-emerald-500/20 text-emerald-200 flex items-center justify-center text-xs font-black shrink-0">
+                  <div
+                    className={`flex items-center gap-2.5 p-2 rounded-xl border ${
+                      verifiedAccount.hasFaceId
+                        ? 'bg-emerald-500/[0.08] border-emerald-400/25'
+                        : 'bg-amber-500/[0.1] border-amber-400/30'
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${
+                        verifiedAccount.hasFaceId
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'bg-amber-500/20 text-amber-200'
+                      }`}
+                    >
                       {verifiedAccount.name.charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0">
@@ -1082,10 +1065,14 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
                           @{verifiedAccount.username}
                         </span>
                       </div>
-                      <div className="text-[10px] font-medium text-emerald-300">
+                      <div
+                        className={`text-[10px] font-medium ${
+                          verifiedAccount.hasFaceId ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
+                      >
                         {verifiedAccount.hasFaceId
-                          ? 'Saqlangan Face ID mavjud — yuzingiz tekşiriladi'
-                          : 'Ilk bor ulaniş — pastga parolingizni kiriting'}
+                          ? 'Face ID mavjud — parolsiz yuz bilan tekşiriladi'
+                          : 'Yangi Face ID kiritilmagan — avval Profil → Face ID dan saqlang'}
                       </div>
                     </div>
                   </div>
@@ -1101,24 +1088,24 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
             {/* SCAN STEP */}
             {scanStep === 'scan' && (
               <div className="space-y-4">
-                {/* Circular Precision Biometric Lens + SVG Ring */}
-                <div className="relative w-60 h-60 mx-auto flex items-center justify-center">
+                {/* Circular Precision Biometric Lens + Live Tracking 68-Point Mesh */}
+                <div className="relative w-[272px] h-[272px] mx-auto flex items-center justify-center">
                   {/* Outer SVG Progress Arc */}
                   <svg
                     className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
-                    viewBox="0 0 248 248"
+                    viewBox="0 0 272 272"
                   >
                     <circle
-                      cx="124"
-                      cy="124"
+                      cx="136"
+                      cy="136"
                       r={ringRadius}
                       fill="none"
                       stroke="rgba(148,163,184,0.16)"
                       strokeWidth="4"
                     />
                     <circle
-                      cx="124"
-                      cy="124"
+                      cx="136"
+                      cy="136"
                       r={ringRadius}
                       fill="none"
                       stroke={ringStrokeColor}
@@ -1129,14 +1116,14 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
                       className="transition-[stroke-dashoffset,stroke] duration-150 ease-out"
                       style={{
                         filter: isFaceDetected
-                          ? 'drop-shadow(0 0 8px rgba(56,189,248,0.65))'
+                          ? 'drop-shadow(0 0 10px rgba(34,211,238,0.75))'
                           : 'none',
                       }}
                     />
                   </svg>
 
                   {/* Camera Lens Viewport */}
-                  <div className="relative w-[206px] h-[206px] rounded-full overflow-hidden bg-slate-950 border border-white/10 shadow-[inset_0_0_32px_rgba(2,6,23,0.9)] flex items-center justify-center">
+                  <div className="relative w-[236px] h-[236px] rounded-full overflow-hidden bg-slate-950 border border-white/10 shadow-[inset_0_0_32px_rgba(2,6,23,0.9)] flex items-center justify-center">
                     <video
                       ref={videoRef}
                       playsInline
@@ -1146,62 +1133,16 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
                     />
 
                     {/* Subtle radial vignette */}
-                    <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_54%,rgba(2,6,23,0.68)_100%)] pointer-events-none" />
+                    <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_54%,rgba(2,6,23,0.62)_100%)] pointer-events-none" />
 
-                    {/* Minimal 3D Biometric Face Mesh */}
-                    <svg
-                      className="absolute inset-0 w-full h-full pointer-events-none opacity-60"
-                      viewBox="0 0 206 206"
-                      fill="none"
-                    >
-                      <ellipse
-                        cx="103"
-                        cy="98"
-                        rx="54"
-                        ry="68"
-                        stroke={
-                          verificationFailed
-                            ? '#fb7185'
-                            : isFaceDetected
-                            ? '#34d399'
-                            : '#38bdf8'
-                        }
-                        strokeWidth="1.4"
-                        strokeDasharray={isFaceDetected ? '0' : '5 5'}
-                      />
-                      <path
-                        d="M78 86 Q85 81 92 86 M114 86 Q121 81 128 86 M103 88 L100 108 L107 110 M87 126 Q103 134 119 126"
-                        stroke={
-                          verificationFailed
-                            ? '#fb7185'
-                            : isFaceDetected
-                            ? '#6ee7b7'
-                            : '#7dd3fc'
-                        }
-                        strokeWidth="1.2"
-                        strokeLinecap="round"
-                        opacity="0.7"
-                      />
-                    </svg>
-
-                    {/* Corner Brackets */}
-                    <div className="absolute top-6 left-6 w-3.5 h-3.5 border-t-2 border-l-2 border-cyan-300/80 rounded-tl-sm pointer-events-none" />
-                    <div className="absolute top-6 right-6 w-3.5 h-3.5 border-t-2 border-r-2 border-cyan-300/80 rounded-tr-sm pointer-events-none" />
-                    <div className="absolute bottom-6 left-6 w-3.5 h-3.5 border-b-2 border-l-2 border-cyan-300/80 rounded-bl-sm pointer-events-none" />
-                    <div className="absolute bottom-6 right-6 w-3.5 h-3.5 border-b-2 border-r-2 border-cyan-300/80 rounded-br-sm pointer-events-none" />
-
-                    {/* Sweeping Scan Beam */}
-                    {cameraActive && !verificationFailed && (
-                      <motion.div
-                        animate={{ y: [-92, 92, -92] }}
-                        transition={{
-                          repeat: Infinity,
-                          duration: 2.1,
-                          ease: 'easeInOut',
-                        }}
-                        className="absolute inset-x-4 h-[2px] bg-gradient-to-r from-transparent via-cyan-300 to-transparent shadow-[0_0_16px_rgba(34,211,238,0.9)] pointer-events-none"
-                      />
-                    )}
+                    {/* Modern 60 FPS Live 68-Point Anatomical Contour & Neural Mesh Tracking Canvas */}
+                    <FaceMeshOverlay
+                      landmarksRef={smoothedLandmarksRef}
+                      boxRef={smoothedBoxRef}
+                      status={meshStatus}
+                      size={236}
+                      scanProgress={scanProgress}
+                    />
 
                     {/* Camera offline overlay */}
                     {!cameraActive && !cameraError && (
@@ -1234,20 +1175,18 @@ export const FaceIdScannerModal: React.FC<FaceIdScannerModalProps> = ({
                   </div>
                 </div>
 
-                {/* First-Time Binding Password / Admin Passcode Field */}
+                {/* First-Time Admin Passcode Setup (Admin mode only — regular Face ID login never asks for a password) */}
                 {needsFirstLinkPassword && (
                   <div className="p-3 rounded-2xl bg-sky-500/[0.08] border border-sky-400/25 space-y-2">
                     <label className="text-[11px] font-semibold text-sky-200 flex items-center gap-1.5">
                       <Lock className="w-3.5 h-3.5 text-sky-300" />
-                      {mode === 'admin'
-                        ? 'Admin maxfiy kodini kiriting (ilk bor Face ID ulash)'
-                        : 'Hisob parolini kiriting (ilk bor Face ID ulash)'}
+                      Admin maxfiy kodini kiriting (ilk bor Admin Face ID ulash)
                     </label>
                     <input
                       type="password"
                       value={linkPassword}
                       onChange={(e) => setLinkPassword(e.target.value)}
-                      placeholder={mode === 'admin' ? 'Admin maxfiy kodi' : 'Hisob paroli'}
+                      placeholder="Admin maxfiy kodi"
                       className="w-full px-3 py-2 rounded-xl bg-slate-950/90 border border-white/10 text-xs text-white focus:outline-none focus:border-sky-400"
                     />
                   </div>

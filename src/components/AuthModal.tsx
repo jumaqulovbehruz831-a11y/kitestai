@@ -31,10 +31,13 @@ import {
 import { signInWithRealGooglePopup, getGoogleAuthErrorMessage } from '../firebase';
 import { FaceIdScannerModal } from './FaceIdScannerModal';
 import { KitestRotatingActionLoader } from './KitestRotatingActionLoader';
+import type { VerifiedGooglePrefill } from './GoogleContinueModal';
 
 interface AuthModalProps {
   isOpen: boolean;
   initialMode: 'login' | 'register';
+  initialGooglePrefill?: VerifiedGooglePrefill | null;
+  onClearGooglePrefill?: () => void;
   onClose: () => void;
   onSuccess: (user: User, allUsers?: User[], sessionToken?: string, adminSessionToken?: string) => void;
   onOpenAdminModal: () => void;
@@ -44,6 +47,8 @@ interface AuthModalProps {
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   initialMode,
+  initialGooglePrefill = null,
+  onClearGooglePrefill,
   onClose,
   onSuccess,
   onOpenAdminModal,
@@ -74,6 +79,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [enrolledFaceDescriptor, setEnrolledFaceDescriptor] = useState<number[]>([]);
   const [resetVerificationProof, setResetVerificationProof] = useState('');
   const [twoFaChallenge, setTwoFaChallenge] = useState<TwoFactorChallengeData | null>(null);
+  const [verifiedGoogle, setVerifiedGoogle] = useState<VerifiedGooglePrefill | null>(null);
+  const [googleNotice, setGoogleNotice] = useState('');
 
   useEffect(() => {
     setMode(initialMode);
@@ -82,7 +89,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setConfirmPassword('');
     setResetVerificationProof('');
     setTwoFaChallenge(null);
-  }, [initialMode, isOpen]);
+    if (isOpen && initialGooglePrefill?.email) {
+      setVerifiedGoogle(initialGooglePrefill);
+      setEmail(initialGooglePrefill.email);
+      setName((prev) => prev || initialGooglePrefill.name || '');
+      setUsername((prev) => prev || initialGooglePrefill.email.split('@')[0].replace(/[^a-z0-9_]/gi, '_').toLowerCase());
+      setGoogleNotice(
+        initialGooglePrefill.notice ||
+          'Siz hali röyxatdan ötmagansiz! Istasangiz qolgan maydonlarni töldirib röyxatdan öting — email tasdiqlandi.'
+      );
+      setMode('register');
+    } else if (!isOpen) {
+      setVerifiedGoogle(null);
+      setGoogleNotice('');
+    }
+  }, [initialMode, isOpen, initialGooglePrefill]);
 
   const handleRegionChange = (newRegion: string) => {
     setRegion(newRegion);
@@ -97,28 +118,89 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (error) setError('');
   };
 
+  const applyVerifiedGoogleToRegister = (prefill: VerifiedGooglePrefill) => {
+    setVerifiedGoogle(prefill);
+    setEmail(prefill.email);
+    setName((prev) => prev || prefill.name || '');
+    setUsername((prev) => prev || prefill.email.split('@')[0].replace(/[^a-z0-9_]/gi, '_').toLowerCase());
+    setGoogleNotice(
+      prefill.notice ||
+        'Email Google orqali tasdiqlandi! Qolgan maydonlarni töldirib "Yaratiş" tugmasini bosing.'
+    );
+    setError('');
+    setMode('register');
+  };
+
   const handleRealGoogleModalSignIn = async () => {
     if (loading) return;
     setError('');
+    setGoogleNotice('');
     setLoading(true);
     try {
-      const verifiedGoogle = await signInWithRealGooglePopup();
+      const verified = await signInWithRealGooglePopup();
 
+      // Signup tab: verify Google email only — do NOT auto-login or auto-create!
+      if (mode === 'register') {
+        const checkRes = await fetch('/api/auth/google-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: verified.email,
+            name: verified.name,
+            avatarUrl: verified.photoURL,
+            idToken: verified.idToken,
+            googleUid: verified.uid,
+          }),
+        });
+        const checkData = await checkRes.json();
+        if (!checkRes.ok) {
+          setError(checkData.error || 'Google emailini tasdiqlaşda xatolik');
+          return;
+        }
+        if (checkData.exists) {
+          setError('Bu Google hisobi allaqaçon röyxatdan ötgan! Kiriş oynasiga ötib kiring.');
+          setLoginInput(checkData.verifiedEmail || verified.email);
+          return;
+        }
+        applyVerifiedGoogleToRegister({
+          email: checkData.verifiedEmail || verified.email,
+          name: checkData.verifiedName || verified.name,
+          avatarUrl: checkData.verifiedAvatarUrl || verified.photoURL,
+          idToken: verified.idToken,
+          uid: checkData.verifiedUid || verified.uid,
+          notice: 'Email Google orqali tasdiqlandi! Qolgan qatorlarni töldirib "Röyxatdan ötiş" tugmasini bosing.',
+        });
+        return;
+      }
+
+      // Login tab: only sign in existing accounts; if unregistered, open Register with green checkmark on email
       const res = await fetch('/api/auth/google-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: verifiedGoogle.email,
-          name: verifiedGoogle.name,
-          avatarUrl: verifiedGoogle.photoURL,
-          idToken: verifiedGoogle.idToken,
-          googleUid: verifiedGoogle.uid,
+          email: verified.email,
+          name: verified.name,
+          avatarUrl: verified.photoURL,
+          idToken: verified.idToken,
+          googleUid: verified.uid,
+          requireExistingOnly: true,
           region,
           district,
           institution: institution.trim() || 'Google Account Foydalanuvchisi',
         }),
       });
       const data = await res.json();
+      if (res.status === 404 && data.needsRegistration) {
+        applyVerifiedGoogleToRegister({
+          email: data.verifiedEmail || verified.email,
+          name: data.verifiedName || verified.name,
+          avatarUrl: data.verifiedAvatarUrl || verified.photoURL,
+          idToken: verified.idToken,
+          uid: data.verifiedUid || verified.uid,
+          notice: 'Siz hali röyxatdan ötmagansiz! Istasangiz qolgan maydonlarni töldirib röyxatdan öting — email tasdiqlandi.',
+        });
+        return;
+      }
       if (res.ok && data.requires2FA && data.challengeToken) {
         setTwoFaChallenge({
           challengeToken: data.challengeToken,
@@ -137,6 +219,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         if (data.adminSessionToken) {
           setInMemoryAdminSessionToken(data.adminSessionToken);
         }
+        onClearGooglePrefill?.();
         onSuccess(
           data.user,
           Array.isArray(data.users) ? data.users : undefined,
@@ -149,7 +232,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
     } catch (err: unknown) {
       const parsed = getGoogleAuthErrorMessage(err);
-      setError(parsed.message);
+      if (!parsed.cancelled) {
+        setError(parsed.message);
+      }
     } finally {
       setLoading(false);
     }
@@ -346,6 +431,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             region,
             district,
             institution: institution.trim() || 'Umumiy ta\'lim maktabi',
+            avatarUrl: verifiedGoogle?.avatarUrl || undefined,
+            googleIdToken: verifiedGoogle?.idToken || undefined,
             faceIdDataUrl: enrolledFaceDataUrl || undefined,
             faceDescriptor:
               enrolledFaceDescriptor.length >= 64
@@ -363,6 +450,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             setInMemoryUserSessionToken(data.sessionToken);
             try { sessionStorage.setItem('kitest_session_token', data.sessionToken); } catch {}
           }
+          setVerifiedGoogle(null);
+          setGoogleNotice('');
+          onClearGooglePrefill?.();
           onSuccess(data.user, Array.isArray(data.users) ? data.users : undefined, data.sessionToken);
           onClose();
         } else {
@@ -426,6 +516,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </p>
           </div>
 
+          {/* Google Verified / Unregistered Notice Banner */}
+          {googleNotice && mode === 'register' && (
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="mb-4 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2 font-medium"
+            >
+              <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{googleNotice}</span>
+            </motion.div>
+          )}
+
           {/* Error Banner */}
           {error && (
             <motion.div
@@ -480,19 +582,57 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 {/* 3. Email manzilingiz */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Email manzilingiz
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Email manzilingiz
+                    </label>
+                    {verifiedGoogle && (
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600">
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          Tasdiqlandi
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVerifiedGoogle(null);
+                            setGoogleNotice('');
+                            setEmail('');
+                            onClearGooglePrefill?.();
+                          }}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                        >
+                          Almashtirish
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Mail className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 ${verifiedGoogle ? 'text-emerald-600' : 'text-slate-400'}`} />
                     <input
                       type="email"
                       required
+                      readOnly={Boolean(verifiedGoogle)}
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        if (verifiedGoogle) return;
+                        setEmail(e.target.value);
+                      }}
                       placeholder="ism.familiya@gmail.com"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 text-sm text-slate-900 placeholder-slate-400 outline-none transition-all"
+                      className={`w-full pl-10 py-2.5 rounded-xl border text-sm text-slate-900 placeholder-slate-400 outline-none transition-all ${
+                        verifiedGoogle
+                          ? 'pr-10 border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-100 font-semibold'
+                          : 'pr-3.5 border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-100'
+                      }`}
                     />
+                    {verifiedGoogle && (
+                      <span
+                        title="Email Google orqali tasdiqlangan"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-sm"
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </span>
+                    )}
                   </div>
                 </div>
 

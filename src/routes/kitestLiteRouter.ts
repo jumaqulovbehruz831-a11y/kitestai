@@ -305,10 +305,10 @@ QAT'IY FORMAT QOIDALARI:
    - "explanation": 1-2 gapli qisqa ilmiy izoh (o'zbek tilida).`;
 
   const { response } = await resilientGenerateContent(ai, {
-    preferredModel: 'gemini-4-hydrogen',
+    preferredModel: 'gemini-3.5-flash-lite',
     contents: prompt,
     config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,

@@ -14,8 +14,10 @@ import { LeaderboardView } from './components/LeaderboardView';
 import { OnlineChatView } from './components/OnlineChatView';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthModal } from './components/AuthModal';
+import type { VerifiedGooglePrefill } from './components/GoogleContinueModal';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { KitestLiteView } from './components/KitestLiteView';
+import { KitestLiteFloatingAgent } from './components/KitestLiteFloatingAgent';
 import { PublishedAiAppView } from './components/PublishedAiAppView';
 import { PublishedBookReaderView } from './components/PublishedBookReaderView';
 import {
@@ -357,6 +359,8 @@ export default function App() {
   const [authPortalMode, setAuthPortalMode] = useState<
     'login' | 'register' | 'admin'
   >('login');
+  const [authGooglePrefill, setAuthGooglePrefill] =
+    useState<VerifiedGooglePrefill | null>(null);
   const [isFaceScannerOpen, setIsFaceScannerOpen] = useState(false);
   const quickPhotoInputRef = useRef<HTMLInputElement>(null);
 
@@ -1498,10 +1502,25 @@ export default function App() {
           avatarUrl: verifiedGoogle.photoURL,
           idToken: verifiedGoogle.idToken,
           googleUid: verifiedGoogle.uid,
+          requireExistingOnly: true,
           institution: 'Google Account Foydalanuvchisi',
         }),
       });
       const data = await res.json();
+      if (res.status === 404 && data.needsRegistration) {
+        setLandingGoogleError('');
+        setAuthGooglePrefill({
+          email: data.verifiedEmail || verifiedGoogle.email,
+          name: data.verifiedName || verifiedGoogle.name,
+          avatarUrl: data.verifiedAvatarUrl || verifiedGoogle.photoURL,
+          idToken: verifiedGoogle.idToken,
+          uid: data.verifiedUid || verifiedGoogle.uid,
+          notice: 'Siz hali röyxatdan ötmagansiz! Istasangiz qolgan maydonlarni töldirib röyxatdan öting — email tasdiqlandi.',
+        });
+        setAuthMode('register');
+        setIsAuthOpen(true);
+        return;
+      }
       if ((data.requires2FA || data.requiresTwoFactor) && data.challengeToken) {
         setLandingTwoFaChallenge({
           challengeToken: data.challengeToken,
@@ -1522,7 +1541,9 @@ export default function App() {
       }
     } catch (err: unknown) {
       const parsed = getGoogleAuthErrorMessage(err);
-      setLandingGoogleError(parsed.message);
+      if (!parsed.cancelled) {
+        setLandingGoogleError(parsed.message);
+      }
     } finally {
       setLandingGoogleLoading(false);
     }
@@ -3674,8 +3695,11 @@ export default function App() {
       <AuthModal
         isOpen={isAuthOpen}
         initialMode={authMode}
+        initialGooglePrefill={authGooglePrefill}
+        onClearGooglePrefill={() => setAuthGooglePrefill(null)}
         onClose={() => {
           pendingKitestLiteTeacherRef.current = false;
+          setAuthGooglePrefill(null);
           setIsAuthOpen(false);
         }}
         onSuccess={handleAuthSuccess}
@@ -3867,6 +3891,11 @@ export default function App() {
           setIsPremiumModalOpen(false);
           setIsLuckyWheelOpen(true);
         }}
+      />
+
+      <KitestLiteFloatingAgent
+        currentUser={currentUser}
+        onOpenPremium={() => setIsPremiumModalOpen(true)}
       />
 
       <GiantImageShowcaseModal

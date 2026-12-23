@@ -213,12 +213,22 @@ export const NewYearOverlay: React.FC<NewYearOverlayProps> = ({ enabled }) => {
     return () => window.removeEventListener('kitest:emotion-burst', onEmotion);
   }, []);
 
-  // Only launch heavy 3D Santa sleigh on explicit user trigger (eliminates startup freeze)
+  const santaFlyingRef = useRef(false);
+  santaFlyingRef.current = showSantaFlight;
+
+  // Launch 3D Santa sleigh automatically every 10 minutes (zero startup freeze, silent auto-flight) + on manual trigger (with sound)
   useEffect(() => {
     if (!enabled) {
       setShowSantaFlight(false);
       return;
     }
+
+    const launchSanta = (withSound: boolean) => {
+      if (santaFlyingRef.current) return;
+      setSantaWithSound(withSound);
+      setSantaFlightKey((k) => k + 1);
+      setShowSantaFlight(true);
+    };
 
     const onManualFly = (ev: Event) => {
       const withSound = Boolean((ev as CustomEvent<{ withSound?: boolean }>).detail?.withSound);
@@ -228,8 +238,15 @@ export const NewYearOverlay: React.FC<NewYearOverlayProps> = ({ enabled }) => {
     };
     window.addEventListener('kitest:fly-santa', onManualFly);
 
+    const TEN_MINUTES_MS = 10 * 60 * 1000;
+    const autoTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      launchSanta(false);
+    }, TEN_MINUTES_MS);
+
     return () => {
       window.removeEventListener('kitest:fly-santa', onManualFly);
+      window.clearInterval(autoTimer);
     };
   }, [enabled]);
 

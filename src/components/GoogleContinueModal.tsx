@@ -14,17 +14,32 @@ import {
 import { signInWithRealGooglePopup, VerifiedGoogleAccount, getGoogleAuthErrorMessage } from '../firebase';
 import { User } from '../types';
 
+export interface VerifiedGooglePrefill {
+  email: string;
+  name?: string;
+  avatarUrl?: string;
+  idToken: string;
+  uid?: string;
+  notice?: string;
+}
+
 interface GoogleContinueModalProps {
   isOpen: boolean;
+  intent?: 'login' | 'register';
   onClose: () => void;
   onSuccess: (user: User, allUsers?: User[], sessionToken?: string, adminSessionToken?: string) => void;
+  onNeedsRegistration?: (prefill: VerifiedGooglePrefill) => void;
+  onAlreadyRegistered?: (email: string) => void;
   soundEnabled?: boolean;
 }
 
 export const GoogleContinueModal: React.FC<GoogleContinueModalProps> = ({
   isOpen,
+  intent = 'login',
   onClose,
   onSuccess,
+  onNeedsRegistration,
+  onAlreadyRegistered,
 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +53,47 @@ export const GoogleContinueModal: React.FC<GoogleContinueModalProps> = ({
     setLoading(true);
     try {
       const verifiedGoogle: VerifiedGoogleAccount = await signInWithRealGooglePopup();
+
+      // Signup tab: verify Google email only, never auto-login or auto-create!
+      if (intent === 'register') {
+        const checkRes = await fetch('/api/auth/google-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: verifiedGoogle.email,
+            name: verifiedGoogle.name,
+            avatarUrl: verifiedGoogle.photoURL,
+            idToken: verifiedGoogle.idToken,
+            googleUid: verifiedGoogle.uid,
+          }),
+        });
+        const checkData = await checkRes.json();
+        if (!checkRes.ok) {
+          setError(checkData.error || 'Google emailini tasdiqlaşda xatolik');
+          return;
+        }
+        if (checkData.exists) {
+          if (onAlreadyRegistered) {
+            onAlreadyRegistered(checkData.verifiedEmail || verifiedGoogle.email);
+            onClose();
+          } else {
+            setError('Bu Google hisobi allaqaçon röyxatdan ötgan! Kiriş bölìmidan kiring.');
+          }
+          return;
+        }
+        onNeedsRegistration?.({
+          email: checkData.verifiedEmail || verifiedGoogle.email,
+          name: checkData.verifiedName || verifiedGoogle.name,
+          avatarUrl: checkData.verifiedAvatarUrl || verifiedGoogle.photoURL,
+          idToken: verifiedGoogle.idToken,
+          uid: checkData.verifiedUid || verifiedGoogle.uid,
+          notice: 'Email Google orqali tasdiqlandi! Qolgan qatorlarni töldirib "Yaratiş" tugmasini bosing.',
+        });
+        onClose();
+        return;
+      }
+
+      // Login tab: only sign in existing accounts; prompt registration with verified email otherwise
       const res = await fetch('/api/auth/google-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -47,10 +103,27 @@ export const GoogleContinueModal: React.FC<GoogleContinueModalProps> = ({
           avatarUrl: verifiedGoogle.photoURL,
           idToken: verifiedGoogle.idToken,
           googleUid: verifiedGoogle.uid,
+          requireExistingOnly: true,
           institution: 'Google Account Foydalanuvchisi',
         }),
       });
       const data = await res.json();
+      if (res.status === 404 && data.needsRegistration) {
+        if (onNeedsRegistration) {
+          onNeedsRegistration({
+            email: data.verifiedEmail || verifiedGoogle.email,
+            name: data.verifiedName || verifiedGoogle.name,
+            avatarUrl: data.verifiedAvatarUrl || verifiedGoogle.photoURL,
+            idToken: verifiedGoogle.idToken,
+            uid: data.verifiedUid || verifiedGoogle.uid,
+            notice: 'Siz hali röyxatdan ötmagansiz! Istasangiz qolgan maydonlarni töldirib röyxatdan öting — email tasdiqlandi.',
+          });
+          onClose();
+        } else {
+          setError(data.error || 'Siz hali röyxatdan ötmagansiz! Istasangiz röyxatdan öting.');
+        }
+        return;
+      }
       if (res.ok && data.requires2FA && data.challengeToken) {
         setTwoFaChallenge({
           challengeToken: data.challengeToken,
@@ -84,7 +157,9 @@ export const GoogleContinueModal: React.FC<GoogleContinueModalProps> = ({
     } catch (err: unknown) {
       console.error('Google Sign-In Error:', err);
       const parsed = getGoogleAuthErrorMessage(err);
-      setError(parsed.message);
+      if (!parsed.cancelled) {
+        setError(parsed.message);
+      }
     } finally {
       setLoading(false);
     }

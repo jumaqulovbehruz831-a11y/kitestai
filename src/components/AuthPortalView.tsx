@@ -27,7 +27,7 @@ import {
 } from '../constants/uzbekistanLocations';
 import { readAndOptimizeAvatarFile } from './ProfileModal';
 import { FaceIdScannerModal } from './FaceIdScannerModal';
-import { GoogleContinueModal } from './GoogleContinueModal';
+import { GoogleContinueModal, type VerifiedGooglePrefill } from './GoogleContinueModal';
 import { KitestGloriousKite } from './KitestKiteLogo';
 import { KitestRotatingActionLoader } from './KitestRotatingActionLoader';
 import {
@@ -214,6 +214,8 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
     'login' | 'enroll' | 'forgot' | 'admin' | null
   >(null);
   const [isGoogleContinueModalOpen, setIsGoogleContinueModalOpen] = useState(false);
+  const [verifiedGoogle, setVerifiedGoogle] = useState<VerifiedGooglePrefill | null>(null);
+  const [googleNotice, setGoogleNotice] = useState('');
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -595,10 +597,13 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
               region,
               district,
               institution: institution.trim() || "O'quvchi",
-              avatarUrl: avatarUrl || undefined,
+              avatarUrl: avatarUrl || verifiedGoogle?.avatarUrl || undefined,
+              googleIdToken: verifiedGoogle?.idToken || undefined,
               faceIdDataUrl: faceIdDataUrl || undefined,
               faceDescriptor:
                 faceDescriptor.length >= 64 ? faceDescriptor : undefined,
+              faceDescriptorVersion:
+                faceDescriptor.length === 128 ? 2 : undefined,
               faceIdEnabled: Boolean(faceIdDataUrl || faceDescriptor.length >= 64),
             };
 
@@ -1162,6 +1167,13 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
               </button>
             </div>
 
+            {googleNotice && mode === 'register' && (
+              <div className="p-3 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-xs text-emerald-200 font-medium flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span>{googleNotice}</span>
+              </div>
+            )}
+
             {error && (
               <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200 font-medium">
                 {error}
@@ -1485,26 +1497,58 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
                   )}
 
                   <div className="space-y-2">
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      {mode === 'login'
-                        ? 'Email, @username yoki Ism *'
-                        : 'Email manzilingiz *'}
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-medium text-slate-300">
+                        {mode === 'login'
+                          ? 'Email, @username yoki Ism *'
+                          : 'Email manzilingiz *'}
+                      </label>
+                      {mode === 'register' && verifiedGoogle && (
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Tasdiqlandi
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVerifiedGoogle(null);
+                              setGoogleNotice('');
+                              setEmailOrUsername('');
+                            }}
+                            className="text-[11px] text-slate-400 hover:text-white underline cursor-pointer"
+                          >
+                            Almashtirish
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <Mail className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mode === 'register' && verifiedGoogle ? 'text-emerald-400' : 'text-slate-500'}`} />
                       <input
                         ref={loginInputRef}
                         type="text"
+                        readOnly={mode === 'register' && Boolean(verifiedGoogle)}
                         required={mode === 'login' || mode === 'register'}
                         value={emailOrUsername}
-                        onChange={(e) => setEmailOrUsername(e.target.value)}
+                        onChange={(e) => {
+                          if (mode === 'register' && verifiedGoogle) return;
+                          setEmailOrUsername(e.target.value);
+                        }}
                         placeholder={
                           mode === 'login'
                             ? 'username, ism yoki email@kitest.uz'
                             : 'email@gmail.com'
                         }
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-sky-500"
+                        className={`w-full pl-9 py-2.5 rounded-xl border text-xs text-white focus:outline-none ${
+                          mode === 'register' && verifiedGoogle
+                            ? 'pr-10 bg-emerald-950/50 border-emerald-500/70 font-semibold'
+                            : 'pr-3 bg-slate-950 border-slate-800 focus:border-sky-500'
+                        }`}
                       />
+                      {mode === 'register' && verifiedGoogle && (
+                        <CheckCircle2 className="w-5 h-5 text-emerald-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
                     </div>
                   </div>
 
@@ -1679,9 +1723,33 @@ export const AuthPortalView: React.FC<AuthPortalViewProps> = ({
       {/* GOOGLE "CONTINUE TO KITEST" MODAL */}
       <GoogleContinueModal
         isOpen={isGoogleContinueModalOpen}
+        intent={mode === 'register' ? 'register' : 'login'}
         onClose={() => setIsGoogleContinueModalOpen(false)}
+        onNeedsRegistration={(prefill) => {
+          setIsGoogleContinueModalOpen(false);
+          setVerifiedGoogle(prefill);
+          setEmailOrUsername(prefill.email);
+          setName((prev) => prev || prefill.name || '');
+          setUsername((prev) => prev || prefill.email.split('@')[0].replace(/[^a-z0-9_]/gi, '_').toLowerCase());
+          if (prefill.avatarUrl && !avatarUrl) setAvatarUrl(prefill.avatarUrl);
+          setGoogleNotice(
+            prefill.notice ||
+              'Siz hali röyxatdan ötmagansiz! Istasangiz qolgan maydonlarni töldirib röyxatdan öting — email tasdiqlandi.'
+          );
+          setError('');
+          setMode('register');
+          playKitestSound('success', soundEnabled);
+        }}
+        onAlreadyRegistered={(existingEmail) => {
+          setIsGoogleContinueModalOpen(false);
+          setEmailOrUsername(existingEmail);
+          setError('Bu Google hisobi allaqaçon röyxatdan ötgan! Kiriş oynasidan kiring.');
+          setMode('login');
+        }}
         onSuccess={(user, allUsers, sessionToken, adminSessionToken) => {
           setIsGoogleContinueModalOpen(false);
+          setVerifiedGoogle(null);
+          setGoogleNotice('');
           if (sessionToken) setInMemoryUserSessionToken(sessionToken);
           if (adminSessionToken) setInMemoryAdminSessionToken(adminSessionToken);
           onAuthSuccess(user, allUsers, sessionToken, adminSessionToken);

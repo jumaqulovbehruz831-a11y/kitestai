@@ -423,9 +423,56 @@ export async function handleClientApiRequest(
     });
   }
 
-  // 6. Google Login (Static/offline fallback when Express backend is unavailable)
+  // 6. Google Check / Login (Static/offline fallback when Express backend is unavailable)
+  if (path === '/api/auth/google-check') {
+    const { uid, googleUid, idToken, email, name, avatarUrl, photoURL } = body;
+    let verifiedEmail = '';
+    let verifiedName = name || '';
+    let verifiedAvatar = avatarUrl || photoURL || '';
+    let verifiedSub = googleUid || uid || '';
+    let verifiedByToken = false;
+
+    if (typeof idToken === 'string' && idToken.split('.').length === 3) {
+      try {
+        const payloadB64 = idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const decoded = JSON.parse(atob(payloadB64));
+        if (decoded && decoded.email && decoded.email_verified !== false) {
+          verifiedEmail = String(decoded.email).trim().toLowerCase();
+          verifiedSub = String(decoded.user_id || decoded.sub || verifiedSub || '');
+          if (!verifiedName && decoded.name) verifiedName = String(decoded.name).trim();
+          if (!verifiedAvatar && decoded.picture) verifiedAvatar = String(decoded.picture).trim();
+          verifiedByToken = true;
+        }
+      } catch {}
+    }
+
+    const cleanEmail = (verifiedEmail || email || '').trim().toLowerCase();
+    if (!cleanEmail || !verifiedByToken) {
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Google hisobi tasdiqlanmadi.' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const users: any[] = state.users || [];
+    const exists = users.some(
+      (u) => u.email && u.email.toLowerCase() === cleanEmail
+    );
+    return new Response(
+      JSON.stringify({
+        success: true,
+        exists,
+        verifiedEmail: cleanEmail,
+        verifiedName: verifiedName || cleanEmail.split('@')[0],
+        verifiedAvatarUrl: verifiedAvatar,
+        verifiedUid: verifiedSub,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+
   if (path === '/api/auth/google-login') {
-    const { uid, googleUid, idToken, email, name, avatarUrl, photoURL, region, district, institution } = body;
+    const { uid, googleUid, idToken, email, name, avatarUrl, photoURL, region, district, institution, requireExistingOnly } = body;
     let verifiedEmail = '';
     let verifiedName = name || '';
     let verifiedAvatar = avatarUrl || photoURL || '';
@@ -465,6 +512,20 @@ export async function handleClientApiRequest(
         (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail) ||
         (isBehruz && u.username === 'behruz_admin')
     );
+
+    if (!user && requireExistingOnly) {
+      return new Response(
+        JSON.stringify({
+          error: 'Siz hali röyxatdan ötmagansiz! Istasangiz röyxatdan ötişingiz mumkin.',
+          needsRegistration: true,
+          verifiedEmail: cleanEmail,
+          verifiedName: verifiedName || cleanEmail.split('@')[0],
+          verifiedAvatarUrl: verifiedAvatar,
+          verifiedUid: verifiedSub,
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
     if (!user) {
       const baseUsername =
@@ -541,7 +602,9 @@ export async function handleClientApiRequest(
     }
 
     const hasFaceId =
-      Array.isArray(user.faceDescriptor) && user.faceDescriptor.length >= 64;
+      Array.isArray(user.faceDescriptor) &&
+      user.faceDescriptor.length >= 64 &&
+      Number(user.faceDescriptorVersion) === 2;
 
     return new Response(
       JSON.stringify({
@@ -552,8 +615,8 @@ export async function handleClientApiRequest(
         hasFaceId,
         referenceDescriptor: hasFaceId ? user.faceDescriptor : null,
         message: hasFaceId
-          ? 'Hisob tasdiqlandi! Endi yuzingiz saqlangan Face ID bilan tekshiriladi.'
-          : `@${user.username} hisobiga ilk bor Face ID biriktiriladi.`,
+          ? 'Hisob tasdiqlandi! Endi kameraga qarang — yuzingiz parolsiz tekşiriladi.'
+          : `@${user.username} hisobida yangi Face ID hali kiritilmagan. Avval hisobingizga kirib, Profil → Face ID bölimidan yuzingizni saqlang.`,
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
